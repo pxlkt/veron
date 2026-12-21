@@ -120,6 +120,7 @@ layout(location=2) in vec2 atlasUv;
 layout(location=3) in vec2 filmUv;
 layout(location=4) in vec4 meta;
 uniform vec4 uClip[4];
+uniform vec4 uEye;
 const vec3 palette[] = vec3[](
   vec3(.69,.12,.19),vec3(.28,.068,.1),vec3(.23,.13,.18),
   vec3(.41,.22,.17),vec3(.94,.59,.27),vec3(1.,.8,.51),
@@ -129,7 +130,7 @@ const vec3 palette[] = vec3[](
 out vec2 vAtlasUv;
 out vec2 vFilmUv;
 out vec3 vSpillTint;
-out vec3 vAt;
+out vec3 vView;
 out vec3 vN;
 out float vAo;
 void main() {
@@ -140,8 +141,8 @@ void main() {
   int mat = int(floor(meta.x * 255.0 + 0.5));
   vec3 N = normalize(normAux.xyz);
   vSpillTint = palette[mat] + vec3(0.31 + 0.34 * max(N.y, 0.0));
-  vAt = position;
-  vN = normAux.xyz;
+  vView = position - uEye.xyz;
+  vN = N;
   vAo = normAux.w * 2.0;
 }`;
 
@@ -216,18 +217,16 @@ precision highp float;
 in vec2 vAtlasUv;
 in vec2 vFilmUv;
 in vec3 vSpillTint;
-in vec3 vAt;
+in vec3 vView;
 in vec3 vN;
 in float vAo;
 layout(location=0) out vec4 color;
 uniform sampler2D uStaticMap;
 uniform sampler2D uFilm;
 uniform vec4 uParams;
-uniform vec4 uEye;
 void main() {
   vec4 st = texture(uStaticMap, vAtlasUv);
-  vec3 N = normalize(vN);
-  float rim = 1.0 - abs(dot(N, normalize(vAt - uEye.xyz)));
+  float rim = 1.0 - abs(dot(normalize(vN), normalize(vView)));
   float r2 = rim * rim;
   vec3 lit = st.rgb * st.rgb * 2.0 + vec3(0.077, 0.028, 0.018) * (r2 * vAo);
   float spS = st.a * st.a * 2.0 * uParams.x;
@@ -1134,6 +1133,14 @@ export class RoomRenderer {
       if (penthouse) {
         if (c.zone === ZONE_OUTSIDE) {
           if (!canSeeOutside) continue;
+          // Exact Y-portal cull through glass wall (z = 4.0, y in [-1.05, 2.48]) when inside.
+          if ((inLiving || inBedroom) && c.maxZ <= 4.02) {
+            const dzInv = 1.0 / (eyeZ - 4.0);
+            const tFar = (eyeZ - c.minZ) * dzInv;
+            const yTop = eyeY + (2.48 - eyeY) * tFar;
+            const yBot = eyeY + (-1.05 - eyeY) * tFar;
+            if (c.minY > yTop || c.maxY < yBot) continue;
+          }
           if (
             inLiving &&
             !aabbInPortalXZ(eyeX, eyeZ, -7.15, 4.0, 2.15, 4.0, c.minX, c.minZ, c.maxX, c.maxZ) &&
@@ -1194,7 +1201,7 @@ export class RoomRenderer {
       const cx = Math.max(c.minX, Math.min(eyeX, c.maxX)) - eyeX;
       const cy = Math.max(c.minY, Math.min(eyeY, c.maxY)) - eyeY;
       const cz = Math.max(c.minZ, Math.min(eyeZ, c.maxZ)) - eyeZ;
-      item.band = ((cx * cx + cy * cy + cz * cz) * 0.5) | 0;
+      item.band = ((cx * cx + cy * cy + cz * cz) * 2.0) | 0;
       item.glassDoor =
         penthouse &&
         glassPortalVisible &&
@@ -1202,11 +1209,19 @@ export class RoomRenderer {
           ? 1
           : 0;
 
-      if (c.layer === LAYER_FG) this.fgQueue.push(item);
-      else if (c.layer === LAYER_ENCLOSURE) this.encQueue.push(item);
-      else if (c.layer === LAYER_OUTSIDE_FAR) this.farQueue.push(item);
-      else if (c.layer === LAYER_SKY) {
+      if (c.layer === LAYER_SKY) {
         if (!penthouse || canSeeOutside) this.skyQueue.push(item);
+      } else if (
+        c.layer === LAYER_OUTSIDE_FAR ||
+        (penthouse && (inLiving || inBedroom) && c.zone === ZONE_OUTSIDE)
+      ) {
+        // When inside, draw ALL exterior deck props & skyline AFTER interior walls/ceiling
+        // so HiZ rejects occluded deck plants, railings, roof slab and towers.
+        this.farQueue.push(item);
+      } else if (c.layer === LAYER_FG) {
+        this.fgQueue.push(item);
+      } else if (c.layer === LAYER_ENCLOSURE) {
+        this.encQueue.push(item);
       }
     }
 

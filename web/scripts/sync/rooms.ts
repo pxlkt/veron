@@ -125,6 +125,34 @@ export function computeToFragmentEs3(file: string): string {
     (_, expr: string) => `uTargetColor = (${expr.trim()});`,
   );
   code = code.replace(/\b(pc\.(?:thumbnail|scene))\s*==\s*(\d+)\b/g, "$1==$2u");
+  if (file === "glass.comp") {
+    // Mathematically exact fast path: inside a room (`sky` is 1x1 constant tint),
+    // glass pixels whose ray does not overlap the film screen get the identical
+    // constant color across all 16 taps, so skip the 16-tap trig/fetch loop.
+    code = code.replace(
+      /vec3 sum=vec3\(0\.\);[\s\S]*?vec3 color=sum\/16\.;/,
+      [
+        "vec3 color;",
+        "    if(textureSize(sky,0).x==1 && (!behind || screen.x<-.055 || screen.x>1.055 || screen.y<-.09 || screen.y>1.09)){",
+        "        color=texelFetch(sky,ivec2(0),0).rgb;",
+        "    }else{",
+        "        vec3 sum=vec3(0.);",
+        "        for(int j=0;j<16;j++){",
+        "            float a=float(j)*2.39996;",
+        "            vec2 d=vec2(cos(a),sin(a))*sqrt(float(j)/16.);",
+        "            vec3 bg=textureLod(sky,sphere+d*vec2(.009,.018),0.).rgb;",
+        "            vec2 v=screen+d*vec2(.055,.09);",
+        "            if(behind && all(greaterThanEqual(v,vec2(0))) && all(lessThanEqual(v,vec2(1)))){",
+        "                vec4 win=textureLod(client,v,0.);",
+        "                bg=mix(bg,win.rgb,win.a*p.normal.w);",
+        "            }",
+        "            sum+=bg;",
+        "        }",
+        "        color=sum/16.;",
+        "    }",
+      ].join("\n"),
+    );
+  }
   const header = [
     "#version 300 es",
     "precision highp float;",
@@ -757,10 +785,31 @@ function deriveWorldVariants(worldVertEs3: string, worldFragEs3: string) {
     /if\(material==PAD\)\{[\s\S]*?\n    \}/,
     "penthouse.glsl PAD channels",
   )[0].replace(/^if\(material==PAD\)\{/, "").replace(/\}\s*$/, "");
-  const textileCoreOnly = textileFn.slice(0, textileFn.indexOf("// Padded channels")) + "\n    return base;\n}";
-  const textileBeddingOnly =
+  // Exact algebraic fast path in textile(): when length(fwidth(at * 114)) >= 0.56,
+  // detail is identically 0, so skip sqrt, smoothstep, and all 3 cos() calls.
+  const textileFastWeave = (fnSrc: string) =>
+    fnSrc.replace(
+      /vec3 thread=at\*114\.;\s*\n\s*float detail=1\.-smoothstep\(\.14,\.56,length\(fwidth\(thread\)\)\);\s*\n\s*vec3 yarn=cos\(thread\*6\.28\);\s*\n\s*float nap=noise2\(\(at\.xz\+at\.y\*vec2\(\.73,-\.81\)\)\*31\.\);\s*\n\s*base\*=\.91\+\.16\*nap\+\.045\*detail\*dot\(N\*N,yarn\.yzx\*yarn\.zxy\);/,
+      [
+        "    float nap=noise2((at.xz+at.y*vec2(.73,-.81))*31.);",
+        "    vec3 fw=fwidth(at);",
+        "    float fw2=dot(fw,fw);",
+        "    float weave=0.;",
+        "    if(fw2<0.0000241305){",
+        "        float detail=1.-smoothstep(.14,.56,114.*sqrt(fw2));",
+        "        vec3 yarn=cos(at*(114.*6.28));",
+        "        weave=.045*detail*dot(N*N,yarn.yzx*yarn.zxy);",
+        "    }",
+        "    base*=.91+.16*nap+weave;",
+      ].join("\n"),
+    );
+  const textileCoreOnly = textileFastWeave(
+    textileFn.slice(0, textileFn.indexOf("// Padded channels")) + "\n    return base;\n}",
+  );
+  const textileBeddingOnly = textileFastWeave(
     textileFn.slice(0, textileFn.indexOf("if(material==PAD){")) +
-    textileFn.slice(textileFn.indexOf("if(material==THROW){"));
+      textileFn.slice(textileFn.indexOf("if(material==THROW){")),
+  );
 
   const penthouseExtTextileFrag = [
     penthouseHeader,
@@ -1032,20 +1081,39 @@ function deriveWorldVariants(worldVertEs3: string, worldFragEs3: string) {
     "}",
   ].join("\n");
 
-  // Constant-folded Bezel shader directly from src/world.frag / penthouse.glsl.
-  const foldPenthouse = (matName: string, glassDoor: boolean): string => {
-    let s = worldFragEs3
-      .replace(/flat\s+in\s+int\s+material\s*;/, "")
-      .replace(/PILLOW=\d+;/, (m) => `${m}\nconst int material=${matName};`)
-      .replace(/void main\(\)\{[\s\S]*$/, "void main(){color=shown(penthouse()*p.light.z);}\n");
-    if (!glassDoor) {
-      s = s.replace(
-        /vec3 penthouse\(\)\{[\s\S]*?\n\}/,
-        "vec3 penthouse(){return surfaceColor();}",
-      );
-    }
-    return s;
-  };
+  // Minimal constant-folded Bezel shader derived directly from src/penthouse.glsl.
+  const bezelBody = mustMatch(
+    penthouseSrc,
+    /if\(material==BEZEL\)\{([\s\S]*?)\n    \}/,
+    "penthouse.glsl BEZEL block",
+  )[1]!;
+  const bezelFragBase = [
+    "#version 300 es",
+    "precision highp float;",
+    "in vec3 at;",
+    "in vec3 n;",
+    "layout(location=0) out vec4 color;",
+    "struct Params { vec4 clip[4]; vec4 light; vec4 screen; vec4 eye; vec4 orientation; };",
+    "uniform Params p;",
+    "uniform sampler2D film;",
+    "uniform vec3 uHorizonRgb;",
+    "vec3 horizon(){return uHorizonRgb;}",
+    "vec3 bezelColor(){",
+    "    vec3 V=normalize(at-p.eye.xyz), N=normalize(n);",
+    bezelBody,
+    "}",
+    "#ifdef GLASS_DOOR",
+    glassFn.replace("surfaceColor()", "bezelColor()"),
+    "#endif",
+    "void main(){",
+    "    #ifdef GLASS_DOOR",
+    "    vec3 c=penthouse();",
+    "    #else",
+    "    vec3 c=bezelColor();",
+    "    #endif",
+    "    color=vec4(clamp(c*p.light.z,0.,1.),1.);",
+    "}",
+  ].join("\n");
 
   // Cinema lens + rear projection booth fascia (exact from src/world.frag).
   const cinemaLensFrag = worldFragEs3
@@ -1250,8 +1318,8 @@ function deriveWorldVariants(worldVertEs3: string, worldFragEs3: string) {
     towerGlassFrag: withGlass(towerFragBase),
     streetsFrag: streetsFragBase,
     streetsGlassFrag: withGlass(streetsFragBase),
-    bezelFrag: foldPenthouse("BEZEL", false),
-    bezelGlassFrag: foldPenthouse("BEZEL", true),
+    bezelFrag: bezelFragBase,
+    bezelGlassFrag: withGlass(bezelFragBase),
     domeBakeFrag,
     domeBakeRgbFrag,
     domeRuntimeFrag,

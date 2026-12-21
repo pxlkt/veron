@@ -124,6 +124,7 @@ export class BackdropPipeline {
   private litTiny: RenderTarget2D;
   private useTinyPano = false;
   private lastPanoMs = -Infinity;
+  private lastPanoScreenGen = -1;
   private hasPano = false;
   private readonly lastSky: SavedSkyState = {
     env: "Black",
@@ -443,7 +444,9 @@ export class BackdropPipeline {
       return false;
     }
 
-    const still = !envAnimated(effectiveEnv) && !hasGlow;
+    const still =
+      !envAnimated(effectiveEnv) &&
+      (!hasGlow || this.lastPanoScreenGen === this.screenGeneration);
     const differs =
       !this.hasPano ||
       this.lastSky.env !== sky.environment ||
@@ -557,6 +560,7 @@ export class BackdropPipeline {
     this.lastSky.glowEy = glowEy;
     this.hasPano = true;
     this.lastPanoMs = nowMs;
+    this.lastPanoScreenGen = this.screenGeneration;
     this.generation++;
     return true;
   }

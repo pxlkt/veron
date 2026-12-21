@@ -414,8 +414,9 @@ fn classify_patch(
     let is_outer_chalk = mat == Material::Chalk as u8
         && (min[1] > 2.30 || min[2] > 10.95 || max[0] < -6.95 || min[0] > 6.95);
     let is_roof_slats = mat == Material::Slats as u8 && min[1] > 2.40;
+    let is_roof_stone = mat == Material::Stone as u8 && min[1] > 2.40;
     let is_far_outside =
-        mat == Material::Streets as u8 || r_mid >= 45.;
+        mat == Material::Streets as u8 || r_mid >= 45. || is_roof_stone;
     let layer = if mat == Material::SkyDome as u8 {
         LAYER_SKY
     } else if is_far_outside {
