@@ -1,0 +1,22 @@
+{
+  "name": "veron-web",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "sync": "bun scripts/sync.ts",
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "check": "tsc --noEmit && bun test",
+    "parity": "bun scripts/parity.ts"
+  },
+  "dependencies": {
+    "three": "^0.188.0"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.5.0",
+    "@types/three": "^0.187.0",
+    "@types/webxr": "^0.5.24",
+    "typescript": "^7.1.2",
+    "vite": "^8.4.5"
+  }
+}

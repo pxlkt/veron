@@ -1,0 +1,6 @@
+/node_modules
+/dist
+# Made from the Rust source by `bun run sync`.
+/generated
+# What `bun run parity` drew.
+/parity
