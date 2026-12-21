@@ -1,4 +1,4 @@
-[veron logo]
+![Veron](assets/steam/wide.png)
 
 Veron is a desktop environment for VR. My agent told me it was a "Wayland compositor with no monitor", but I decided it's a desktop environment.
 
