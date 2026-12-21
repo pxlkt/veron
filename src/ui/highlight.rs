@@ -24,6 +24,7 @@ pub enum Lit {
 }
 /// A lit region on a glass surface, for the glass shader.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(test, derive(serde::Serialize))]
 pub struct Highlight {
     /// Left, top, width and height in surface UV.
     pub rect: [f32; 4],

@@ -10,6 +10,7 @@ pub const TASKBAR_DEPTH: f32 = 1.;
 /// Which of two surfaces is in front where they share a plane. Apart from
 /// that, depth decides.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[cfg_attr(test, derive(serde::Serialize))]
 pub enum ZOrder {
     /// The theater screen where a room has it: a thing of that room, which
     /// the room's own things may stand in front of. Everything else of the

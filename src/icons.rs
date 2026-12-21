@@ -83,7 +83,7 @@ pub fn refresh() {
 
 /// A picture for the shell, decoded away from the frame.
 pub struct Art {
-    path: String,
+    pub path: String,
     pixels: Vec<u8>,
     size: [i32; 2],
 }

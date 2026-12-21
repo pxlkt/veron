@@ -50,6 +50,7 @@ impl State {
 }
 /// The panel's pages: what is used in passing, and where the rest is set.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[cfg_attr(test, derive(serde::Serialize))]
 pub enum Page {
     #[default]
     Home,

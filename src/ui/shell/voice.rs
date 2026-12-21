@@ -29,6 +29,7 @@ const WAITING_SPEED: f32 = 5.;
 const ERASE: f32 = 8.;
 /// The caption's buttons, which type into the focused window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(test, derive(serde::Serialize))]
 pub enum Key {
     /// Deletes the word before the cursor.
     Backspace,

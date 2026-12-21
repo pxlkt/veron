@@ -35,6 +35,7 @@ const BUTTON: f32 = 40.;
 
 /// A part of the now bar that shows more when it is selected.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(test, derive(serde::Serialize))]
 pub enum Part {
     /// A thread, by its place in the list.
     Thread(usize),
@@ -86,6 +87,11 @@ impl State {
     /// Whether it stands in the place of this pill.
     pub fn over(&self, pill: &str) -> bool {
         self.subject.as_ref().is_some_and(|s| s.pill() == pill)
+    }
+    /// Whether a thread's messages are still being set.
+    #[cfg(test)]
+    pub fn setting(&self) -> bool {
+        self.talk.as_ref().is_some_and(|t| t.setter.busy())
     }
     /// What the companion says of a thread.
     pub fn told(&mut self, reading: Reading) {

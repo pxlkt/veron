@@ -32,12 +32,14 @@ const GLOW: (i32, f64, f64) = (4, 5., 0.05);
 const GLYPH: f32 = 1.55;
 pub const FONT: &str = "Google Sans Flex";
 #[derive(Debug, Clone, Copy, PartialEq)]
-enum Weight {
+#[cfg_attr(test, derive(serde::Serialize))]
+pub enum Weight {
     Medium,
     /// For large numerals.
     Light,
 }
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(test, derive(serde::Serialize))]
 pub enum Ink {
     Bright,
     Dim,
@@ -58,7 +60,8 @@ impl Ink {
     }
 }
 #[derive(Debug, Clone, Copy, PartialEq)]
-enum Align {
+#[cfg_attr(test, derive(serde::Serialize))]
+pub enum Align {
     /// Ellipsized at the end.
     Start,
     Center,
@@ -83,6 +86,7 @@ impl From<Glyph> for Mark<'_> {
 }
 /// A piece of a stroked path, in mockup pixels.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(test, derive(serde::Serialize))]
 pub enum Seg {
     Move([f32; 2]),
     Line([f32; 2]),
@@ -91,7 +95,8 @@ pub enum Seg {
     Close,
 }
 #[derive(Debug)]
-enum Item {
+#[cfg_attr(test, derive(serde::Serialize))]
+pub enum Item {
     Box(Rect, f32, [f64; 4]),
     Text {
         rect: Rect,
@@ -102,9 +107,19 @@ enum Item {
         weight: Weight,
     },
     Icon(Rect, String, f64),
-    Preview(Rect, &'static str, &'static [u8]),
+    Preview(
+        Rect,
+        &'static str,
+        #[cfg_attr(test, serde(skip))] &'static [u8],
+    ),
     /// A picture file: corner radius, picture, opacity.
-    Art(Rect, f32, Arc<Art>, f64, Fit),
+    Art(
+        Rect,
+        f32,
+        #[cfg_attr(test, serde(serialize_with = "web::art"))] Arc<Art>,
+        f64,
+        Fit,
+    ),
     /// A stroked rounded rectangle: corner radius, line width, color.
     Outline(Rect, f32, f32, [f64; 4]),
     /// A stroked path: line width, color.
@@ -116,12 +131,17 @@ enum Item {
     /// One of the radial menu's wedges, lit by this much.
     Wedge([f32; 2], radial::Wedge, f32),
     /// The part of a page this far down it that its place has room for.
-    Page(Rect, Arc<talk::Page>, f32),
+    Page(
+        Rect,
+        #[cfg_attr(test, serde(serialize_with = "web::page"))] Arc<talk::Page>,
+        f32,
+    ),
     /// What follows is drawn only inside this rectangle, or everywhere.
     Clip(Option<Rect>),
 }
 #[derive(Debug, Clone, Copy, PartialEq)]
-enum Fit {
+#[cfg_attr(test, derive(serde::Serialize))]
+pub enum Fit {
     /// Cropped to its place.
     Fill,
     /// Whole, at the bottom left.
@@ -161,9 +181,34 @@ pub fn point(pose: Matrix, size: [f32; 2], ray: Matrix) -> Option<[f32; 2]> {
 pub fn art_size(size: [f32; 2]) -> [i32; 2] {
     crate::geom::pixels(size.map(|v| v * UNIT)).map(|v| v as i32)
 }
+/// A line of text as it is drawn, `width` wide.
+pub fn lay(
+    c: &Context,
+    text: &str,
+    width: f64,
+    px: f32,
+    align: Align,
+    weight: Weight,
+) -> pango::Layout {
+    let l = pangocairo::functions::create_layout(c);
+    l.set_font_description(Some(&pango::FontDescription::from_string(&format!(
+        "{FONT} {weight:?} {px}px"
+    ))));
+    l.set_single_paragraph_mode(true);
+    l.set_text(text);
+    l.set_width((width * pango::SCALE as f64) as i32);
+    let (ellipsis, alignment) = match align {
+        Align::Start => (pango::EllipsizeMode::End, pango::Alignment::Left),
+        Align::Center => (pango::EllipsizeMode::End, pango::Alignment::Center),
+        Align::End => (pango::EllipsizeMode::Start, pango::Alignment::Right),
+    };
+    l.set_ellipsize(ellipsis);
+    l.set_alignment(alignment);
+    l
+}
 pub struct Canvas {
-    size: [f32; 2],
-    items: Vec<Item>,
+    pub size: [f32; 2],
+    pub items: Vec<Item>,
     regions: Vec<Region>,
 }
 impl Canvas {
@@ -360,22 +405,25 @@ impl Canvas {
     }
     pub fn finish(mut self, key: &str, pose: Matrix, alpha: f32) -> Spec {
         let regions = std::mem::take(&mut self.regions);
+        let drawing = Arc::new(self);
+        #[cfg(test)]
+        web::keep(key, &drawing);
         Spec {
             material: Material::Glass(None),
             key: key.into(),
             owner: None,
             pose,
-            size: self.size.map(|v| v * UNIT),
+            size: drawing.size.map(|v| v * UNIT),
             scale: 1.,
             order: ZOrder::Shell,
             alpha: alpha.clamp(0., 1.),
             regions,
             solid: true,
-            revision: Some(format!("{:?}", self.items)),
-            draw: Box::new(move |t, _| t.upload(&self.raster(t.size)?)),
+            revision: Some(format!("{:?}", drawing.items)),
+            draw: Box::new(move |t, _| t.upload(&drawing.raster(t.size)?)),
         }
     }
-    fn raster(&self, [w, h]: [u32; 2]) -> Result<Vec<u8>> {
+    pub fn raster(&self, [w, h]: [u32; 2]) -> Result<Vec<u8>> {
         let mut surface = ImageSurface::create(cairo::Format::ARgb32, w as i32, h as i32)?;
         let c = Context::new(&surface)?;
         c.scale(
@@ -477,20 +525,7 @@ impl Canvas {
                     weight,
                 } => {
                     let [x, y, w, h] = rect.map(f64::from);
-                    let l = pangocairo::functions::create_layout(&c);
-                    l.set_font_description(Some(&pango::FontDescription::from_string(&format!(
-                        "{FONT} {weight:?} {px}px"
-                    ))));
-                    l.set_single_paragraph_mode(true);
-                    l.set_text(text);
-                    l.set_width((w * pango::SCALE as f64) as i32);
-                    let (ellipsis, alignment) = match align {
-                        Align::Start => (pango::EllipsizeMode::End, pango::Alignment::Left),
-                        Align::Center => (pango::EllipsizeMode::End, pango::Alignment::Center),
-                        Align::End => (pango::EllipsizeMode::Start, pango::Alignment::Right),
-                    };
-                    l.set_ellipsize(ellipsis);
-                    l.set_alignment(alignment);
+                    let l = lay(&c, text, w, *px, *align, *weight);
                     c.move_to(x, y + (h - l.pixel_size().1 as f64) / 2.);
                     ink.set(&c);
                     pangocairo::functions::show_layout(&c, &l);

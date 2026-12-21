@@ -93,6 +93,7 @@ pub struct State {
 }
 /// An app that shows what goes on in it once the user lets it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(test, derive(serde::Serialize))]
 pub enum Source {
     Calls,
     Threads,

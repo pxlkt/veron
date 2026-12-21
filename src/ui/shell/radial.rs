@@ -36,6 +36,7 @@ const NUDGE: f32 = HOLE - SLIT / 2. - 8.;
 const C: u16 = 46;
 const V: u16 = 47;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(test, derive(serde::Serialize))]
 pub enum Wedge {
     Screenshot,
     Copy,

@@ -7,11 +7,12 @@ use std::f64::consts::TAU;
 macro_rules! glyphs {
     ($($name:ident $file:literal,)*) => {
         #[derive(Debug, Clone, Copy, PartialEq)]
+        #[cfg_attr(test, derive(serde::Serialize))]
         pub enum Glyph { $($name),* }
         impl Glyph {
             #[cfg(test)]
             pub const ALL: &[Self] = &[$(Self::$name),*];
-            fn svg(self) -> &'static str {
+            pub fn svg(self) -> &'static str {
                 match self {
                     $(Self::$name => include_str!(concat!("../assets/icons/", $file, ".svg")),)*
                 }

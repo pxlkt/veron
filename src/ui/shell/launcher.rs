@@ -40,6 +40,7 @@ const SLIDE: f32 = 0.38;
 const FLICK: f32 = 0.7;
 const REST: f32 = 0.3;
 #[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(test, derive(serde::Serialize))]
 pub enum Tab {
     #[default]
     Apps,

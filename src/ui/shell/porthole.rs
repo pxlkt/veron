@@ -36,6 +36,7 @@ const LIMITS: [f32; 2] = [0.12, 4.];
 const SMALL: f32 = 0.01;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(test, derive(serde::Serialize))]
 pub enum Part {
     /// Anywhere on the window or its pill, to hold it by.
     Body,

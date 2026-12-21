@@ -34,6 +34,7 @@ impl Screen {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[cfg_attr(test, derive(serde::Serialize))]
 pub enum World {
     Cinema,
     Deck,

@@ -20,6 +20,7 @@ impl Texture {
     }
 }
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+#[cfg_attr(test, derive(serde::Serialize))]
 #[repr(u32)]
 pub enum Environment {
     #[default]
@@ -85,6 +86,7 @@ pub const FILM: [u32; 2] = [32, 18];
 
 /// A world in place of the ambient sky.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(test, derive(serde::Serialize))]
 pub struct Room {
     pub world: World,
     /// Day, sunset and night at 0, 1 and 2.

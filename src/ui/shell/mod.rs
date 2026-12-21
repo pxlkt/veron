@@ -23,6 +23,8 @@ mod talk;
 mod taskbar;
 pub mod theater;
 mod voice;
+#[cfg(test)]
+mod web;
 use super::{anim::*, highlight::HOVER_FADE, *};
 use crate::glyph::Glyph;
 use crate::{
@@ -51,6 +53,7 @@ const TURN_TIME: f32 = 0.15;
 const FACE_HOLD: f32 = 0.5;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(test, derive(serde::Serialize))]
 pub enum Panel {
     Launcher,
     Keyboard,
@@ -85,6 +88,7 @@ impl Panel {
     }
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(test, derive(serde::Serialize))]
 pub enum Btn {
     Open(Panel),
     /// Anywhere bare on the taskbar: a grip there moves it.
@@ -289,26 +293,30 @@ impl Shell {
     }
     fn poll(&mut self, now: f32) {
         while let Some(message) = self.services.as_ref().and_then(Services::receive) {
-            match message {
-                Message::Apps { items } => {
-                    crate::icons::refresh();
-                    self.launcher.apps = items
-                }
-                Message::Notification(notice) => {
-                    let silent = self.control.dnd || self.open.is_some();
-                    self.notifications.push(notice, now, silent)
-                }
-                Message::Media { items } => self.now.players = items,
-                Message::Call(call) => self.now.call = call,
-                Message::Threads(threads) => self.now.threads = threads,
-                Message::Thread(reading) => self.activity.told(reading),
-                Message::Cinema(cinema) => self.theater.cinema = cinema,
-                Message::Games { items, categories } => self.launcher.games.list(items, categories),
-                Message::Captures { items } => self.control.captures = items,
-                Message::Game(progress) => games::progress(self, now, progress),
-                Message::Share(ask) => self.share.ask(ask),
-                Message::Unshare { id } => self.share.over(id),
+            self.told(now, message)
+        }
+    }
+    /// What the companion says.
+    fn told(&mut self, now: f32, message: Message) {
+        match message {
+            Message::Apps { items } => {
+                crate::icons::refresh();
+                self.launcher.apps = items
             }
+            Message::Notification(notice) => {
+                let silent = self.control.dnd || self.open.is_some();
+                self.notifications.push(notice, now, silent)
+            }
+            Message::Media { items } => self.now.players = items,
+            Message::Call(call) => self.now.call = call,
+            Message::Threads(threads) => self.now.threads = threads,
+            Message::Thread(reading) => self.activity.told(reading),
+            Message::Cinema(cinema) => self.theater.cinema = cinema,
+            Message::Games { items, categories } => self.launcher.games.list(items, categories),
+            Message::Captures { items } => self.control.captures = items,
+            Message::Game(progress) => games::progress(self, now, progress),
+            Message::Share(ask) => self.share.ask(ask),
+            Message::Unshare { id } => self.share.over(id),
         }
     }
 }

@@ -241,6 +241,14 @@ impl Page {
         Ok(())
     }
 }
+/// How much room the text takes.
+fn measure(c: &Context, words: &Words) -> [f32; 2] {
+    let (_, r) = lay(c, words).pixel_extents();
+    let size = [r.width() as f32, r.height() as f32];
+    #[cfg(test)]
+    MEASURED.lock().unwrap().push((words.told(), size));
+    size
+}
 /// Where a stretch of the text is, one rectangle to a line.
 fn chips(layout: &pango::Layout, range: &Range<usize>) -> Vec<[f64; 4]> {
     let unit = |v: i32| v as f64 / pango::SCALE as f64;
@@ -303,8 +311,7 @@ impl Flow<'_> {
     }
     /// Text at its place. Returns how much room it takes.
     fn set(&mut self, words: Words) -> [f32; 2] {
-        let (_, r) = lay(self.c, &words).pixel_extents();
-        let (w, h) = (r.width() as f32, r.height() as f32);
+        let [w, h] = measure(self.c, &words);
         self.right = self.right.max(words.at[0] + w + 1.);
         self.pieces.push(Piece {
             top: words.at[1],
@@ -630,8 +637,7 @@ impl Flow<'_> {
         for (i, row) in rows.iter().enumerate() {
             for (k, cell) in row.iter().take(columns).enumerate() {
                 let one = words(cell.clone(), [0.; 2], 384., i == 0, Alignment::None);
-                let (_, r) = lay(self.c, &one).pixel_extents();
-                wide[k] = wide[k].max(r.width() as f32 + 2.)
+                wide[k] = wide[k].max(measure(self.c, &one)[0] + 2.)
             }
         }
         let room = width - PAD * (columns - 1) as f32;
@@ -742,11 +748,59 @@ impl Setter {
             Err(error) => eprintln!("T3 Code thread: {error:#}"),
         });
     }
+    #[cfg(test)]
+    pub fn busy(&self) -> bool {
+        self.0.is_some()
+    }
     /// The page, once, as soon as it is set.
     pub fn done(&mut self) -> Option<Arc<Page>> {
         let page = self.0.as_ref()?.try_recv().ok()?;
         self.0 = None;
         Some(page)
+    }
+}
+/// What has been measured, for the browser client to go by.
+#[cfg(test)]
+pub static MEASURED: std::sync::Mutex<Vec<(serde_json::Value, [f32; 2])>> =
+    std::sync::Mutex::new(vec![]);
+#[cfg(test)]
+impl Words {
+    fn told(&self) -> serde_json::Value {
+        // Where a script counts from: UTF-16, not bytes.
+        let at = |i: usize| self.rich.text[..i].encode_utf16().count();
+        let spans: Vec<_> = (self.rich.spans.iter())
+            .map(|(range, s)| {
+                serde_json::json!({
+                    "range": [at(range.start), at(range.end)],
+                    "bold": s.bold, "italic": s.italic, "strike": s.strike,
+                    "code": s.code, "link": s.link, "file": s.file,
+                })
+            })
+            .collect();
+        serde_json::json!({
+            "text": self.rich.text, "spans": spans, "at": self.at, "width": self.width,
+            "size": self.size, "leading": self.leading, "color": self.color,
+            "mono": self.mono, "align": format!("{:?}", self.align),
+            "weight": if self.weight == pango::Weight::Semibold { 600 } else { 400 },
+        })
+    }
+}
+#[cfg(test)]
+impl Page {
+    /// All of it but its stamp, for the browser client.
+    pub fn told(&self) -> serde_json::Value {
+        let pieces: Vec<_> = (self.pieces.iter())
+            .map(|p| {
+                let what = match &p.what {
+                    What::Words(words) => serde_json::json!({ "Words": words.told() }),
+                    What::Box(r, radius, color) => serde_json::json!({ "Box": [r, radius, color] }),
+                };
+                serde_json::json!({ "top": p.top, "bottom": p.bottom, "what": what })
+            })
+            .collect();
+        serde_json::json!({
+            "pieces": pieces, "pictures": self.pictures, "height": self.height,
+        })
     }
 }
 #[cfg(test)]

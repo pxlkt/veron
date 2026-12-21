@@ -54,24 +54,28 @@ const TICKET: f32 = 260.;
 const TILT: f32 = 10.;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(test, derive(serde::Serialize))]
 pub enum Tab {
     #[default]
     Rooms,
     Ambient,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(test, derive(serde::Serialize))]
 pub enum Scene {
     Ambient(Environment),
     Room(World),
 }
 /// Where the screen's light lands on the panorama, in its UV space.
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
+#[cfg_attr(test, derive(serde::Serialize))]
 pub struct Glow {
     pub center: [f32; 2],
     pub extent: [f32; 2],
     pub amount: f32,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(test, derive(serde::Serialize))]
 pub enum TimeOfDay {
     Day,
     Sunset,
