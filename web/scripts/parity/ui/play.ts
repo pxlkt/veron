@@ -1,0 +1,111 @@
+//! Plays the steps of src/ui/shell/web.rs in the client.
+import type { Matrix, Pair } from "../../../src/ui/geom.ts";
+import { IDLE, Router, touch } from "../../../src/ui/mod.ts";
+import { Registry } from "../../../src/ui/registry.ts";
+import type { Message } from "../../../src/ui/shell/services.ts";
+import * as shell from "../../../src/ui/shell/mod.ts";
+import * as share from "../../../src/ui/shell/share.ts";
+
+type Step =
+  | { At: number }
+  | { Press: shell.Btn }
+  | { Hover: shell.Btn | null }
+  | { Tell: Message }
+  | "Menu"
+  | { Head: Matrix }
+  | { Turn: number }
+  | { Stick: Pair }
+  | { Open: [string, string, Pair] }
+  | { Resize: [number, Pair] }
+  | { Shut: number }
+  | { Fullscreen: [number, boolean] }
+  | { Live: number }
+  | { Look: string | null };
+/** What there is to see, as Rust wrote it down. */
+// biome-ignore lint: read from JSON, and compared as a whole
+export type Look = any;
+export interface Case {
+  name: string;
+  steps: Step[];
+  looks: Look[];
+}
+export function* play(
+  { steps, looks }: Case,
+  twelve: boolean,
+): Generator<{ when: string; rust: Look; here: Look }> {
+  let stage: Look[] = [];
+  const r = new Registry((r) => {
+    for (const { id, ...to } of stage) {
+      const w = r.windows.get(id);
+      if (w) Object.assign(w, structuredClone(to));
+    }
+  });
+  const d = r.desktop;
+  let [n, last] = [0, "the start"];
+  for (const step of steps) {
+    if (typeof step === "object" && "Look" in step) {
+      const rust = looks[n++]!;
+      stage = rust.stage;
+      Object.assign(shell.time, { seconds: () => rust.seconds, twelve });
+      r.arrange();
+      const when = `${d.now.toFixed(2)} s, after ${last}`;
+      yield { when, rust, here: look(r, rust) };
+      d.cues = [];
+      r.commands = [];
+      continue;
+    }
+    if (typeof step !== "object" || !("At" in step || "Hover" in step))
+      last = JSON.stringify(step).slice(0, 80);
+    if (step === "Menu") {
+      shell.shortcuts(new Router(), r, { ...IDLE, taskbar: true });
+      d.shell.view.latched = false;
+    } else if ("At" in step) shell.update(r, step.At);
+    else if ("Press" in step) shell.click(r, step.Press);
+    else if ("Hover" in step) d.highlights.hover = step.Hover;
+    else if ("Tell" in step) d.shell.told(step.Tell);
+    else if ("Head" in step) d.shell.head = step.Head;
+    else if ("Turn" in step) {
+      shell.shortcuts(new Router(), r, { ...IDLE, scroll: [step.Turn, 0] });
+      d.shell.view.latched = false;
+    } else if ("Stick" in step) {
+      const [y, count] = step.Stick;
+      for (let i = 1; i <= count; i++) d.shell.activity.stick(d.now + i * 0.02, y);
+    } else if ("Open" in step) r.open(...step.Open);
+    else if ("Resize" in step) r.resize(...step.Resize);
+    else if ("Shut" in step) r.remove(step.Shut);
+    else if ("Fullscreen" in step) {
+      const [id, on] = step.Fullscreen;
+      r.emit({ Requested: [id, "Fullscreen", on] });
+    } else share.ready(r, step.Live);
+  }
+}
+function look(r: Registry, rust: Look): Look {
+  const d = r.desktop;
+  const s = d.shell;
+  const frame = shell.surfaces(r);
+  return {
+    windows: [...r.windows.values()].map(({ id, transform, scale, curve, opacity, order }) => ({
+      id,
+      transform,
+      scale,
+      curve,
+      opacity,
+      order,
+    })),
+    surfaces: frame.map(({ revision: _, draw: _draw, ...spec }) => spec),
+    touches: rust.touches.map(({ ray }: Look) => {
+      const met = touch(frame, ray);
+      return met && { key: met.spec.key, distance: met.distance, action: met.action };
+    }),
+    world: s.theater.world(d.now, d.layout.stands()),
+    glowing: s.theater.glowing,
+    amount: s.theater.amount(d.now),
+    watching: s.theater.watching(),
+    environment: s.environment,
+    shade: s.shade,
+    frame: d.layout.frame(),
+    previews: share.previews(r),
+    cues: d.cues,
+    commands: r.commands,
+  };
+}

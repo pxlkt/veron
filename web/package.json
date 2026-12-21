@@ -11,6 +11,7 @@
     "bench": "bun scripts/bench.ts"
   },
   "dependencies": {
+    "marked": "^18.4.2",
     "three": "^0.188.0"
   },
   "devDependencies": {

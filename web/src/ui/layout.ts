@@ -1,0 +1,81 @@
+//! src/layout.rs, as far as theater goes by it: where the desktop stands
+//! round the user. Windows are not arranged here.
+import { CENTER, type Matrix, type Pair, type Point, Pose, aimed, clamp } from "./geom.ts";
+
+/** A new window opens this far from the eyes, its middle this far below
+ *  their level, as an angle. */
+export const HOME = 1.5;
+export const HOME_RISE = -0.17;
+export interface Lean {
+  azimuth: number;
+  tilt: number;
+}
+/** Where the world stands. */
+export class Facing {
+  constructor(
+    public center: Point,
+    public heading: number,
+    public lean: Lean,
+  ) {}
+  /** Where the world stands to face `head`, or null when the head gives no
+   *  bearing. */
+  static toward(head: Matrix): Facing | null {
+    const h = Pose(head);
+    const forward = h.axis(2).map((v) => -v) as Point;
+    const up = h.axis(1);
+    const pitch = Math.asin(clamp(forward[1], -1, 1));
+    const [s, c] = [Math.sin(pitch), Math.cos(pitch)];
+    const [x, z] = [forward[0] * c - up[0] * s, forward[2] * c - up[2] * s];
+    if (Math.hypot(x, z) < 0.1) return null;
+    const azimuth = Math.atan2(x, -z);
+    const t = clamp((pitch - LEAN[0]) / (LEAN[1] - LEAN[0]), 0, 1);
+    const tilt = (pitch - HOME_RISE) * t * t * (3 - 2 * t);
+    return new Facing(h.origin(), azimuth, { azimuth, tilt });
+  }
+  /** The world's frame when it stands like this. */
+  frame(): Matrix {
+    const [s, c] = [Math.sin(this.heading), Math.cos(this.heading)];
+    const [x, y, z] = this.center;
+    const upright: Matrix = [
+      [c, 0, -s, x],
+      [0, 1, 0, y],
+      [s, 0, c, z],
+    ];
+    if (this.lean.tilt === 0) return upright;
+    const { azimuth, tilt } = this.lean;
+    return Pose(upright).about(this.center, [Math.cos(azimuth), 0, Math.sin(azimuth)], tilt);
+  }
+}
+const LEAN: Pair = [0.2, 0.4];
+export class Layout {
+  private sizes = new Map<number, Pair>();
+  center: Point = CENTER;
+  heading = 0;
+  lean: Lean = { azimuth: 0, tilt: 0 };
+  /** The client size the window was given its place with. */
+  logicalSize(id: number): Pair | null {
+    return this.sizes.get(id) ?? null;
+  }
+  setSize(id: number, size: Pair): void {
+    this.sizes.set(id, size);
+  }
+  remove(id: number): void {
+    this.sizes.delete(id);
+  }
+  frame(): Matrix {
+    return this.stands().frame();
+  }
+  stands(): Facing {
+    return new Facing(this.center, this.heading, this.lean);
+  }
+  /** Where a place in the world's frame is in the room. */
+  room(at: Matrix): Matrix {
+    return Pose(this.frame()).then(at);
+  }
+}
+/** A place `depth` from the eyes in the world's frame, at bearing `yaw` and
+ *  `rise` up from level, facing them. */
+export function around(yaw: number, rise: number, depth: number): Matrix {
+  const [s, c, sr, cr] = [Math.sin(yaw), Math.cos(yaw), Math.sin(rise), Math.cos(rise)];
+  return aimed([s * cr * depth, sr * depth, -c * cr * depth], yaw, rise);
+}

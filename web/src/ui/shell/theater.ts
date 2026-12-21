@@ -1,0 +1,710 @@
+//! src/ui/shell/theater.rs: a fullscreen window becomes a big screen,
+//! everything else steps away and the room goes dark. Its panel picks the
+//! environment and the screen's size, curve, lights and glow.
+import type { Glow } from "../../contract.ts";
+import { PANEL as PANEL_TIME, Tween } from "../anim.ts";
+import * as chrome from "../chrome.ts";
+import {
+  ENVIRONMENTS,
+  type Environment,
+  type Room,
+  type Screen,
+  WORLDS,
+  type World,
+  inPenthouse,
+  level,
+  nameOf,
+  plan as planOf,
+  screen as screenOf,
+  screenPose,
+  seatFrame,
+} from "../environment.ts";
+import { M, type Matrix, OUTPUT, PI, type Pair, type Point, Pose, TAU, clamp } from "../geom.ts";
+import type { Glyph } from "../glyph.ts";
+import type { Facing } from "../layout.ts";
+import type { Spec } from "../mod.ts";
+import type { Registry } from "../registry.ts";
+import {
+  BUTTON_RADIUS,
+  Canvas,
+  type Color,
+  GLASS,
+  HI,
+  type Ink,
+  type Rect,
+  type Seg,
+  WHITE,
+} from "./canvas.ts";
+import * as control from "./control.ts";
+import { type Btn, aside, stance } from "./mod.ts";
+import type { Cinema } from "./services.ts";
+import * as taskbar from "./taskbar.ts";
+
+/** The screen hangs this far away and this far above the center point. */
+const DEPTH = 3.2;
+const RISE = 0.34;
+/** Screen width, and how much each Size step changes it. */
+const WIDTH = 5.5;
+const STEP = 0.45;
+const SIZES: Pair = [-3, 5];
+/** A curved screen spans this many degrees of a cylinder. */
+const ARC = 50;
+const ENTER = 2;
+const EXIT = 1.3;
+const ASK_IN = 0.35;
+const ASK_OUT = 0.2;
+const CURVE_TIME = 0.8;
+const GLOW_TIME = 0.6;
+/** The other windows sink down and back as they fade. */
+const SINK = [0.12, 0.4] as const;
+/** House lights: how much of the environment is left with them down or up. */
+const LIGHTS_DOWN = 0.36;
+const LIGHTS_UP = 0.78;
+const GLOW = 0.55;
+/** The glow reaches this far past the screen's edges. */
+const GLOW_REACH = 1.5;
+/** Mini windows stand in an arc behind the taskbar, this wide and this far
+ *  apart along the arc. */
+export const MINI_WIDTH = 0.8;
+const MINI_PITCH = 0.83;
+export const MINI_SIZE: Pair = [1024, 640];
+const MINI_BOTTOM = taskbar.TOP + 0.015;
+const MINI_BEHIND = 0.3;
+const MINI_TILT = 16;
+/** The pill under one, in mockup pixels. */
+const MINI_PILL = 260;
+/** A window pulled down from the desktop flies to its spot this long. */
+const PULL = 0.6;
+/** Changing seats is a blink: this long, and dark at this share of it, when
+ *  the room is swapped. */
+const BLINK = 0.36;
+const SHUT = 0.4;
+/** The panel: the picker and the ticket side by side. */
+const PANEL: Pair = [692, 264];
+const PICKER = 250;
+const TICKET = 260;
+const TILT = 10;
+
+export type Tab = "Rooms" | "Ambient";
+export type Scene = { Ambient: Environment } | { Room: World };
+export type { Glow } from "../../contract.ts";
+export type TimeOfDay = "Day" | "Sunset" | "Night";
+const phase = (time: TimeOfDay): number => ["Day", "Sunset", "Night"].indexOf(time);
+/** The screen's window and a mini one flying to each other's place. */
+interface Trade {
+  /** Each window, where it was and how wide. */
+  from: [number, Matrix, number][];
+  along: Tween;
+}
+/** A seat, and where the head of whoever took it was from the center point.
+ *  The room stands so that the seat's eyes are theirs. */
+interface Seated {
+  seat: number;
+  head: Point;
+}
+export interface Mini {
+  id: number;
+  /** The size it has on the desktop, which it gets back. */
+  normal: Pair;
+  /** It came from the layout, and goes back to its spot there. */
+  pulled: boolean;
+  /** 0 at its spot on the desktop, 1 above the taskbar. */
+  down: Tween;
+}
+export class Theater {
+  daylight = Tween.at(phase("Sunset"));
+  screen: number | null = null;
+  prompt: number | null = null;
+  asking = Tween.at();
+  transition = Tween.at();
+  /** Theater's own environment. The desktop's returns on exit. */
+  environment: Environment = ENVIRONMENTS[0]!;
+  room: World = "Cinema";
+  /** The seat taken in the room, the one before it, and the blink between
+   *  them, 0 to 1. */
+  seat: [Seated, Seated] = [
+    { seat: planOf("Cinema").home, head: [0, 0, 0] },
+    { seat: planOf("Cinema").home, head: [0, 0, 0] },
+  ];
+  blink = Tween.at(1);
+  /** How much of the way from the center point to their head whoever is seated
+   *  still has. */
+  aside = Tween.at(1);
+  immersion = Tween.at(1);
+  tab: Tab = "Rooms";
+  /** The taskbar has been called back with X. */
+  menu = false;
+  size = 0;
+  zoom = Tween.at();
+  curve = false;
+  bend = Tween.at();
+  lights = false;
+  house = Tween.at();
+  glow = true;
+  spill = Tween.at(1);
+  glowing: Glow | null = null;
+  cinema: Cinema = { active: false, unavailable: null };
+  /** Mini windows: opened while in theater, or pulled down into it from the
+   *  desktop. */
+  mini: Mini[] = [];
+  trade: Trade | null = null;
+  /** 0 on the desktop, 1 in theater. */
+  amount(now: number): number {
+    return this.transition.value(now);
+  }
+  /** Entering or in theater, as opposed to leaving it. */
+  active(): boolean {
+    return this.transition.target() > 0;
+  }
+  /** Only watching: in theater with the taskbar away. */
+  watching(): boolean {
+    return this.active() && !this.menu;
+  }
+  /** The room round the viewer, for a desktop that `stands` round them. It
+   *  leans back with the desktop, or stays level. */
+  world(now: number, stands: Facing): Room | null {
+    if (level(this.room)) stands.lean = { azimuth: 0, tilt: 0 };
+    const amount = this.amount(now) * this.immersion.value(now);
+    const [seat, blink] = this.seated(now);
+    const viewer = seatFrame(this.room, seat.seat);
+    const aside = this.aside.value(now);
+    stands.center = stands.center.map((v, i) => v + seat.head[i]! * aside) as Point;
+    if (amount <= 0) return null;
+    return {
+      world: this.room,
+      time: inPenthouse(this.room) ? this.daylight.value(now) : 0,
+      amount,
+      frame: Pose(stands.frame()).then(Pose(viewer).inverse()),
+      blink,
+    };
+  }
+  /** The seat the room is seen from, and how dark it is in between two. */
+  private seated(now: number): [Seated, number] {
+    const t = this.blink.value(now);
+    return t < SHUT ? [this.seat[1], t / SHUT] : [this.seat[0], (1 - t) / (1 - SHUT)];
+  }
+  /** Whoever has their head at `head` from the center point takes `seat`. */
+  sit(now: number, seat: number, head: Point): void {
+    // The one before is seen until it is dark.
+    const [before] = this.seated(now);
+    const aside = this.aside.value(now);
+    const was = before.head.map((v) => v * aside) as Point;
+    this.aside = Tween.at(1);
+    this.seat = [
+      { seat, head },
+      { seat: before.seat, head: was },
+    ];
+  }
+  /** The world comes round to the user, and its center point to their head. */
+  face(now: number): void {
+    this.aside.set(now, 0, PANEL_TIME, "InOut");
+  }
+  /** Layout windows that theater keeps out of sight and reach. */
+  hides(id: number): boolean {
+    return this.screen !== null && this.screen !== id && !this.isMini(id);
+  }
+  isMini(id: number): boolean {
+    return this.mini.some((m) => m.id === id);
+  }
+  /** Start turning window `id` into the screen. */
+  begin(now: number, id: number): void {
+    this.screen = id;
+    this.menu = false;
+    this.transition.toggle(now, true, ENTER, "InOut");
+  }
+  width(now: number): number {
+    return WIDTH + this.zoom.value(now) * STEP;
+  }
+  houseLights(now: number): number {
+    const left = LIGHTS_DOWN + (LIGHTS_UP - LIGHTS_DOWN) * this.house.value(now);
+    return 1 - this.amount(now) * (1 - left);
+  }
+  /** `head` is where the user's is from the center point. */
+  click(now: number, b: Btn, head: Point): void {
+    if (b === "Curve") {
+      this.curve = !this.curve;
+      this.bend.toggle(now, this.curve, CURVE_TIME, "InOut");
+    } else if (b === "Lights") {
+      this.lights = !this.lights;
+      this.house.toggle(now, this.lights, GLOW_TIME, "Out");
+    } else if (b === "Glow") {
+      this.glow = !this.glow;
+      this.spill.toggle(now, this.glow, GLOW_TIME, "Out");
+    } else if (typeof b !== "object") return;
+    else if ("Tab" in b) this.tab = b.Tab;
+    else if ("Scene" in b) {
+      if ("Ambient" in b.Scene) {
+        this.environment = b.Scene.Ambient;
+        this.immersion.toggle(now, false, CURVE_TIME, "InOut");
+      } else {
+        const room = b.Scene.Room;
+        if (this.room !== room) {
+          for (const seated of this.seat) seated.seat = planOf(room).home;
+        }
+        this.room = room;
+        this.immersion.toggle(now, true, CURVE_TIME, "InOut");
+      }
+    } else if ("TimeOfDay" in b) this.daylight.set(now, phase(b.TimeOfDay), 1.5, "InOut");
+    else if ("Seat" in b) {
+      const seat = b.Seat;
+      if (seat < planOf(this.room).seats.length && seat !== this.seat[0].seat) {
+        this.sit(now, seat, head);
+        this.blink = Tween.at();
+        this.blink.set(now, 1, BLINK, "InOut");
+      }
+    } else if ("Size" in b) {
+      this.size = clamp(this.size + b.Size, ...SIZES);
+      this.zoom.set(now, this.size, PANEL_TIME, "Spring");
+    }
+  }
+}
+/** A client asks to be fullscreen or no longer. */
+export function request(r: Registry, id: number, on: boolean): void {
+  const now = r.desktop.now;
+  const t = r.desktop.shell.theater;
+  if (!on) {
+    if (t.screen === id) exit(r);
+    else {
+      if (t.prompt === id) t.asking.toggle(now, false, ASK_OUT, "Out");
+      r.command({ Respond: [id, "Fullscreen", false] });
+    }
+  } else if (t.screen === id && t.active()) {
+    r.command({ Respond: [id, "Fullscreen", true] });
+  } else if (t.screen !== null) {
+    fill(r, id);
+  } else {
+    const old = t.prompt;
+    t.prompt = id;
+    t.asking.toggle(now, true, ASK_IN, "Spring");
+    if (old !== null && old !== id) fill(r, old);
+  }
+}
+/** Fullscreen without theater: the app fills its own window. */
+function fill(r: Registry, id: number): void {
+  r.command({ Respond: [id, "Fullscreen", true] });
+}
+export function answer(r: Registry, id: number, yes: boolean): void {
+  const w = r.windows.get(id);
+  if (!w) return;
+  const [now, head] = [r.desktop.now, aside(r.desktop)];
+  const s = r.desktop.shell;
+  s.theater.asking.toggle(now, false, ASK_OUT, "Out");
+  if (!yes) return fill(r, id);
+  s.show(now, null);
+  if (s.theater.amount(now) === 0) {
+    s.theater.sit(now, s.theater.seat[0].seat, head);
+    s.theater.seat[1] = { ...s.theater.seat[0] };
+  }
+  s.theater.begin(now, id);
+  s.send({ screen: { pid: w.pid } });
+  r.desktop.cues.push(["theater-enter", 1, w.transform]);
+  r.command({ Respond: [id, "Fullscreen", true] });
+  r.command({ Focus: id });
+  r.requestSize(id, ...OUTPUT);
+}
+/** The screen and mini window `id` trade places. */
+export function swap(r: Registry, id: number): void {
+  const now = r.desktop.now;
+  const t = r.desktop.shell.theater;
+  const [i, before] = [t.mini.findIndex((m) => m.id === id), t.screen];
+  if (i < 0 || before === null || !t.active()) return;
+  const [on, off] = [r.windows.get(id), r.windows.get(before)];
+  if (!on || !off) return;
+  const from = [on, off].map((w): [number, Matrix, number] => [
+    w.id,
+    w.transform,
+    w.geometry[0] * M * w.scale,
+  ]);
+  const l = r.desktop.layout;
+  const came = t.mini[i]!;
+  t.mini[i] = {
+    id: before,
+    normal: l.logicalSize(before) ?? off.geometry,
+    pulled: true,
+    down: Tween.at(1),
+  };
+  t.screen = id;
+  const along = Tween.at();
+  along.set(now, 1, PULL, "InOut");
+  t.trade = { from, along };
+  // Opened in theater, it has had no place on the desktop.
+  if (!came.pulled) l.setSize(id, came.normal);
+  r.desktop.shell.send({ screen: { pid: on.pid } });
+  r.command({ Respond: [before, "Fullscreen", false] });
+  r.requestSize(before, ...MINI_SIZE);
+  r.command({ Respond: [id, "Fullscreen", true] });
+  r.requestSize(id, ...OUTPUT);
+  r.command({ Focus: id });
+  r.arrange();
+}
+/** A window that opened in theater: it stands above the taskbar, laid out
+ *  small. `size` is the size it opened at. */
+export function opened(r: Registry, id: number, size: Pair): void {
+  const mini = { id, normal: size, pulled: false, down: Tween.at(1) };
+  r.desktop.shell.theater.mini.push(mini);
+  r.requestSize(id, ...MINI_SIZE);
+}
+/** Bring an app's windows open on the desktop down into theater beside the
+ *  screen, and focus the first of them, or the screen if that is all the app
+ *  has. */
+export function pull(r: Registry, ids: number[]): void {
+  const now = r.desktop.now;
+  const t = r.desktop.shell.theater;
+  const coming = ids.filter((id) => t.screen !== id && !t.isMini(id));
+  const first = ids.find((id) => t.screen !== id) ?? t.screen;
+  if (first === null) return;
+  for (const id of coming) {
+    const normal = r.desktop.layout.logicalSize(id);
+    if (!normal) continue;
+    r.minimize(id, false);
+    const down = Tween.at();
+    down.set(now, 1, PULL, "InOut");
+    t.mini.push({ id, normal, pulled: true, down });
+    r.requestSize(id, ...MINI_SIZE);
+  }
+  r.command({ Focus: first });
+  r.arrange();
+}
+export function exit(r: Registry): void {
+  const now = r.desktop.now;
+  const s = r.desktop.shell;
+  const id = s.theater.screen;
+  if (id === null || !s.theater.active()) return;
+  s.show(now, null);
+  s.theater.menu = false;
+  s.theater.transition.toggle(now, false, EXIT, "InOut");
+  s.send({ screen: { pid: null } });
+  s.theater.cinema.active = false;
+  const nowhere: Matrix = [
+    [0, 0, 0, 0],
+    [0, 0, 0, 0],
+    [0, 0, 0, 0],
+  ];
+  r.desktop.cues.push(["theater-exit", 1, r.windows.get(id)?.transform ?? nowhere]);
+  // Mini windows get their own size back, and those pulled down from the
+  // desktop fly back to their spots as the room comes back.
+  for (const m of s.theater.mini) {
+    if (m.pulled) m.down.set(now, 0, EXIT, "InOut");
+    r.requestSize(m.id, ...m.normal);
+  }
+  // The layout still holds the size the window had before it went fullscreen.
+  const size = r.desktop.layout.logicalSize(id);
+  if (size) {
+    r.command({ Respond: [id, "Fullscreen", false] });
+    r.requestSize(id, ...size);
+  }
+}
+export function unmapped(r: Registry, id: number): void {
+  const now = r.desktop.now;
+  const t = r.desktop.shell.theater;
+  t.mini = t.mini.filter((m) => m.id !== id);
+  if (t.prompt === id) t.asking.toggle(now, false, ASK_OUT, "Out");
+  if (t.screen === id) exit(r);
+}
+/** Finish transitions that have run out. */
+export function update(r: Registry): void {
+  const d = r.desktop;
+  const t = d.shell.theater;
+  if (t.asking.target() === 0 && t.asking.value(d.now) === 0) t.prompt = null;
+  if (t.trade && t.trade.along.value(d.now) >= 1) t.trade = null;
+  if (t.screen !== null && !t.active() && t.amount(d.now) === 0) {
+    t.screen = null;
+    // Windows opened in theater take their place on the desktop, and those
+    // pulled down from it are back in theirs.
+    for (const m of t.mini.splice(0)) {
+      if (!m.pulled && r.windows.has(m.id)) d.layout.setSize(m.id, m.normal);
+    }
+  }
+}
+/** Lay theater over the stage's arrangement: the screen flies out, the rest
+ *  sinks away, and windows opened in theater line up above the taskbar. */
+export function apply(r: Registry): void {
+  const d = r.desktop;
+  const now = d.now;
+  const s = d.shell;
+  const l = d.layout;
+  const t = s.theater;
+  t.glowing = null;
+  if (t.screen === null) return;
+  const a = t.amount(now);
+  let far = l.room(stance(0, RISE, DEPTH, 0));
+  // The screen belongs to the room. Moving the desktop moves only the shelf
+  // and controls. Ambient mode retains the layout's screen.
+  const immersion = t.immersion.value(now);
+  const screen = screenOf(t.room);
+  const [halfWidth, halfHeight] = screen.half;
+  const room = t.world(now, l.stands());
+  const [hall, blink] = room ? [room.frame, room.blink * room.amount] : [l.frame(), 0];
+  far = Pose(far).blend(Pose(hall).then(screenPose(screen)), immersion);
+  const shelfAlpha = clamp(s.bar.show.value(now), 0, 1) * (1 - s.dim);
+  for (const [id, w] of r.windows) {
+    const natural = Math.max(w.geometry[0], 1) * M;
+    const mini = t.mini.findIndex((m) => m.id === id);
+    if (t.screen === id) {
+      w.transform = Pose(w.transform).blend(far, a);
+      const size = l.logicalSize(id);
+      const before = size ? size[0] * M : natural;
+      // Fit the picture inside the proscenium, including 4:3 films.
+      const aspect = w.geometry[0] / Math.max(w.geometry[1], 1);
+      const fit = 2 * Math.min(halfWidth, halfHeight * aspect);
+      const target = t.width(now) + (fit - t.width(now)) * immersion;
+      const width = before + (target - before) * a;
+      w.scale = width / natural;
+      w.curve = (t.bend.value(now) * a * (1 - immersion) * ARC) / 360;
+      w.opacity *= 1 - blink;
+      if (a * immersion > 0.5) w.order = "Room";
+      const amount = GLOW * a * t.spill.value(now);
+      if (amount > 0) {
+        // The environment and its halo stand in the world's frame.
+        const v = Pose(Pose(w.transform).within(l.frame())).origin();
+        const distance = Math.hypot(v[0], v[2]);
+        const height = (width * w.geometry[1]) / Math.max(w.geometry[0], 1);
+        t.glowing = {
+          center: [
+            0.5 + Math.atan2(v[0], -v[2]) / TAU,
+            0.5 - Math.atan2(v[1], distance) / PI,
+          ],
+          extent: [
+            (Math.atan2(width / 2, distance) / TAU) * GLOW_REACH,
+            (Math.atan2(height / 2, distance) / PI) * GLOW_REACH,
+          ],
+          amount,
+        };
+      }
+    } else if (mini >= 0) {
+      const m = t.mini[mini]!;
+      const offset = mini - (t.mini.length - 1) / 2;
+      const depth = taskbar.DEPTH + MINI_BEHIND;
+      const height = (w.geometry[1] * M * MINI_WIDTH) / natural;
+      const shelf = s.stand(
+        d,
+        (offset * MINI_PITCH) / depth,
+        MINI_BOTTOM + height / 2,
+        depth,
+        MINI_TILT,
+      );
+      // From where the stage put it on the desktop, a pulled window flies
+      // down, growing to its size above the taskbar. One opened here is
+      // placed by nothing else.
+      const k = m.down.value(now);
+      w.transform = m.pulled ? Pose(w.transform).blend(shelf, k) : shelf;
+      // The stage's own scale is the window's arrival and leaving.
+      w.scale *= 1 + (MINI_WIDTH / natural - 1) * k;
+      w.opacity *= 1 - (1 - shelfAlpha) * k;
+      w.order = "Raised";
+    } else {
+      w.transform = Pose(w.transform).translateLocal(0, -SINK[0] * a, -SINK[1] * a);
+      w.opacity *= 1 - Math.min(a * 2, 1);
+    }
+    const traded = t.trade?.from.find((v) => v[0] === id);
+    if (t.trade && traded) {
+      const [, from, width] = traded;
+      const k = t.trade.along.value(now);
+      const mix = (from: number, to: number) => from + (to - from) * k;
+      w.transform = Pose(from).blend(w.transform, k);
+      w.scale = mix(width, natural * w.scale) / natural;
+      w.curve *= k;
+      w.opacity = mix(1, w.opacity);
+      // Over the chairs, until it is where it goes.
+      if (k < 1) w.order = "Raised";
+    }
+  }
+}
+/** The fullscreen prompt and the pills of windows opened in theater. */
+export function extras(r: Registry, out: Spec[]): void {
+  const d = r.desktop;
+  const t = d.shell.theater;
+  const asking = t.prompt === null ? undefined : r.windows.get(t.prompt);
+  if (asking) {
+    const { id } = asking;
+    const [app] = chrome.label(asking);
+    const c = new Canvas(310, 126);
+    c.fill([0, 0, 310, 126], 20, GLASS);
+    c.icon([16, 18, 28, 28], app, 1);
+    const title = `${app} wants to go fullscreen`;
+    c.line([54, 12, 245, 22], title, 14, "Bright");
+    const note = "Theater mode takes over the view and the sound.";
+    c.line([54, 33, 245, 18], note, 11.5, "Dim");
+    c.button([16, 72, 135, 38], { Text: "Keep as window" }, { Answer: [id, false] });
+    c.primary([159, 72, 135, 38], { Text: "Theater mode" }, { Answer: [id, true] });
+    const a = t.asking.value(d.now);
+    const pose = Pose(asking.transform).translateLocal(0, -0.03 * (1 - a), 0.035);
+    const prompt = c.finish("fullscreen", pose, a);
+    if (t.asking.target() === 0) prompt.regions = [];
+    out.push(prompt);
+  }
+  for (const { id } of t.mini) {
+    const w = r.windows.get(id);
+    if (!w || w.opacity <= 0) continue;
+    const [app, title] = chrome.label(w);
+    const c = new Canvas(MINI_PILL, 30);
+    c.fill([0, 0, MINI_PILL, 30], 15, GLASS);
+    c.icon([8, 5, 20, 20], app, 1);
+    c.line([36, 0, MINI_PILL - 108, 30], title, 13, "Bright");
+    for (const [x, glyph, b] of [
+      [64, "Seat", { Swap: id }],
+      [32, "Close", { Close: id }],
+    ] as [number, Glyph, Btn][]) {
+      const r: Rect = [MINI_PILL - x, 0, 30, 30];
+      c.fill(r, 15, HI);
+      c.glyph(glyph, r, 17, "Bright");
+      c.hit(r, 15, b);
+    }
+    const below = (w.geometry[1] * M * w.scale) / 2 + chrome.PILL_GAP / 2;
+    const pose = Pose(w.transform).translateLocal(0, -below, 0.005);
+    // It comes once its window is there.
+    const there = t.trade ? t.trade.along.value(d.now) ** 4 : 1;
+    const pill = c.finish(`mini.${id}`, pose, w.opacity * there);
+    pill.owner = id;
+    out.push(pill);
+  }
+}
+export function draw(r: Registry, a: number): Spec {
+  const d = r.desktop;
+  const s = d.shell;
+  const t = s.theater;
+  const c = new Canvas(...PANEL);
+  picker(c, t);
+  c.fill([TICKET, 0, PANEL[0] - TICKET, PANEL[1]], 22, GLASS);
+  const on = (v: Tween) => clamp(v.value(d.now), 0, 1);
+  if (t.immersion.target() > 0) {
+    ticket(c, t, d.now);
+  } else {
+    const [left, right, top, bottom] = [327, 480, 45, 136];
+    // Halves round as a single's do.
+    const size = `${Math.fround(WIDTH + t.size * STEP).toFixed(1)} m`;
+    control.step(c, [left, top], control.TILE[0], "Size", size, (n) => ({ Size: n }));
+    const curve = t.curve ? "Curved" : "Flat";
+    control.tile(c, [right, top], "Curve", curve, on(t.bend), "Curve");
+    const state = (v: boolean) => (v ? "On" : "Off");
+    const lights = state(t.lights);
+    control.tile(c, [left, bottom], "Room lights", lights, on(t.house), "Lights");
+    const glow = state(t.glow);
+    control.tile(c, [right, bottom], "Screen glow", glow, on(t.spill), "Glow");
+  }
+  return c.finish("theater", s.above(d, "Theater", PANEL[1], TILT), a);
+}
+/** Top left: theater environments, as Rooms and Ambient tabs. */
+function picker(c: Canvas, t: Theater): void {
+  c.fill([0, 0, PICKER, PANEL[1]], 22, GLASS);
+  const card = (i: number): Rect => [14 + (i % 2) * 114, 38 + Math.floor(i / 2) * 74, 108, 52];
+  const name = ([x, y, w, h]: Rect): Rect => [x, y + h, w, 20];
+  for (const [i, [tab, label]] of (
+    [
+      ["Rooms", "Rooms"],
+      ["Ambient", "Ambient"],
+    ] as [Tab, string][]
+  ).entries()) {
+    const r: Rect = [10 + i * 70, 5, 66, 27];
+    if (t.tab === tab) c.fill(r, 10, HI);
+    c.text(r, label, 13);
+    c.hit(r, 10, { Tab: tab });
+  }
+  if (t.tab === "Ambient") {
+    for (const [i, e] of ENVIRONMENTS.entries()) {
+      c.preview(card(i), e);
+      if (t.immersion.target() === 0 && t.environment === e) c.ring(card(i));
+      c.text(name(card(i)), nameOf(e), 11);
+      c.hit(card(i), BUTTON_RADIUS, { Scene: { Ambient: e } });
+    }
+  } else {
+    for (const [i, room] of WORLDS.entries()) {
+      const [x, y, w, h] = card(i);
+      c.roomPreview(card(i), room);
+      c.fill([x + w - 30, y + 6, 24, 15], 5, GLASS);
+      c.text([x + w - 30, y + 6, 24, 15], "3D", 9.5);
+      if (t.immersion.target() > 0 && t.room === room) c.ring(card(i));
+      c.text(name([x, y, w, h]), nameOf(room), 11);
+      c.hit(card(i), BUTTON_RADIUS, { Scene: { Room: room } });
+    }
+  }
+}
+/** Top right in a room: a booking ticket. The room's own plan, with its
+ *  screen up, on which a seat is taken by pressing it, and a stub. */
+function ticket(c: Canvas, t: Theater, now: number): void {
+  const PLAN: Rect = [TICKET + 28, 30, 232, 222];
+  const plan = planOf(t.room);
+  const left = TICKET + 14;
+  const title = `${nameOf(t.room)} · Pick a seat`;
+  c.line([left, 8, 250, 16], title, 11.5, "Dim");
+  // Rotate the plan to put the screen at the top, even on a side wall.
+  const picture: Screen = screenOf(t.room);
+  const [sin, cos] = [Math.sin(picture.angles[0]), Math.cos(picture.angles[0])];
+  const rotate = ([x, z]: Pair): Pair => [cos * x + sin * z, cos * z - sin * x];
+  const axis = (i: number) => plan.outline.map((p) => rotate(p)[i]!);
+  const low: Pair = [Math.min(...axis(0)), Math.min(...axis(1))];
+  const high: Pair = [Math.max(...axis(0)), Math.max(...axis(1))];
+  const scale = Math.min(PLAN[2] / (high[0] - low[0]), PLAN[3] / (high[1] - low[1]));
+  const spot = (point: Pair): Pair => {
+    const [x, z] = rotate(point);
+    return [
+      PLAN[0] + PLAN[2] / 2 + (x - (low[0] + high[0]) / 2) * scale,
+      PLAN[1] + (z - low[1]) * scale,
+    ];
+  };
+  const on = (line: Pair[]) => line.map(spot);
+  const walls = on(plan.outline);
+  c.shape(walls, [1, 1, 1, 0.04]);
+  const path: Seg[] = walls.map((to) => ({ Line: to }));
+  path.push("Close");
+  c.stroke(path, 1.5, [1, 1, 1, 0.3]);
+  c.shape(on(plan.stage), HI);
+  const screen = [-1, 1].map((side): Seg => {
+    const [x, , z] = Pose(screenPose(picture)).apply([side * picture.half[0], 0, 0]);
+    return { Line: spot([x, z]) };
+  });
+  c.stroke(screen, 2.5, [1, 0.85, 0.6, 0.9]);
+  let row: string | null = null;
+  for (const [i, seat] of plan.seats.entries()) {
+    const shape = on(seat.shape);
+    const of = (i: number, pick: (...v: number[]) => number) => pick(...shape.map((p) => p[i]!));
+    const [x, y] = [of(0, Math.min), of(1, Math.min)];
+    const size: Pair = [of(0, Math.max) - x, of(1, Math.max) - y];
+    if (row !== seat.row) {
+      const at: Rect = [PLAN[0] - 16, y, 12, size[1]];
+      c.label(at, seat.row, 9.5, "Dim");
+    }
+    row = seat.row;
+    const color: Color = t.seat[0].seat === i ? WHITE : [1, 1, 1, 0.24];
+    c.shape(shape, color);
+    c.hit([x, y, size[0], size[1]], 3, { Seat: i });
+  }
+  const [stub, top] = [561, 22];
+  c.fill([stub - 16, 14, 2, PANEL[1] - 28], 1, HI);
+  const seat = plan.seats[t.seat[0].seat]!;
+  for (const [x, label, value] of [
+    [stub, "Row", seat.row],
+    [stub + 58, "Seat", `${seat.number}`],
+  ] as [number, string, string][]) {
+    c.line([x, top, 44, 16], label, 11.5, "Dim");
+    c.line([x, top + 18, 52, 42], value, 34, "Bright");
+  }
+  if (inPenthouse(t.room)) {
+    for (const [i, [time, label]] of (
+      [
+        ["Day", "Day"],
+        ["Sunset", "Sunset"],
+        ["Night", "Night"],
+      ] as [TimeOfDay, string][]
+    ).entries()) {
+      const rect: Rect = [stub, 79 + i * 27, 121, 25];
+      const selected = t.daylight.target() === phase(time);
+      c.fill(rect, 10, selected ? WHITE : HI);
+      const ink: Ink = selected ? "Dark" : "Bright";
+      c.label(rect, label, 12, ink);
+      c.hit(rect, 10, { TimeOfDay: time });
+    }
+  }
+  for (const [i, [label, on, b]] of (
+    [
+      ["Room lights", t.house, "Lights"],
+      ["Screen glow", t.spill, "Glow"],
+    ] as [string, Tween, Btn][]
+  ).entries()) {
+    const r: Rect = [stub, 166 + i * 44, 121, 36];
+    c.fill(r, BUTTON_RADIUS, HI);
+    c.line([r[0] + 9, r[1], 72, r[3]], label, 11.5, "Bright");
+    c.switch(r[0] + 84, r[1] + 9, clamp(on.value(now), 0, 1));
+    c.hit(r, BUTTON_RADIUS, b);
+  }
+}

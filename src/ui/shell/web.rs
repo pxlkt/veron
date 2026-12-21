@@ -402,6 +402,9 @@ fn play(export: &mut Export, name: &str, steps: Vec<Step>) -> Result<Value> {
                     std::thread::sleep(std::time::Duration::from_millis(1));
                     super::update(r, ms)
                 }
+                // It has no inbox, and what is told of there depends on the
+                // machine.
+                r.desktop.shell.notifications = Default::default()
             }
             Press(b) => click(&mut app.server.registry, b),
             Hover(b) => app.server.registry.desktop.highlights.hover = b.map(Lit::Shell),
@@ -1020,6 +1023,7 @@ fn cases() -> Vec<(&'static str, Vec<Step>)> {
         Fullscreen(2, true),
         At(2010),
         At(2500),
+        Look(None),
         Press(Btn::Answer(2, true)),
         At(2510),
         At(5000),

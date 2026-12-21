@@ -1,0 +1,450 @@
+//! src/ui/shell/mod.rs: what the surfaces share: which panel is open, pointer
+//! routing, and the per-frame update.
+import { type Matrix, PI, type Point, Pose, toRadians, wrap } from "../geom.ts";
+import { PANEL, QUICK, Tween } from "../anim.ts";
+import * as chrome from "../chrome.ts";
+import { ENVIRONMENTS, type Environment } from "../environment.ts";
+import { OUTPUT } from "../geom.ts";
+import { Facing, type Layout } from "../layout.ts";
+import { type Desktop, type Router, type Sample, type Spec, touch } from "../mod.ts";
+import type { Registry } from "../registry.ts";
+import * as activity from "./activity.ts";
+import { UNIT } from "./canvas.ts";
+import * as now from "./now.ts";
+import { Pins } from "./pins.ts";
+import {
+  type CallAction,
+  type MediaAction,
+  type Message,
+  NOTHING,
+  QUIET,
+  type Request,
+} from "./services.ts";
+import * as share from "./share.ts";
+import * as taskbar from "./taskbar.ts";
+import * as theater from "./theater.ts";
+
+/** How far the surroundings darken around an open panel. */
+const DIM_SKY = 0.48;
+/** A panel rises this far as it opens. */
+const PANEL_RISE = 0.06;
+/** Panels float just behind the taskbar and this far above its top edge. */
+const PANEL_BEHIND = 0.035;
+const PANEL_GAP = 0.045;
+const TURN = PI / 6;
+const TURN_TIME = 0.15;
+/** Holding the face button this long brings the desktop round. */
+const FACE_HOLD = 0.5;
+
+/** Those of `Panel::ALL` in Rust that a guest has a use for come with a
+ *  drawing. */
+const PANELS = [
+  "Launcher",
+  "Keyboard",
+  "Notifications",
+  "Control",
+  "Theater",
+  "Share",
+  "Activity",
+] as const;
+export type Panel = (typeof PANELS)[number];
+export type Btn =
+  | { Open: Panel }
+  /** Anywhere bare on the taskbar, or on a panel. */
+  | "Grip"
+  | { Surface: Panel }
+  /** An icon on the taskbar. */
+  | { Entry: number }
+  | "Recenter"
+  | { Answer: [number, boolean] }
+  | { Tab: theater.Tab }
+  | { Scene: theater.Scene }
+  /** A seat of the room, by its place in the room's plan. */
+  | { Seat: number }
+  | { TimeOfDay: theater.TimeOfDay }
+  | { Size: number }
+  | "Curve"
+  | "Lights"
+  | "Glow"
+  /** For the player with this id. */
+  | { Media: [number, MediaAction] }
+  | { Call: CallAction }
+  /** Show more of this, from the now bar. */
+  | { Activity: activity.Part }
+  | "Cinema"
+  | "Exit"
+  | { Close: number }
+  /** This small window and theater's screen trade places. */
+  | { Swap: number }
+  /** Show this window to the app that asks for one, or none. */
+  | { Pick: share.What }
+  | "Decline"
+  /** Stop showing a window to an app, by the number of its request. */
+  | { Unshare: number };
+/** Whether two are the same button. */
+export function same(a: Btn | null, b: Btn | null): boolean {
+  if (typeof a === "string" || typeof b === "string" || !a || !b) return a === b;
+  return JSON.stringify(a) === JSON.stringify(b);
+}
+/** Handles are held, not pressed, so they never light up. */
+const lights = (b: Btn): boolean =>
+  b !== "Grip" && !(typeof b === "object" && "Surface" in b);
+/** Snap turns and facing the user move the world and everything in it; both
+ *  ease. */
+interface View {
+  heading: Tween | null;
+  center: Tween[] | null;
+  /** Azimuth and tilt of the lean. */
+  lean: [Tween, Tween] | null;
+  latched: boolean;
+  /** When the face button went down, until it has acted or come up. */
+  facing: number | null;
+}
+export class Shell {
+  /** Hears what the interface asks for. */
+  services: ((request: Request) => void) | null = null;
+  /** Theater is all there is: the taskbar has nothing else on it. */
+  guest = false;
+  head: Matrix | null = null;
+  theater = new theater.Theater();
+  open: Panel | null = null;
+  panels = Object.fromEntries(PANELS.map((p) => [p, Tween.at()])) as Record<Panel, Tween>;
+  /** 0 to 1 while a panel is open. */
+  dim = 0;
+  view: View = { heading: null, center: null, lean: null, latched: false, facing: null };
+  pressed = false;
+  bar = new taskbar.State();
+  now = new now.State();
+  activity = new activity.State();
+  share = new share.State();
+  pins = new Pins();
+  /** What the panorama shows now: the desktop's or the theater's. */
+  environment: Environment = ENVIRONMENTS[0]!;
+  /** Brightness of the environment. */
+  shade = 0;
+  show(now: number, p: Panel | null): void {
+    this.open = p;
+    for (const panel of PANELS) this.panels[panel].toggle(now, p === panel, PANEL, "Out");
+  }
+  progress(now: number, p: Panel): number {
+    return this.panels[p].value(now);
+  }
+  send(request: Request): void {
+    this.services?.(request);
+  }
+  /** Straight ahead of the taskbar's place, `y` above eye level when it is at
+   *  home and leaning back by `tilt` degrees. Whatever stands here is attached
+   *  to the taskbar. */
+  anchor(d: Desktop, y: number, depth: number, tilt: number): Matrix {
+    return this.stand(d, 0, y, depth, tilt);
+  }
+  /** As `anchor`, `yaw` round to the side. */
+  stand(d: Desktop, yaw: number, y: number, depth: number, tilt: number): Matrix {
+    return d.layout.room(stance(yaw, y, depth, tilt));
+  }
+  /** Where a panel of `height` mockup pixels stands above the taskbar. */
+  above(d: Desktop, p: Panel, height: number, tilt: number): Matrix {
+    const half = (height * UNIT * Math.cos(toRadians(tilt))) / 2;
+    return this.anchor(
+      d,
+      taskbar.TOP + PANEL_GAP + half - PANEL_RISE * (1 - this.progress(d.now, p)),
+      taskbar.DEPTH + PANEL_BEHIND,
+      tilt,
+    );
+  }
+  /** What the companion says. */
+  told(message: Message): void {
+    switch (message.event) {
+      case "media":
+        this.now.players = message.items.map((p) => ({ ...NOTHING, ...p }));
+        break;
+      case "call":
+        this.now.call = { ...QUIET, ...message };
+        break;
+      case "threads":
+        this.now.threads = { state: "", items: [], ...message };
+        break;
+      case "thread":
+        this.activity.told(message);
+        break;
+      case "cinema":
+        this.theater.cinema = { active: false, unavailable: null, ...message };
+        break;
+      case "share":
+        this.share.ask(message);
+        break;
+      case "unshare":
+        this.share.over(message.id);
+    }
+  }
+}
+/** A place on the upright cylinder round the world's middle, `y` above eye
+ *  level, facing the middle and leaning back by `tilt` degrees. */
+export function stance(yaw: number, y: number, depth: number, tilt: number): Matrix {
+  const [s, c] = [Math.sin(yaw), Math.cos(yaw)];
+  const [st, ct] = [Math.sin(toRadians(tilt)), Math.cos(toRadians(tilt))];
+  return [
+    [c, s * st, -s * ct, depth * s],
+    [0, ct, st, y],
+    [s, -c * st, c * ct, -depth * c],
+  ];
+}
+export function update(r: Registry, time: number): void {
+  const now_ = time / 1000;
+  const d = r.desktop;
+  d.now = now_;
+  for (const event of r.events()) {
+    if ("Mapped" in event) {
+      const w = r.windows.get(event.Mapped);
+      if (!w) continue;
+      r.arrange();
+      d.cues.push(["open", 1, w.transform]);
+      r.command({ Focus: w.id });
+    } else if ("Unmapped" in event) theater.unmapped(r, event.Unmapped);
+    else {
+      const [id, mode, on] = event.Requested;
+      if (mode === "Fullscreen") theater.request(r, id, on);
+      else {
+        r.command({ Respond: [id, mode, on] });
+        if (on) r.requestSize(id, ...OUTPUT);
+      }
+    }
+  }
+  const s = d.shell;
+  look(s.view, d.layout, now_);
+  theater.update(r);
+  share.update(r);
+  const open = [...r.windows.values()].map((w): [number, string] => [w.id, chrome.label(w)[0]]);
+  open.sort((a, b) => a[0] - b[0]);
+  d.highlights.update(now_);
+  s.pins.refresh(now_, open);
+  // What opens over the now bar is a small thing, as its pill is.
+  s.dim = Math.max(
+    0,
+    ...PANELS.filter((p) => p !== "Activity").map((p) => s.progress(now_, p)),
+  );
+  // The taskbar steps away in theater until X calls it back, and carries the
+  // theater button while there.
+  const inTheater = s.theater.active();
+  s.bar.show.toggle(now_, !inTheater || s.theater.menu, PANEL, "Spring");
+  s.bar.theater.toggle(now_, inTheater, QUICK, "Out");
+  now.update(r);
+  activity.update(d);
+  s.environment = s.theater.amount(now_) > 0.5 ? s.theater.environment : d.environment;
+  s.shade = (1 - DIM_SKY * s.dim) * s.theater.houseLights(now_);
+  r.arrange();
+}
+/** Turn and move the world as far as it has come. */
+function look(view: View, l: Layout, now: number): void {
+  const { heading, center, lean } = view;
+  if (heading) {
+    l.heading = wrap(heading.value(now));
+    if (heading.settled(now)) view.heading = null;
+  }
+  if (center) {
+    l.center = center.map((t) => t.value(now)) as Point;
+    if (center.every((t) => t.settled(now))) view.center = null;
+  }
+  if (lean) {
+    const [azimuth, tilt] = lean;
+    l.lean = { azimuth: wrap(azimuth.value(now)), tilt: tilt.value(now) };
+    if (azimuth.settled(now) && tilt.settled(now)) view.lean = null;
+  }
+}
+export function surfaces(r: Registry): Spec[] {
+  const d = r.desktop;
+  const s = d.shell;
+  const out: Spec[] = [];
+  if (s.bar.show.value(d.now) > 0) out.push(taskbar.draw(r), ...now.draw(d));
+  for (const [p, draw] of [
+    ["Theater", (a) => theater.draw(r, a)],
+    ["Share", (a) => share.draw(r, a)],
+    ["Activity", (a) => activity.draw(d, a)],
+  ] as [Panel, (a: number) => Spec][]) {
+    const a = s.progress(d.now, p);
+    if (a <= 0) continue;
+    const spec = draw(a);
+    // Beneath its buttons, the whole panel is a handle.
+    spec.regions.unshift({ rect: [0, 0, 1, 1], radius: 0, action: { Surface: p } });
+    // On its way out it is no longer in the way.
+    if (s.open !== p) {
+      spec.regions = [];
+      spec.solid = false;
+    }
+    out.push(spec);
+  }
+  theater.extras(r, out);
+  // Glass lights one region: the brightest lit target on the surface.
+  const lit = d.highlights.lit(d.now);
+  for (const spec of out) {
+    for (const [b, amount] of lit) {
+      const region = spec.regions.find((region) => same(region.action, b));
+      if (!region) continue;
+      spec.highlight = { rect: region.rect, radius: region.radius, amount };
+      break;
+    }
+  }
+  return out;
+}
+export function click(r: Registry, b: Btn): void {
+  const now = r.desktop.now;
+  const [focused, head] = [r.focused(), aside(r.desktop)];
+  r.desktop.highlights.press(b, now);
+  const s = r.desktop.shell;
+  if (b === "Recenter") recenter(r.desktop);
+  else if (b === "Exit") theater.exit(r);
+  else if (b === "Curve" || b === "Lights" || b === "Glow") s.theater.click(now, b, head);
+  else if (b === "Cinema") {
+    if (s.theater.cinema.unavailable === null) s.send({ cinema: !s.theater.cinema.active });
+  } else if (b === "Decline") s.show(now, null);
+  else if (b === "Grip") return;
+  else if ("Open" in b) s.show(now, s.open === b.Open ? null : b.Open);
+  else if ("Entry" in b) {
+    const entry = s.pins.entries[b.Entry];
+    if (!entry) return;
+    const press = taskbar.pressOf(entry, focused, (id) => r.windows.get(id)?.minimized ?? false);
+    const ids = "Show" in press ? press.Show : press.Minimize;
+    // In theater an app already open comes down beside the screen rather than
+    // minimizing.
+    if (s.theater.active()) theater.pull(r, ids);
+    else if ("Show" in press) {
+      for (const id of ids) r.minimize(id, false);
+      r.command({ Focus: ids[0]! });
+    } else for (const id of ids) r.minimize(id, true);
+  } else if ("Answer" in b) theater.answer(r, ...b.Answer);
+  else if ("Tab" in b || "Scene" in b || "TimeOfDay" in b || "Seat" in b || "Size" in b)
+    s.theater.click(now, b, head);
+  else if ("Media" in b) s.send({ media: { id: b.Media[0], action: b.Media[1] } });
+  else if ("Call" in b) s.send({ call: b.Call });
+  else if ("Activity" in b) activity.press(s, now, b.Activity);
+  else if ("Pick" in b) share.pick(r, b.Pick);
+  else if ("Unshare" in b) share.stop(s, b.Unshare);
+  else if ("Close" in b) r.command({ Close: b.Close });
+  else if ("Swap" in b) theater.swap(r, b.Swap);
+}
+/** What the clocks go by: Unix time, and whether they count to 12, as the
+ *  user's language does. */
+export const time = {
+  seconds: () => Date.now() / 1000,
+  twelve: new Intl.DateTimeFormat(undefined, { timeStyle: "short" }).resolvedOptions().hour12,
+};
+export function unixTime(): number {
+  return time.seconds();
+}
+export function clockTime(): string {
+  const now = new Date(time.seconds() * 1000);
+  const [h, m] = [now.getHours(), `${now.getMinutes()}`.padStart(2, "0")];
+  if (time.twelve) return `${h % 12 || 12}:${m} ${h < 12 ? "AM" : "PM"}`;
+  return `${`${h}`.padStart(2, "0")}:${m}`;
+}
+const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+const MONTHS = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split(" ");
+/** `local_time("%a %e %b")` in Rust. */
+export function localDate(): string {
+  const now = new Date(time.seconds() * 1000);
+  // GLib pads the day with a space as wide as a figure.
+  const day = `${now.getDate()}`.padStart(2, "\u{2007}");
+  return `${DAYS[now.getDay()]} ${day} ${MONTHS[now.getMonth()]}`;
+}
+/** Where the user's head is from the center point, or from where that is
+ *  going. */
+export function aside(d: Desktop): Point {
+  const { view, head } = d.shell;
+  if (!head) return [0, 0, 0];
+  const center = view.center?.map((t) => t.target()) ?? d.layout.center;
+  return Pose(head)
+    .origin()
+    .map((v, i) => v - center[i]!) as Point;
+}
+/** Face me: glide the world round to stand around the user: upright ahead of
+ *  a level gaze, and leaning back for one lying back. */
+function recenter(d: Desktop): void {
+  const to = d.shell.head && Facing.toward(d.shell.head);
+  if (!to) return;
+  const [now, l] = [d.now, d.layout];
+  const glide = (from: number, to: number) => {
+    const t = Tween.at(from);
+    t.set(now, to, PANEL, "InOut");
+    return t;
+  };
+  const turn = (from: number, to: number) => glide(from, from + wrap(to - from));
+  const { view } = d.shell;
+  view.center = l.center.map((from, i) => glide(from, to.center[i]!));
+  view.heading = turn(l.heading, to.heading);
+  // An upright desktop has no lean axis to turn: it takes the new one.
+  const azimuth =
+    l.lean.tilt === 0 ? Tween.at(to.lean.azimuth) : turn(l.lean.azimuth, to.lean.azimuth);
+  view.lean = [azimuth, glide(l.lean.tilt, to.lean.tilt)];
+  d.shell.theater.face(now);
+}
+/** Face buttons and the stick, which act wherever the lasers point. */
+export function shortcuts(router: Router, r: Registry, sample: Sample): void {
+  const d = r.desktop;
+  const [now, s] = [d.now, d.shell];
+  const { view } = s;
+  // Y, held: face me. It acts once per hold.
+  if (sample.face && !router.last.face) view.facing = now;
+  else if (!sample.face) view.facing = null;
+  const [left] = sample.poses;
+  if (view.facing !== null && now - view.facing >= FACE_HOLD) {
+    view.facing = null;
+    click(r, "Recenter");
+    if (left) d.cues.push(["press", 0, left]);
+  }
+  const [x, y] = sample.scroll;
+  if (Math.abs(x) < 0.3) view.latched = false;
+  const up = s.open === "Activity" && Math.abs(y) > Math.abs(x);
+  s.activity.stick(now, up ? y : 0);
+  // A scroll that drifts sideways is not a turn.
+  if (Math.abs(x) > 0.7 && Math.abs(x) > Math.abs(y) && !view.latched) {
+    view.latched = true;
+    // Turn the world opposite to the requested view rotation.
+    const from = d.layout.heading;
+    const target = view.heading?.target() ?? from;
+    view.heading = Tween.at(from);
+    const to = from + wrap(target - from) - Math.sign(x) * TURN;
+    view.heading.set(now, to, TURN_TIME, "Out");
+  }
+  if (sample.taskbar && !router.last.taskbar && s.theater.active()) {
+    if (left) d.cues.push(["press", 0, left]);
+    s.theater.menu = !s.theater.menu;
+    if (!s.theater.menu) s.show(now, null);
+  }
+}
+/** Pointer input on shell surfaces. `clients` is how far each laser goes
+ *  before it meets a window. */
+export function route(
+  router: Router,
+  r: Registry,
+  sample: Sample,
+  clients: [number, number],
+): void {
+  const d = r.desktop;
+  const [now, s] = [d.now, d.shell];
+  if (s.pressed) {
+    s.pressed = sample.clicks.includes(true);
+    return;
+  }
+  const hand = router.hand();
+  const ray = sample.poses[hand];
+  if (!ray) return;
+  // The first thing the laser meets has the pointer, whatever is behind.
+  const met = touch(d.frame, ray);
+  const down = sample.clicks[hand] && !router.last.clicks[hand];
+  if (!met || met.distance >= clients[hand]!) {
+    if (down && s.open !== null) {
+      s.show(now, null);
+      s.pressed = true;
+    }
+    return;
+  }
+  const { action: b, spec } = met;
+  // A surface with nothing to press there: it stops the laser, and what is
+  // behind it is not pressed through it.
+  if (!b) return;
+  if (lights(b)) d.highlights.hover = b;
+  if (!down) return;
+  if (lights(b)) d.cues.push(["press", hand, spec.pose]);
+  s.pressed = true;
+  click(r, b);
+}
