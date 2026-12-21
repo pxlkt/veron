@@ -30,6 +30,8 @@ const SLIDE: f32 = 0.3;
 const FLICK: f32 = 0.7;
 const REST: f32 = 0.3;
 const REPEAT: f32 = 0.28;
+/// Theater waits this long for a game's next window.
+const NEXT: f32 = 1.5;
 /// Notices about games are numbered from here, clear of the other ones.
 const FIRST_ID: u64 = 1 << 41;
 
@@ -46,6 +48,10 @@ pub struct State {
     next: Option<f32>,
     /// How each game is doing.
     progress: BTreeMap<u32, Progress>,
+    /// The game window last put on theater's screen, and when it closed if
+    /// theater is still waiting for the game's next.
+    screen: Option<Id>,
+    gone: Option<f32>,
 }
 impl State {
     /// Take a new list, with the same game still chosen.
@@ -64,12 +70,6 @@ impl State {
     }
     fn progress(&self, id: u32) -> Progress {
         self.progress.get(&id).cloned().unwrap_or_default()
-    }
-    /// The game being played that a window of this class belongs to.
-    fn playing(&self, class: &str) -> Option<u32> {
-        let id = class.strip_prefix("steam_app_")?.parse().ok()?;
-        let phase = self.progress.get(&id)?.phase;
-        matches!(phase, Phase::Starting | Phase::Running).then_some(id)
     }
     pub fn choose(&mut self, now: f32, i: usize) {
         if i >= self.items.len() || i == self.chosen {
@@ -154,36 +154,87 @@ pub fn progress(s: &mut Shell, now: f32, progress: Progress) {
     };
     s.notifications.push(notice, now, s.control.dnd)
 }
-/// The game being played that a window belongs to.
-fn game_of(r: &Registry, id: Id) -> Option<u32> {
-    let class = chrome::label(r.windows.get(&id)?).0;
-    r.desktop.shell.launcher.games.playing(&class)
+/// The game a window of this class belongs to. Proton, which every game that
+/// opens in veron runs with, names its windows after the game.
+pub fn owner(class: &str) -> Option<u32> {
+    class.strip_prefix("steam_app_")?.parse().ok()
 }
-/// A window has opened. A game's takes the theater's screen, in game mode,
-/// unless that game has it already.
-pub fn opened(r: &mut Registry, id: Id) {
-    let Some(game) = game_of(r, id) else { return };
+pub fn game_of(r: &Registry, id: Id) -> Option<u32> {
+    owner(&chrome::label(r.windows.get(&id)?).0)
+}
+/// A game's windows are only ever on theater's screen, one at a time and in
+/// game mode, whatever size or state they ask for. Out of theater they are
+/// minimized.
+pub fn show(r: &mut Registry, id: Id) {
+    r.minimize(id, false);
+    let state = &mut r.desktop.shell.launcher.games;
+    (state.screen, state.gone) = (Some(id), None);
     let t = &r.desktop.shell.theater;
-    let screen = t.screen.filter(|_| t.active());
-    if screen.and_then(|on| game_of(r, on)) != Some(game) {
-        theater::show(r, id);
-        super::game::start(&mut r.desktop)
+    if t.screen == Some(id) && t.active() {
+        return r.command(Command::Focus(Some(id)));
+    }
+    theater::show(r, id);
+    super::game::start(&mut r.desktop)
+}
+/// A window has opened. A game's newest takes the screen: many open with a
+/// small one before their own.
+pub fn opened(r: &mut Registry, id: Id) {
+    if game_of(r, id).is_some() {
+        show(r, id)
     }
 }
-/// A window has closed. A game that opens with a small window of its own
-/// goes on in the next: its theater does not end with the first.
-/// Returns whether another took its place.
+/// A window has closed. A game goes on in its next: many trade one window for
+/// another as they start or change to borderless, and theater and the pad
+/// wait a moment for it. Returns whether that is the game's business.
 pub fn closed(r: &mut Registry, id: Id) -> bool {
-    let t = &r.desktop.shell.theater;
-    if t.screen != Some(id) || !t.active() {
+    let (t, now) = (&r.desktop.shell.theater, r.desktop.now);
+    let state = &mut r.desktop.shell.launcher.games;
+    if state.screen != Some(id) || t.screen != Some(id) || !t.active() {
         return false;
     }
-    let ids: Vec<_> = r.windows.keys().copied().filter(|&v| v != id).collect();
-    let next = ids.into_iter().find(|&v| game_of(r, v).is_some());
+    state.gone = Some(now);
+    let next = (r.windows.keys().rev().copied())
+        .filter(|v| !r.windows[v].minimized)
+        .find(|&v| game_of(r, v).is_some());
     if let Some(next) = next {
-        theater::show(r, next)
+        show(r, next)
+    }
+    true
+}
+/// End theater when a game's window is gone and no other has come.
+pub fn update(r: &mut Registry) {
+    let now = r.desktop.now;
+    let gone = &mut r.desktop.shell.launcher.games.gone;
+    if gone.is_some_and(|then| now - then > NEXT) {
+        *gone = None;
+        theater::exit(r)
+    }
+}
+/// The taskbar's icon for an app with these windows was pressed. A game
+/// comes back on the screen, or turns to its next window there. Returns
+/// whether they are a game's.
+pub fn front(r: &mut Registry, ids: &[Id]) -> bool {
+    let games: Vec<_> = (ids.iter().copied())
+        .filter(|&id| game_of(r, id).is_some())
+        .collect();
+    let t = &r.desktop.shell.theater;
+    let on = t.screen.filter(|_| t.active());
+    let at = games.iter().position(|&id| Some(id) == on);
+    let next = at.map_or(games.last(), |i| games.get((i + 1) % games.len()));
+    if let Some(&next) = next {
+        show(r, next)
     }
     next.is_some()
+}
+/// Theater ends: put every game window away.
+pub fn leave(r: &mut Registry) {
+    r.desktop.shell.launcher.games.gone = None;
+    let ids: Vec<_> = r.windows.keys().copied().collect();
+    for id in ids {
+        if game_of(r, id).is_some() {
+            r.minimize(id, true)
+        }
+    }
 }
 pub fn draw(c: &mut Canvas, state: &State, now: f32) {
     let Some(game) = state.game() else {
@@ -383,10 +434,7 @@ mod tests {
         assert!(launch(&mut s, 0., "1.desktop"));
         assert_eq!((s.launcher.tab, s.launcher.games.chosen), (Tab::Games, 6));
         assert_eq!(s.open, Some(Panel::Launcher));
-        // Only while it is played are its windows the game's.
-        assert_eq!(s.launcher.games.playing("steam_app_6"), None);
-        progress(&mut s, 0., news(6, Phase::Starting, Trouble::None));
-        assert_eq!(s.launcher.games.playing("steam_app_6"), Some(6));
-        assert_eq!(s.launcher.games.playing("discord"), None);
+        assert_eq!(owner("steam_app_6"), Some(6));
+        assert_eq!(owner("discord"), None);
     }
 }

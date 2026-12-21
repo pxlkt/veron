@@ -106,8 +106,8 @@ enum Item {
     Outline(Rect, f32, f32, [f64; 4]),
     /// A stroked path: line width, color.
     Path(Vec<Seg>, f32, [f64; 4]),
-    /// A filled polygon.
-    Shape(Vec<[f32; 2]>, [f64; 4]),
+    /// A filled outline.
+    Shape(Vec<Seg>, [f64; 4]),
     /// Centered in the rectangle, its grid this many pixels across.
     Glyph(Glyph, Rect, f32, Ink),
     /// One of the radial menu's wedges, lit by this much.
@@ -121,6 +121,21 @@ enum Fit {
     Fill,
     /// Whole, at the bottom left.
     Corner,
+}
+fn trace(c: &cairo::Context, path: &[Seg]) {
+    let p = |[x, y]: [f32; 2]| (x as f64, y as f64);
+    c.new_path();
+    for seg in path {
+        match *seg {
+            Seg::Move(to) => c.move_to(p(to).0, p(to).1),
+            Seg::Line(to) => c.line_to(p(to).0, p(to).1),
+            Seg::Curve(a, b, to) => {
+                let [(x1, y1), (x2, y2), (x3, y3)] = [a, b, to].map(p);
+                c.curve_to(x1, y1, x2, y2, x3, y3)
+            }
+            Seg::Close => c.close_path(),
+        }
+    }
 }
 /// The pose of a point on a surface of `size`, both in mockup pixels.
 pub fn place(pose: Matrix, size: [f32; 2], [x, y]: [f32; 2]) -> Matrix {
@@ -294,7 +309,12 @@ impl Canvas {
         self.fill([x + 2. + 12. * on, y + 2., 14., 14.], 7., WHITE)
     }
     pub fn shape(&mut self, corners: Vec<[f32; 2]>, color: [f64; 4]) {
-        self.items.push(Item::Shape(corners, color))
+        self.solid(corners.into_iter().map(Seg::Line).collect(), color)
+    }
+    /// A filled outline. Parts of it that overlap, drawn the same way round,
+    /// are one.
+    pub fn solid(&mut self, path: Vec<Seg>, color: [f64; 4]) {
+        self.items.push(Item::Shape(path, color))
     }
     pub fn preview(&mut self, r: Rect, e: Environment) {
         self.items.push(Item::Preview(r, e.name(), e.thumbnail()))
@@ -394,28 +414,13 @@ impl Canvas {
                     c.set_line_width(*width as f64);
                     c.stroke()?
                 }
-                Item::Shape(corners, [a, b, d, e]) => {
-                    c.new_path();
-                    for &[x, y] in corners {
-                        c.line_to(x as f64, y as f64)
-                    }
+                Item::Shape(path, [a, b, d, e]) => {
+                    trace(&c, path);
                     c.set_source_rgba(*a, *b, *d, *e);
                     c.fill()?
                 }
                 Item::Path(path, width, [a, b, d, e]) => {
-                    let p = |[x, y]: [f32; 2]| (x as f64, y as f64);
-                    c.new_path();
-                    for seg in path {
-                        match *seg {
-                            Seg::Move(to) => c.move_to(p(to).0, p(to).1),
-                            Seg::Line(to) => c.line_to(p(to).0, p(to).1),
-                            Seg::Curve(a, b, to) => {
-                                let [(x1, y1), (x2, y2), (x3, y3)] = [a, b, to].map(p);
-                                c.curve_to(x1, y1, x2, y2, x3, y3)
-                            }
-                            Seg::Close => c.close_path(),
-                        }
-                    }
+                    trace(&c, path);
                     c.set_line_join(cairo::LineJoin::Round);
                     c.set_line_cap(cairo::LineCap::Round);
                     c.set_source_rgba(*a, *b, *d, *e);

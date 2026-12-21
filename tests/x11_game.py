@@ -1,5 +1,6 @@
-"""Windows like a Proton game's: a small one that gives way to the game's own,
-which goes away again when told to on stdin."""
+"""Windows like a Proton game's: a small one that gives way to the game's own.
+Told on stdin, the newest goes fullscreen or borderless and back, and the
+oldest closes."""
 import sys
 import gi
 gi.require_version("Gdk", "3.0")
@@ -23,8 +24,15 @@ windows = [window(320, 180)]
 
 
 def told(source, _):
-    if source.readline().strip() == "main":
+    what = source.readline().strip()
+    if what == "main":
         windows.append(window(800, 600))
+    elif what == "full":
+        windows[-1].fullscreen()
+    elif what == "window":
+        windows[-1].unfullscreen()
+    elif what == "borderless":
+        windows[-1].resize(1600, 900)
     elif windows:
         windows.pop(0).destroy()
     return True

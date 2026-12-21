@@ -534,20 +534,18 @@ impl ClientCommands for ClientWindow {
                     t.send_configure();
                 }
                 Command::Close(_) => t.send_close(),
-                Command::Respond(_, mode, accept) => {
-                    if let Some(on) = accept {
-                        let flag = match mode {
-                            Request::Fullscreen => xdg_toplevel::State::Fullscreen,
-                            Request::Maximized => xdg_toplevel::State::Maximized,
-                        };
-                        t.with_pending_state(|a| {
-                            if on {
-                                a.states.set(flag)
-                            } else {
-                                a.states.unset(flag)
-                            }
-                        });
-                    }
+                Command::Respond(_, mode, on) => {
+                    let flag = match mode {
+                        Request::Fullscreen => xdg_toplevel::State::Fullscreen,
+                        Request::Maximized => xdg_toplevel::State::Maximized,
+                    };
+                    t.with_pending_state(|a| {
+                        if on {
+                            a.states.set(flag)
+                        } else {
+                            a.states.unset(flag)
+                        }
+                    });
                     t.send_configure();
                 }
                 _ => {}
@@ -561,7 +559,7 @@ impl ClientCommands for ClientWindow {
                     r.size = crate::x11::constrained(x, a, b);
                     let _ = x.configure(r);
                 }
-                Command::Respond(_, mode, Some(on)) => {
+                Command::Respond(_, mode, on) => {
                     let _ = match mode {
                         Request::Maximized => x.set_maximized(on),
                         Request::Fullscreen => x.set_fullscreen(on),

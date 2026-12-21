@@ -270,7 +270,7 @@ the drawn scene behind each surface would not be.
 The control panel's Passthrough tile opens a window into the real world. It
 moves, resizes and closes like any other and goes in front of and behind
 them by depth, but it keeps its real place through recentering, snap turns
-and theater, and nothing dims it. It needs SteamVR 2.19 and Steam Link 2.1
+and theater, and nothing dims it. Wherever it is, it faces the user's head. It needs SteamVR 2.19 and Steam Link 2.1
 on the headset; without them the window says so.
 
 SteamVR shows the headset's cameras wherever the picture is pure green
@@ -331,10 +331,13 @@ desktop stays where it is.
   first, with the pictures Steam has cached. The right stick's left and
   right, or a press, chooses one (the stick does not snap turn there), and
   Play starts it here while Steam stays on the desktop. Steam's own entry
-  for a game, in the Apps tab or on the taskbar, does the same. The game's
-  window opens in theater with game mode on, in place of anything on the
-  screen there, and theater ends when the game does. A splash window hands
-  the screen on to the game's next one.
+  for a game, in the Apps tab or on the taskbar, does the same. A game's
+  windows (Proton's class, `steam_app_<app ID>`) are only ever on theater's
+  screen, in game mode, in place of anything there: the newest shows,
+  whether it is fullscreen, borderless or neither, and nothing is asked.
+  Exit minimizes the game; its taskbar icon brings it back, or turns to its
+  next window. Theater ends with the game, 1.5 s after its last window, as
+  many trade one for another to change mode.
 - services/steam.py starts the game itself, on veron's X11 display, with
   the Proton chosen in Steam and the game's launch options, and changes no
   file of Steam's. Steam sees it as running, counts the playtime and uploads
@@ -439,13 +442,16 @@ desktop stays where it is.
   treat it as XInput. Sticks, clicks, triggers (analog), grips as bumpers
   and A/B/X/Y map straight across. One knock switches to a layer where Y is
   View, B is Menu and the left stick is the D-pad; knock again to switch
-  back. A diagram above the taskbar shows the mapping for 4 s each time it
-  changes. The game's rumble plays on the controllers, its strong motor on
+  back. A knock is a fast approach that stops with less than 5 cm between
+  the controllers' shapes, from their unsmoothed poses. A diagram above the
+  taskbar shows the mapping for 4 s each time it changes, on outlines of the
+  Quest 3's controllers and an Xbox pad at one scale. The game's rumble plays on the controllers, its strong motor on
   the left hand and its weak motor on the right. Knock twice or leave
   theater to give the controllers back. The game's inputs are the
   `/actions/game` set in actions/, active only in game mode. The user
   needs write access to /dev/uinput.
-- When a client asks for fullscreen, a prompt offers theater mode. In
+- When a client asks for fullscreen, a prompt offers theater mode. Kept as
+  a window, it is fullscreen within its own window. In
   theater the window fits the room’s screen (5.5 m wide in The Marquee).
   Its audio plays unpanned, and Cinema sound routes it through
   services/cinema.conf, a

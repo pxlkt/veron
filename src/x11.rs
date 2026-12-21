@@ -258,6 +258,12 @@ impl XwmHandler for Server {
             && matches!(w.window_type(), None | Some(WmWindowType::Normal))
             && w.is_transient_for().is_none()
         {
+            let game = crate::ui::shell::games::owner(&w.class());
+            let [x, y] = if game.is_some() {
+                crate::geom::OUTPUT
+            } else {
+                [x, y]
+            };
             let mut rect = w.geometry();
             rect.size = constrained(&w, x, y);
             if let Err(e) = w.configure(rect) {

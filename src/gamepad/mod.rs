@@ -80,18 +80,6 @@ impl Quest {
             _ => Kind::Button,
         }
     }
-    /// 0 for the left controller, 1 for the right.
-    pub fn hand(self) -> usize {
-        match self {
-            Self::LeftStick
-            | Self::LeftStickClick
-            | Self::LeftTrigger
-            | Self::LeftGrip
-            | Self::X
-            | Self::Y => 0,
-            _ => 1,
-        }
-    }
     /// The pad input in the same place on an Xbox controller.
     fn natural(self) -> Xbox {
         match self {

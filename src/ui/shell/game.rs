@@ -12,13 +12,17 @@ use anyhow::Result;
 
 /// The diagram stays this long after the mapping changes.
 const STAY: f32 = 4.;
-const SIZE: [f32; 2] = [720., 250.];
+const SIZE: [f32; 2] = [900., 330.];
 const TILT: f32 = 10.;
-/// Mapping lines, and the color the lines the alternate layer moves take
-/// on in it.
-const LINE: [f64; 4] = [1., 1., 1., 0.5];
+/// Lines, and the color of what the alternate layer changes.
+const LINE: [f64; 4] = [1., 1., 1., 0.6];
 const MOVED: [f64; 4] = MINT;
-const OUTLINE: [f64; 4] = [1., 1., 1., 0.85];
+const OUTLINE: [f64; 4] = [1., 1., 1., 0.9];
+/// The controllers' bodies, and the controls on them, which cover the lines.
+const BODY: [f64; 4] = [1., 1., 1., 0.07];
+const CONTROL: [f64; 4] = [0.09, 0.08, 0.12, 1.];
+/// How far something goes back while nothing drives it.
+const IDLE: f32 = 0.3;
 
 /// Makes the virtual pad.
 pub type Open = Box<dyn FnMut() -> Result<Box<dyn gamepad::Device>>>;
@@ -162,8 +166,9 @@ pub fn input(r: &mut Registry, sample: Sample) -> Sample {
     let g = &mut d.shell.game;
     g.hands = sample.poses;
     let tap = if d.shell.theater.active() {
-        let tips = sample.poses.map(|p| p.map(|m| Pose(m).origin()));
-        g.taps.feed(now, tips[0].zip(tips[1]).map(|(a, b)| [a, b]))
+        // As tracked: steadied for the laser, an impact is smoothed away.
+        let [left, right] = sample.hands;
+        g.taps.feed(now, left.zip(right).map(|(a, b)| [a, b]))
     } else {
         g.taps = Taps::default();
         None
@@ -205,73 +210,139 @@ pub fn update(d: &mut Desktop) {
     }
 }
 
-/// Where each input sits on the diagram, in its pixels. The Quest
-/// controllers face out from either side of the Xbox pad.
-fn xbox_at(x: Xbox) -> [f32; 2] {
+/// Pixels to a millimeter. The controllers are all to the same scale.
+const SCALE: f32 = 2.;
+/// A drawing in millimeters, set on the diagram. Only its left side is laid
+/// out: the right is the same one mirrored.
+#[derive(Clone, Copy)]
+struct Plan {
+    /// Where its own origin is, on the left.
+    at: [f32; 2],
+    side: usize,
+}
+impl Plan {
+    /// The Quest controller of this hand. Its outline and the places of its
+    /// controls are those of SteamVR's model of the Quest 3's, seen square
+    /// to the face with the buttons.
+    fn quest(hand: usize) -> Self {
+        let at = [100., 146.];
+        Self { at, side: hand }
+    }
+    /// This side of the Xbox pad, from the middle of its top.
+    fn xbox(side: usize) -> Self {
+        let at = [SIZE[0] / 2., 66.];
+        Self { at, side }
+    }
+    fn point(&self, [x, y]: [f32; 2]) -> [f32; 2] {
+        let x = self.at[0] + x * SCALE;
+        let x = if self.side == 0 { x } else { SIZE[0] - x };
+        [x, self.at[1] + y * SCALE]
+    }
+    fn path(&self, path: &[Seg]) -> Vec<Seg> {
+        let p = |v| self.point(v);
+        (path.iter())
+            .map(|seg| match *seg {
+                Seg::Move(a) => Seg::Move(p(a)),
+                Seg::Line(a) => Seg::Line(p(a)),
+                Seg::Curve(a, b, c) => Seg::Curve(p(a), p(b), p(c)),
+                Seg::Close => Seg::Close,
+            })
+            .collect()
+    }
+}
+/// A round control: its middle and radius, in millimeters.
+type Round = ([f32; 2], f32);
+
+/// The Quest controller: a round face over the handle, with the trigger
+/// behind its top and the grip where the middle finger rests.
+const FACE: Round = ([1.8, -16.], 33.5);
+const HANDLE: [Seg; 5] = [
+    Seg::Move([-28.6, -3.]),
+    Seg::Curve([-27., 8.], [-27.2, 22.], [-28.1, 36.]),
+    Seg::Curve([-28.6, 52.], [-25., 71.], [-13., 71.]),
+    Seg::Curve([-4., 71.], [0.2, 55.], [1.9, 42.]),
+    Seg::Curve([3., 33.], [3.8, 26.], [4.4, 17.4]),
+];
+const TRIGGER: [Seg; 3] = [
+    Seg::Move([23., -41.9]),
+    Seg::Curve([22.5, -53.], [16., -59.], [8., -59.5]),
+    Seg::Curve([0., -60.], [-8., -56.], [-9., -47.7]),
+];
+const GRIP: [Seg; 4] = [
+    Seg::Move([3.3, 29.2]),
+    Seg::Line([6.2, 29.2]),
+    Seg::Curve([8.6, 29.2], [10.3, 28.6], [10.3, 25.]),
+    Seg::Line([10.3, 16.4]),
+];
+const STICK: Round = ([-11.1, -25.3], 8.);
+const STICK_BASE: f32 = 10.5;
+const UPPER: Round = ([10.5, -21.7], 5.4);
+const LOWER: Round = ([0.3, -8.9], 5.4);
+const SYSTEM: Round = ([-16., -7.], 4.);
+
+/// The left half of the Xbox pad's outline, from the middle of its bottom
+/// round to its top.
+const HALF: [Seg; 9] = [
+    Seg::Move([0., 77.3]),
+    Seg::Line([-22., 77.3]),
+    Seg::Curve([-30., 77.4], [-34.5, 79.], [-39., 85.]),
+    Seg::Curve([-45., 93.], [-49.5, 101.], [-53.5, 105.]),
+    Seg::Curve([-56.5, 108.], [-66., 107.6], [-70.5, 103.]),
+    Seg::Curve([-77.5, 96.], [-77., 82.], [-74.5, 68.]),
+    Seg::Curve([-72., 53.], [-66.5, 37.], [-60.5, 21.5]),
+    Seg::Curve([-58.5, 16.5], [-56.5, 14.], [-53.3, 12.8]),
+    Seg::Curve([-46., 8.6], [-36., 5.6], [-29., 5.6]),
+];
+/// The plate round the Xbox button.
+const PLATE: [Seg; 3] = [
+    Seg::Move([-31., 5.6]),
+    Seg::Curve([-25., 7.], [-22., 23.], [-9., 23.]),
+    Seg::Line([0., 23.]),
+];
+const BUMPER: [Seg; 5] = [
+    Seg::Move([-53.6, 12.8]),
+    Seg::Curve([-55., 7.], [-42., -5.], [-31., -5.]),
+    Seg::Curve([-24.5, -5.], [-24., 5.6], [-17., 5.6]),
+    Seg::Line([-29., 5.6]),
+    Seg::Curve([-36., 5.6], [-46., 8.6], [-53.6, 12.8]),
+];
+const SHOULDER: [Seg; 3] = [
+    Seg::Move([-49., 1.6]),
+    Seg::Curve([-49.5, -11.], [-44., -17.], [-37., -17.]),
+    Seg::Curve([-31., -17.], [-28., -13.], [-27.4, -4.6]),
+];
+const XBOX_STICK: f32 = 6.;
+const XBOX_STICK_BASE: f32 = 9.;
+const XBOX_BUTTON: f32 = 5.3;
+const DPAD: f32 = 10.;
+/// Where an input is on the pad, from the middle of its top, and how far it
+/// reaches from there.
+fn xbox_at(x: Xbox) -> Round {
     match x {
-        Xbox::LT => [297., 40.],
-        Xbox::RT => [423., 40.],
-        Xbox::LB => [290., 63.],
-        Xbox::RB => [430., 63.],
-        Xbox::LeftStick | Xbox::L3 => [300., 108.],
-        Xbox::RightStick | Xbox::R3 => [400., 140.],
-        Xbox::DPad => [320., 140.],
-        Xbox::View => [342., 104.],
-        Xbox::Menu => [378., 104.],
-        Xbox::X => [404., 106.],
-        Xbox::Y => [420., 90.],
-        Xbox::B => [436., 106.],
-        Xbox::A => [420., 122.],
+        Xbox::LT => ([-37.8, -10.4], 9.),
+        Xbox::RT => ([37.8, -10.4], 9.),
+        Xbox::LB => ([-35.5, 0.6], 9.),
+        Xbox::RB => ([35.5, 0.6], 9.),
+        Xbox::LeftStick | Xbox::L3 => ([-39.3, 29.7], XBOX_STICK_BASE),
+        Xbox::RightStick | Xbox::R3 => ([20.6, 53.3], XBOX_STICK_BASE),
+        Xbox::DPad => ([-20.5, 54.8], DPAD),
+        Xbox::View => ([-11., 31.], 3.6),
+        Xbox::Menu => ([11., 31.], 3.6),
+        Xbox::X => ([29.4, 30.2], XBOX_BUTTON),
+        Xbox::Y => ([40.2, 19.9], XBOX_BUTTON),
+        Xbox::B => ([50.8, 30.2], XBOX_BUTTON),
+        Xbox::A => ([40.2, 40.5], XBOX_BUTTON),
     }
 }
-/// Mirror a left-hand point or rectangle onto the right hand.
-fn mirror_x(x: f32, width: f32, hand: usize) -> f32 {
-    if hand == 0 { x } else { SIZE[0] - x - width }
-}
-fn quest_at(q: Quest) -> [f32; 2] {
-    let [x, y] = match q {
-        Quest::LeftStick | Quest::RightStick | Quest::LeftStickClick | Quest::RightStickClick => {
-            [82., 118.]
-        }
-        Quest::LeftTrigger | Quest::RightTrigger => [150., 92.],
-        Quest::LeftGrip | Quest::RightGrip => [130., 200.],
-        Quest::X | Quest::A => [100., 160.],
-        Quest::Y | Quest::B => [128., 142.],
-    };
-    [mirror_x(x, 0., q.hand()), y]
-}
-/// Half the width of each drawn control, where its line meets it.
-fn quest_reach(q: Quest) -> f32 {
-    match q {
-        Quest::LeftStick | Quest::RightStick | Quest::LeftStickClick | Quest::RightStickClick => {
-            STICK_R
-        }
-        Quest::LeftTrigger | Quest::RightTrigger => 8.,
-        Quest::LeftGrip | Quest::RightGrip => 6.,
-        Quest::A | Quest::B | Quest::X | Quest::Y => QUEST_BUTTON_R,
+/// The color of a letter button, by which it is found on the other
+/// controller without a line.
+fn hue(letter: &str) -> [f64; 4] {
+    match letter {
+        "A" => [0.36, 0.82, 0.36, 1.],
+        "B" => [0.98, 0.38, 0.36, 1.],
+        "X" => [0.33, 0.62, 1., 1.],
+        _ => [1., 0.8, 0.24, 1.],
     }
-}
-fn xbox_reach(x: Xbox) -> f32 {
-    match x {
-        Xbox::LT | Xbox::RT => 15.,
-        Xbox::LB | Xbox::RB => 0.,
-        Xbox::LeftStick | Xbox::RightStick | Xbox::L3 | Xbox::R3 => STICK_R,
-        Xbox::DPad => 12.,
-        Xbox::View | Xbox::Menu => 5.,
-        Xbox::A | Xbox::B | Xbox::X | Xbox::Y => XBOX_BUTTON_R,
-    }
-}
-const STICK_R: f32 = 13.;
-const QUEST_BUTTON_R: f32 = 9.;
-const XBOX_BUTTON_R: f32 = 8.;
-fn letter(q: Quest) -> Option<&'static str> {
-    Some(match q {
-        Quest::A => "A",
-        Quest::B => "B",
-        Quest::X => "X",
-        Quest::Y => "Y",
-        _ => return None,
-    })
 }
 fn circle([x, y]: [f32; 2], r: f32) -> Rect {
     [x - r, y - r, r * 2., r * 2.]
@@ -279,137 +350,199 @@ fn circle([x, y]: [f32; 2], r: f32) -> Rect {
 fn mix(a: [f64; 4], b: [f64; 4], t: f32) -> [f64; 4] {
     std::array::from_fn(|i| a[i] + (b[i] - a[i]) * t as f64)
 }
-fn quest(c: &mut Canvas, hand: usize) {
-    let rect = |[x, y, w, h]: Rect| [mirror_x(x, w, hand), y, w, h];
-    let point = |[x, y]: [f32; 2]| [mirror_x(x, 0., hand), y];
-    c.outline(rect([52., 84., 96., 92.]), 40., 2., OUTLINE);
-    let handle = [
-        Seg::Move(point([76., 172.])),
-        Seg::Curve(point([78., 200.]), point([86., 226.]), point([104., 232.])),
-        Seg::Curve(
-            point([118., 236.]),
-            point([126., 224.]),
-            point([124., 206.]),
-        ),
-        Seg::Line(point([122., 174.])),
-    ];
-    c.stroke(handle.into(), 2., OUTLINE);
-    // The trigger and the grip are underneath; tabs stand in for them.
-    c.outline(rect([142., 84., 16., 16.]), 5., 2., OUTLINE);
-    c.outline(rect([124., 186., 12., 28.]), 5., 2., OUTLINE);
-    let sides = [
-        [
-            Quest::LeftStick,
-            Quest::LeftTrigger,
-            Quest::LeftGrip,
-            Quest::X,
-            Quest::Y,
-        ],
-        [
-            Quest::RightStick,
-            Quest::RightTrigger,
-            Quest::RightGrip,
-            Quest::A,
-            Quest::B,
-        ],
-    ];
-    for q in sides[hand] {
-        let at = quest_at(q);
-        match q.kind() {
-            gamepad::Kind::Stick => {
-                c.outline(circle(at, STICK_R), STICK_R, 2., OUTLINE);
-                c.label(rect([62., 134., 40., 12.]), "Stick", 10., Ink::Dim)
-            }
-            _ => match letter(q) {
-                Some(l) => {
-                    let r = circle(at, QUEST_BUTTON_R);
-                    c.outline(r, QUEST_BUTTON_R, 1.5, OUTLINE);
-                    c.label(r, l, 10., Ink::Bright)
-                }
-                None if q.kind() == gamepad::Kind::Trigger => {
-                    c.label(rect([126., 66., 48., 14.]), "Trigger", 10., Ink::Dim)
-                }
-                None => c.label(rect([136., 216., 36., 14.]), "Grip", 10., Ink::Dim),
-            },
+fn faded([r, g, b, a]: [f64; 4], by: f32) -> [f64; 4] {
+    [r, g, b, a * by as f64]
+}
+/// A round control that covers what is under it.
+fn round(c: &mut Canvas, at: [f32; 2], r: f32, width: f32, color: [f64; 4]) {
+    c.fill(circle(at, r), r, CONTROL);
+    c.outline(circle(at, r), r, width, color)
+}
+fn button(c: &mut Canvas, at: [f32; 2], letter: &str, color: [f64; 4], shown: f32) {
+    let r = XBOX_BUTTON * SCALE;
+    round(c, at, r, 2., faded(color, shown));
+    c.fill(circle(at, r - 1.), r - 1., faded(color, 0.3 * shown));
+    c.label(circle(at, r), letter, 13., Ink::Alpha(shown as f64))
+}
+fn stick(c: &mut Canvas, at: [f32; 2], [base, cap]: [f32; 2], color: [f64; 4]) {
+    round(c, at, base * SCALE, 1.5, faded(color, 0.6));
+    c.fill(circle(at, cap * SCALE), cap * SCALE, [1., 1., 1., 0.12]);
+    c.outline(circle(at, cap * SCALE), cap * SCALE, 2., color)
+}
+/// A left half and its mirror image, joined where it ends.
+fn whole(half: &[Seg]) -> Vec<Seg> {
+    let flip = |[x, y]: [f32; 2]| [-x, y];
+    let end = |seg: &Seg| match *seg {
+        Seg::Move(a) | Seg::Line(a) | Seg::Curve(_, _, a) => flip(a),
+        Seg::Close => [0.; 2],
+    };
+    let mut path = half.to_vec();
+    path.extend(half.last().map(end).map(Seg::Line));
+    for pair in half.windows(2).rev() {
+        let to = end(&pair[0]);
+        path.push(match pair[1] {
+            Seg::Curve(a, b, _) => Seg::Curve(flip(b), flip(a), to),
+            _ => Seg::Line(to),
+        })
+    }
+    path
+}
+/// The bodies, which the lines run over.
+fn bodies(c: &mut Canvas) {
+    for hand in 0..2 {
+        let plan = Plan::quest(hand);
+        let ([x, y], r) = FACE;
+        // The usual four curves for a circle, the way round the rest goes.
+        let k = r * 0.5523;
+        let face = [
+            Seg::Move([x + r, y]),
+            Seg::Curve([x + r, y - k], [x + k, y - r], [x, y - r]),
+            Seg::Curve([x - k, y - r], [x - r, y - k], [x - r, y]),
+            Seg::Curve([x - r, y + k], [x - k, y + r], [x, y + r]),
+            Seg::Curve([x + k, y + r], [x + r, y + k], [x + r, y]),
+            Seg::Close,
+        ];
+        let parts = [&TRIGGER[..], &GRIP, &HANDLE, &face];
+        c.solid(plan.path(&parts.concat()), BODY);
+        for part in parts {
+            c.stroke(plan.path(part), 2.5, OUTLINE)
         }
     }
+    let pad = Plan::xbox(0);
+    let mut body = whole(&HALF);
+    body.push(Seg::Close);
+    c.solid(pad.path(&body), BODY);
+    c.stroke(pad.path(&body), 2.5, OUTLINE);
+    c.stroke(pad.path(&whole(&PLATE)), 1.5, faded(OUTLINE, 0.35));
+    for side in 0..2 {
+        let plan = Plan::xbox(side);
+        for part in [&SHOULDER[..], &BUMPER] {
+            c.solid(plan.path(part), BODY);
+            c.stroke(plan.path(part), 2.5, OUTLINE)
+        }
+    }
+    let ([x, y], r) = (Plan::xbox(0).point([0., 14.3]), 5.2 * SCALE);
+    c.outline(circle([x, y], r), r, 1.5, faded(OUTLINE, 0.35))
 }
-fn xbox(c: &mut Canvas, lit: impl Fn(Xbox) -> f32) {
-    let body = [
-        Seg::Move([290., 70.]),
-        Seg::Curve([320., 62.], [400., 62.], [430., 70.]),
-        Seg::Curve([470., 80.], [492., 120.], [500., 170.]),
-        Seg::Curve([506., 205.], [488., 222.], [468., 212.]),
-        Seg::Curve([448., 202.], [432., 178.], [410., 174.]),
-        Seg::Line([310., 174.]),
-        Seg::Curve([288., 178.], [272., 202.], [252., 212.]),
-        Seg::Curve([232., 222.], [214., 205.], [220., 170.]),
-        Seg::Curve([228., 120.], [250., 80.], [290., 70.]),
-        Seg::Close,
+/// What is on the bodies, over the lines. `lit` is how much each of the
+/// pad's inputs is driven, and `t` how much the alternate layer is on.
+fn controls(c: &mut Canvas, lit: impl Fn(Xbox) -> f32, t: f32) {
+    let moved = mix(OUTLINE, MOVED, t);
+    for (hand, [upper, lower]) in [["Y", "X"], ["B", "A"]].into_iter().enumerate() {
+        let plan = Plan::quest(hand);
+        let color = if hand == 0 { moved } else { OUTLINE };
+        stick(c, plan.point(STICK.0), [STICK_BASE, STICK.1], color);
+        button(c, plan.point(UPPER.0), upper, mix(hue(upper), MOVED, t), 1.);
+        button(c, plan.point(LOWER.0), lower, hue(lower), 1.);
+        let r = SYSTEM.1 * SCALE;
+        round(c, plan.point(SYSTEM.0), r, 1.5, faded(OUTLINE, IDLE));
+        for (name, at) in [("Trigger", [-21., -57.]), ("Grip", [18., 37.])] {
+            let [x, y] = plan.point(at);
+            c.label([x - 30., y - 8., 60., 16.], name, 12., Ink::Dim)
+        }
+    }
+    let plan = Plan::xbox(0);
+    let at = |x| plan.point(xbox_at(x).0);
+    let shown = |x| IDLE + (1. - IDLE) * lit(x);
+    for x in [Xbox::LeftStick, Xbox::RightStick] {
+        let color = faded(OUTLINE, shown(x));
+        stick(c, at(x), [XBOX_STICK_BASE, XBOX_STICK], color)
+    }
+    let (long, wide) = (DPAD * SCALE, 3.2 * SCALE);
+    let [x, y] = at(Xbox::DPad);
+    let corners = [
+        [-wide, -long],
+        [wide, -long],
+        [wide, -wide],
+        [long, -wide],
+        [long, wide],
+        [wide, wide],
+        [wide, long],
+        [-wide, long],
+        [-wide, wide],
+        [-long, wide],
+        [-long, -wide],
+        [-wide, -wide],
     ];
-    c.stroke(body.into(), 2., OUTLINE);
-    for side in [1., -1.] {
-        let x = |v: f32| if side > 0. { v } else { SIZE[0] - v };
-        let bumper = [
-            Seg::Move([x(262.), 72.]),
-            Seg::Curve([x(270.), 61.], [x(290.), 57.], [x(316.), 59.]),
-        ];
-        c.stroke(bumper.into(), 3., OUTLINE);
+    let mut cross: Vec<_> = (corners.iter())
+        .map(|[dx, dy]| Seg::Line([x + dx, y + dy]))
+        .collect();
+    cross.push(Seg::Close);
+    c.solid(cross.clone(), CONTROL);
+    c.stroke(cross, 2., faded(moved, shown(Xbox::DPad)));
+    for x in [Xbox::View, Xbox::Menu] {
+        let r = xbox_at(x).1 * SCALE;
+        round(c, at(x), r, 2., faded(moved, shown(x)))
     }
-    for t in [Xbox::LT, Xbox::RT] {
-        let [x, y] = xbox_at(t);
-        c.outline([x - 15., y - 10., 30., 20.], 6., 2., OUTLINE)
-    }
-    for s in [Xbox::LeftStick, Xbox::RightStick] {
-        c.outline(circle(xbox_at(s), STICK_R), STICK_R, 2., OUTLINE)
-    }
-    let [x, y] = xbox_at(Xbox::DPad);
-    let cross = [
-        [-6., -12.],
-        [6., -12.],
-        [6., -6.],
-        [12., -6.],
-        [12., 6.],
-        [6., 6.],
-        [6., 12.],
-        [-6., 12.],
-        [-6., 6.],
-        [-12., 6.],
-        [-12., -6.],
-        [-6., -6.],
-    ]
-    .map(|[dx, dy]| Seg::Line([x + dx, y + dy]));
-    let mut path = vec![Seg::Move([x - 6., y - 12.])];
-    path.extend(cross);
-    path.push(Seg::Close);
-    c.stroke(path, 1.5, OUTLINE);
-    for b in [Xbox::View, Xbox::Menu] {
-        c.outline(circle(xbox_at(b), 5.), 3., 1.5, OUTLINE)
-    }
-    for (b, l) in [
+    for (x, letter) in [
         (Xbox::A, "A"),
         (Xbox::B, "B"),
         (Xbox::X, "X"),
         (Xbox::Y, "Y"),
     ] {
-        let r = circle(xbox_at(b), XBOX_BUTTON_R);
-        c.outline(r, XBOX_BUTTON_R, 1.5, OUTLINE);
-        c.label(r, l, 9., Ink::Alpha(0.35 + 0.6 * lit(b) as f64))
+        button(c, at(x), letter, hue(letter), shown(x))
     }
-    // Names for the inputs that are not plain to see, dim while nothing
-    // drives them.
-    for (x, name, [dx, dy, w]) in [
-        (Xbox::LT, "LT", [-15., -30., 30.]),
-        (Xbox::RT, "RT", [-15., -30., 30.]),
-        (Xbox::LB, "LB", [-54., -7., 26.]),
-        (Xbox::RB, "RB", [28., -7., 26.]),
-        (Xbox::View, "View", [-20., 8., 32.]),
-        (Xbox::Menu, "Menu", [-12., 8., 32.]),
-        (Xbox::DPad, "D-pad", [-20., 14., 40.]),
+    for (x, name, down) in [
+        (Xbox::LT, "LT", 0.),
+        (Xbox::RT, "RT", 0.),
+        (Xbox::LB, "LB", 0.),
+        (Xbox::RB, "RB", 0.),
+        (Xbox::View, "View", 15.),
+        (Xbox::Menu, "Menu", 15.),
+        (Xbox::DPad, "D-pad", 29.),
     ] {
-        let [px, py] = xbox_at(x);
-        let ink = Ink::Alpha(0.35 + 0.6 * lit(x) as f64);
-        c.label([px + dx, py + dy, w, 12.], name, 10., ink)
+        let ([x, y], ink) = (at(x), Ink::Alpha(shown(x) as f64));
+        c.label([x - 24., y + down - 8., 48., 16.], name, 12., ink)
+    }
+}
+/// The lines, for what is not found by its letter: from the left hand's
+/// controls to the pad's left side, and the same mirrored.
+fn lines(c: &mut Canvas, t: f32) {
+    let mut line = |hand, from: [f32; 2], [a, b]: [[f32; 2]; 2], to: [f32; 2], color| {
+        // The ends are in the two plans, and what steers it in pixels off
+        // the nearer end, toward the other side.
+        let (from, to) = (Plan::quest(hand).point(from), Plan::xbox(hand).point(to));
+        let toward = if hand == 0 { 1. } else { -1. };
+        let steer = |[x, y]: [f32; 2], [dx, dy]: [f32; 2]| [x + dx * toward, y + dy];
+        let path = vec![
+            Seg::Move(from),
+            Seg::Curve(steer(from, a), steer(to, b), to),
+        ];
+        c.stroke(path, 2., color);
+        for end in [from, to] {
+            c.fill(circle(end, 4.), 4., color)
+        }
+    };
+    let between = |a: [f32; 2], b: [f32; 2], t: f32| -> [f32; 2] {
+        std::array::from_fn(|i| a[i] + (b[i] - a[i]) * t)
+    };
+    for hand in 0..2 {
+        line(
+            hand,
+            [21., -50.],
+            [[70., -10.], [-70., 0.]],
+            [-47.9, -9.],
+            LINE,
+        );
+        line(
+            hand,
+            [10.3, 22.],
+            [[110., 0.], [-110., 20.]],
+            [-52.4, 7.],
+            LINE,
+        );
+    }
+    // The sticks: the left one is the D-pad in the alternate layer.
+    let over = [-4.5, -33.5];
+    let end = between([-48.3, 29.7], [-30.5, 54.8], t);
+    let bend = between([-90., 0.], [-150., 0.], t);
+    line(0, over, [[60., -36.], bend], end, mix(LINE, MOVED, t));
+    line(1, over, [[60., -36.], [-100., 0.]], [-29.6, 53.3], LINE);
+    if t > 0. {
+        for hand in 0..2 {
+            let ends = [[150., -12.], [-12., -42.]];
+            line(hand, [15.4, -23.5], ends, [-11., 27.4], faded(MOVED, t))
+        }
     }
 }
 /// The mapping diagram, while it shows.
@@ -429,31 +562,9 @@ pub fn draw(d: &Desktop) -> Option<Spec> {
         let [from, to] = [Layer::Base, Layer::Alternate].map(|l| f32::from(u8::from(driven(l))));
         from + (to - from) * t
     };
-    for q in Quest::ALL {
-        // Lines run from the side of a Quest control that faces the pad to
-        // the side of the pad's control that faces that hand.
-        let toward = if q.hand() == 0 { 1. } else { -1. };
-        let [base, alternate] = [Layer::Base, Layer::Alternate].map(|l| {
-            let x = gamepad::target(l, q);
-            let [px, py] = xbox_at(x);
-            [px - toward * xbox_reach(x), py]
-        });
-        let moved = base != alternate;
-        let to: [f32; 2] = std::array::from_fn(|i| base[i] + (alternate[i] - base[i]) * t);
-        let [qx, qy] = quest_at(q);
-        let from = [qx + toward * quest_reach(q), qy];
-        let mid = (from[0] + to[0]) / 2.;
-        let color = if moved { mix(LINE, MOVED, t) } else { LINE };
-        let path = vec![
-            Seg::Move(from),
-            Seg::Curve([mid, from[1]], [mid, to[1]], to),
-        ];
-        c.stroke(path, 1.5, color);
-        c.fill(circle(to, 3.), 3., color)
-    }
-    quest(&mut c, 0);
-    quest(&mut c, 1);
-    xbox(&mut c, lit);
+    bodies(&mut c);
+    lines(&mut c, t);
+    controls(&mut c, lit, t);
     let hint = [
         "Knock once for View, Menu and the D-pad · twice to leave",
         "Knock once for Y, B and the left stick · twice to leave",
@@ -461,10 +572,10 @@ pub fn draw(d: &Desktop) -> Option<Spec> {
     for (i, text) in hint.into_iter().enumerate() {
         let shown = if i == 0 { 1. - t } else { t };
         c.label(
-            [0., 222., SIZE[0], 20.],
+            [0., 297., SIZE[0], 22.],
             text,
-            12.,
-            Ink::Alpha(0.58 * shown as f64),
+            14.,
+            Ink::Alpha(0.7 * shown as f64),
         )
     }
     let half = SIZE[1] * UNIT * TILT.to_radians().cos() / 2.;
@@ -521,12 +632,12 @@ mod tests {
             r.desktop.shell.theater.begin(0., 1);
             Self { r, log, time: 0 }
         }
-        /// One 90 Hz frame with the tips `apart` and the sample `s`.
+        /// One 90 Hz frame with the controllers `apart` and the sample `s`.
         fn frame(&mut self, apart: f32, mut s: Sample) -> Sample {
             self.time += 11;
             super::super::update(&mut self.r, self.time);
-            let tip = |x: f32| [[1., 0., 0., x], [0., 1., 0., 1.2], [0., 0., 1., -0.3]];
-            s.poses = [Some(tip(0.)), Some(tip(apart))];
+            s.hands = gamepad::tap::tests::held(apart, 0.3).map(Some);
+            s.poses = s.hands;
             input(&mut self.r, s)
         }
         fn hold(&mut self, seconds: f32, s: Sample) -> Sample {
@@ -538,7 +649,8 @@ mod tests {
         }
         /// Swing the controllers together at 1 m/s and apart again.
         fn knock(&mut self, s: Sample) {
-            for d in (0..8).map(|i| 0.4 - i as f32 * 0.04).chain([0.1, 0.25]) {
+            let swing = (1..=10).map(|i| i as f32 * 0.01);
+            for d in swing.clone().rev().chain([0.; 4]).chain(swing) {
                 self.frame(d, s);
             }
         }
@@ -602,6 +714,26 @@ mod tests {
         rig.knock(s);
         rig.hold(0.1, s);
         assert!(rig.log.borrow().sent.last().unwrap().pressed(Xbox::Y));
+    }
+    #[test]
+    fn the_diagram_shows_the_mapping() {
+        // It is drawn by hand, so it is held to the real one here.
+        use {Layer::*, Quest as Q, Xbox as X};
+        for (q, base, alternate) in [
+            (Q::LeftTrigger, X::LT, X::LT),
+            (Q::RightTrigger, X::RT, X::RT),
+            (Q::LeftGrip, X::LB, X::LB),
+            (Q::RightGrip, X::RB, X::RB),
+            (Q::LeftStick, X::LeftStick, X::DPad),
+            (Q::RightStick, X::RightStick, X::RightStick),
+            (Q::A, X::A, X::A),
+            (Q::B, X::B, X::Menu),
+            (Q::X, X::X, X::X),
+            (Q::Y, X::Y, X::View),
+        ] {
+            assert_eq!(gamepad::target(Base, q), base);
+            assert_eq!(gamepad::target(Alternate, q), alternate)
+        }
     }
     #[test]
     fn game_mode_is_only_in_theater_and_ends_with_it() {

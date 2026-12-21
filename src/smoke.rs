@@ -550,6 +550,7 @@ fn desktop_controls() -> Result<()> {
 #[test]
 #[ignore = "Vulkan and GTK4"]
 fn fullscreen_roundtrip() -> Result<()> {
+    use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::State;
     use ui::shell::Btn;
     let mut app = headless()?;
     app.server.initial_size = Some(layout::DEFAULT);
@@ -577,6 +578,14 @@ fn fullscreen_roundtrip() -> Result<()> {
     let r = &mut app.server.registry;
     assert!(r.desktop.frame.iter().any(|s| s.key == "fullscreen"));
     let original = r.windows[&id].transform;
+    // Without theater it is fullscreen in its own window, where it was.
+    ui::shell::click(r, Btn::Answer(id, false));
+    tick(&mut app, 1000)?;
+    let r = &mut app.server.registry;
+    let top = r.windows[&id].shell.toplevel().unwrap();
+    let full = top.with_pending_state(|s| s.states.contains(State::Fullscreen));
+    assert!(full && !r.desktop.shell.theater.active());
+    assert_eq!(r.windows[&id].transform, original);
     ui::shell::click(r, Btn::Answer(id, true));
     tick(&mut app, 2000)?;
     assert!(app.server.registry.windows[&id].width_m() > 1.2);
@@ -2299,8 +2308,9 @@ fn apps_outlive_the_headset() -> Result<()> {
     Ok(())
 }
 
-/// A game's windows take the theater's screen in game mode as they come, one
-/// after the other, and everything ends with the last of them.
+/// A game's windows are only ever on the theater's screen, in game mode, the
+/// newest first, whatever they do to themselves, and everything ends with the
+/// last of them.
 #[test]
 #[ignore = "needs Vulkan, Xwayland, PyGObject and GTK3"]
 fn a_game_opens_in_theater_and_game_mode() -> Result<()> {
@@ -2336,7 +2346,12 @@ fn a_game_opens_in_theater_and_game_mode() -> Result<()> {
     })?;
     let other = *app.server.registry.windows.keys().next().unwrap();
     let r = &mut app.server.registry;
-    r.desktop.shell.game.open = Some(Box::new(|| Ok(Box::new(Pad))));
+    let pads = std::rc::Rc::new(std::cell::Cell::new(0));
+    let made = pads.clone();
+    r.desktop.shell.game.open = Some(Box::new(move || {
+        made.set(made.get() + 1);
+        Ok(Box::new(Pad))
+    }));
     // A film is on, which the game takes over from.
     ui::shell::theater::show(r, other);
     ui::shell::click(r, Btn::Open(Panel::Launcher));
@@ -2364,14 +2379,8 @@ fn a_game_opens_in_theater_and_game_mode() -> Result<()> {
         screen(app).is_some_and(|id| id != other)
     })?;
     let first = screen(&app).unwrap();
-    // Its own window comes while the first is still there, which keeps the
-    // screen until it goes.
+    // Its own window comes while the first is still there, and takes over.
     tell("main")?;
-    until(&mut app, &mut time, "the second", &|app| {
-        app.server.registry.windows.len() == 3
-    })?;
-    assert_eq!(screen(&app), Some(first));
-    tell("close")?;
     until(&mut app, &mut time, "the second on the screen", &|app| {
         screen(app).is_some_and(|id| id != other && id != first)
     })?;
@@ -2380,7 +2389,70 @@ fn a_game_opens_in_theater_and_game_mode() -> Result<()> {
         let size = app.server.registry.windows[&second].geometry.size;
         [size.w, size.h] == geom::OUTPUT
     })?;
-    assert!(app.server.registry.desktop.shell.theater.mini.is_empty());
+    let r = &app.server.registry;
+    assert!(r.desktop.shell.theater.mini.is_empty());
+    assert!(!r.shown(first) && r.shown(second));
+    // Fullscreen or borderless and back, nobody is asked and it stays.
+    for (what, size) in [
+        ("full", None),
+        ("window", None),
+        ("borderless", Some([1600, 900])),
+    ] {
+        tell(what)?;
+        for _ in 0..60 {
+            frame(&mut app, &mut time, input::Sample::default())?;
+            let t = &app.server.registry.desktop.shell.theater;
+            assert_eq!((t.prompt, screen(&app)), (None, Some(second)), "{what}")
+        }
+        if let Some(size) = size {
+            let g = app.server.registry.windows[&second].geometry.size;
+            assert_eq!([g.w, g.h], size)
+        }
+    }
+    // Its window made anew, as for some a change of mode does, theater and
+    // the pad last through the time without one.
+    tell("close")?;
+    until(&mut app, &mut time, "only the main window", &|app| {
+        !app.server.registry.windows.contains_key(&first)
+    })?;
+    tell("close")?;
+    until(&mut app, &mut time, "no window", &|app| {
+        app.server.registry.windows.len() == 1
+    })?;
+    assert_eq!(screen(&app), Some(second));
+    tell("main")?;
+    until(&mut app, &mut time, "it made anew", &|app| {
+        screen(app).is_some_and(|id| id != second)
+    })?;
+    let first = screen(&app).unwrap();
+    assert_eq!(pads.get(), 1);
+    tell("main")?;
+    until(&mut app, &mut time, "another over it", &|app| {
+        screen(app).is_some_and(|id| id != first)
+    })?;
+    let second = screen(&app).unwrap();
+    // Leaving theater puts the game away rather than on the desktop, and its
+    // icon brings it back.
+    ui::shell::click(&mut app.server.registry, Btn::Exit);
+    until(&mut app, &mut time, "out of theater", &|app| {
+        app.server.registry.desktop.shell.theater.screen.is_none()
+    })?;
+    let r = &mut app.server.registry;
+    assert!(!r.desktop.shell.game.on() && !r.shown(first) && !r.shown(second));
+    assert!(ui::shell::games::front(r, &[first, second]));
+    until(&mut app, &mut time, "the game back", &|app| {
+        screen(app) == Some(second)
+    })?;
+    // Its icon again turns to its other window.
+    assert!(ui::shell::games::front(
+        &mut app.server.registry,
+        &[first, second]
+    ));
+    assert_eq!(screen(&app), Some(first));
+    tell("close")?;
+    until(&mut app, &mut time, "the second again", &|app| {
+        screen(app) == Some(second)
+    })?;
     tell("close")?;
     until(&mut app, &mut time, "the desktop", &|app| {
         let s = &app.server.registry.desktop.shell;

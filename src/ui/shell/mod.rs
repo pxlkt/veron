@@ -6,7 +6,7 @@ mod canvas;
 mod control;
 mod elsewhere;
 pub mod game;
-mod games;
+pub mod games;
 mod grab;
 mod keyboard;
 mod launcher;
@@ -302,7 +302,7 @@ pub fn update(r: &mut Registry, time: u32) {
             }
             Event::Requested(id, Mode::Fullscreen, on) => theater::request(r, id, on),
             Event::Requested(id, Mode::Maximized, on) => {
-                r.command(Command::Respond(id, Mode::Maximized, Some(on)));
+                r.command(Command::Respond(id, Mode::Maximized, on));
                 if on {
                     let [w, h] = OUTPUT;
                     r.request_size(id, w, h)
@@ -312,6 +312,7 @@ pub fn update(r: &mut Registry, time: u32) {
         }
     }
     let d = &mut r.desktop;
+    porthole::face_user(d);
     let view = &mut d.shell.view;
     if let Some(turn) = view.heading {
         d.layout.heading = wrap(turn.value(now));
@@ -334,6 +335,7 @@ pub fn update(r: &mut Registry, time: u32) {
             view.lean = None
         }
     }
+    games::update(r);
     theater::update(r);
     screenshot::update(r);
     game::update(&mut r.desktop);
@@ -469,11 +471,15 @@ pub(crate) fn click(r: &mut Registry, b: Btn) {
             }
         }
         Btn::Entry(i) => {
-            let Some(entry) = s.pins.entries.get(i) else {
+            let Some(entry) = s.pins.entries.get(i).cloned() else {
                 return;
             };
+            if games::front(r, &entry.windows) {
+                return;
+            }
+            let s = &mut r.desktop.shell;
             let minimized = |id| r.windows.get(&id).is_some_and(|w| w.minimized);
-            match taskbar::Press::of(entry, focused, minimized) {
+            match taskbar::Press::of(&entry, focused, minimized) {
                 Some(taskbar::Press::Launch) => {
                     let app = entry.key.clone();
                     if !games::launch(s, now, &app) {

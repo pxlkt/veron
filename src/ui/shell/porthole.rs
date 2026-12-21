@@ -2,7 +2,8 @@
 //! other, and stands in front of and behind the others by its depth, but it
 //! belongs to the room and not to the desktop: Face me, a snap turn and
 //! theater leave it where it is, over whatever it was put around, and
-//! nothing dims it. What is seen in it comes from the headset's own cameras
+//! nothing dims it. From there it always faces the user, wherever they go,
+//! so it never looks skewed. What is seen in it comes from the headset's own cameras
 //! (`vr::passthrough`).
 use super::*;
 use crate::{layout, scene};
@@ -93,6 +94,28 @@ impl Porthole {
     pub fn stood(&self) -> Matrix {
         self.at
     }
+}
+/// Turn it to the user's head where it stands, upright as the desktop is.
+pub fn face_user(d: &mut Desktop) {
+    let Some(head) = d.shell.head else { return };
+    let up = Pose(d.layout.frame()).axis(1);
+    let p = &mut d.shell.porthole;
+    let (at, eyes) = (Pose(p.at).origin(), Pose(head).origin());
+    p.at = facing(p.at, std::array::from_fn(|i| eyes[i] - at[i]), up)
+}
+/// `at` turned about its origin to look along `toward`, with its top to `up`.
+/// Where that leaves no way up it keeps its own.
+fn facing(at: Matrix, toward: [f32; 3], up: [f32; 3]) -> Matrix {
+    let unit = |v: [f32; 3]| {
+        let length = dot(v, v).sqrt();
+        (length > 0.05).then(|| v.map(|v| v / length))
+    };
+    let Some(z) = unit(toward) else { return at };
+    let Some(x) = unit(cross(up, z)).or_else(|| unit(cross(Pose(at).axis(1), z))) else {
+        return at;
+    };
+    let (y, o) = (cross(z, x), Pose(at).origin());
+    std::array::from_fn(|i| [x[i], y[i], z[i], o[i]])
 }
 /// Open it beside what is in front of the user, or close it. It keeps its
 /// size but not its place, which may be anywhere around them by now.
@@ -265,6 +288,34 @@ mod tests {
     fn aim(p: &Porthole, x: f32, y: f32) -> Matrix {
         Pose(p.at).translate_local(x, y, 0.5)
     }
+    /// Straight along the window's own normal, from the head at `head`.
+    fn looking_from(at: Matrix, head: Matrix) -> Matrix {
+        let (mut ray, o) = (at, Pose(head).origin());
+        (0..3).for_each(|i| ray[i][3] = o[i]);
+        ray
+    }
+    #[test]
+    fn it_faces_the_user_from_anywhere() {
+        let at = Pose::aimed([0.5, 1.2, -1.], 0.3, 0.1);
+        for eyes in [
+            [2., 1.6, -0.5],
+            [0.5, 0.2, 0.6],
+            [-1., 1.2, -3.],
+            [0.5, 0.1, -1.],
+        ] {
+            let o = Pose(at).origin();
+            let toward: [f32; 3] = std::array::from_fn(|i| eyes[i] - o[i]);
+            let to = facing(at, toward, [0., 1., 0.]);
+            assert_eq!(Pose(to).origin(), o);
+            let length = dot(toward, toward).sqrt();
+            assert!((dot(Pose(to).axis(2), toward) / length - 1.).abs() < 1e-5);
+            // Neither mirrored nor stretched.
+            let [x, y, z] = [0, 1, 2].map(|i| Pose(to).axis(i));
+            assert!((dot(cross(x, y), z) - 1.).abs() < 1e-5);
+        }
+        // Face to face with it there is no telling, so it stays.
+        assert_eq!(facing(at, [0.; 3], [0., 1., 0.]), at)
+    }
     fn frames(r: &mut Registry, router: &mut Router, time: &mut u32, s: &Sample, count: u32) {
         for _ in 0..count {
             *time += 16;
@@ -300,7 +351,13 @@ mod tests {
         turn.scroll[0] = 1.;
         frames(&mut r, &mut router, &mut time, &turn, 60);
         assert!(!near(r.desktop.layout.frame(), world));
-        assert_eq!(r.desktop.shell.porthole.at, at);
+        let now = r.desktop.shell.porthole.at;
+        assert_eq!(Pose(now).origin(), Pose(at).origin());
+        // It has turned to them, from the front and with its top up.
+        let (_, [x, y]) = Pose(looking_from(now, head)).ray_plane(now).unwrap();
+        assert!(x.abs() < 1e-3 && y.abs() < 1e-3);
+        assert!(dot(Pose(now).axis(1), Pose(r.desktop.layout.frame()).axis(1)) > 0.5);
+        let at = now;
         // SteamVR measuring the room from elsewhere is not a move either:
         // it is as far from the same real place as before.
         let p = &mut r.desktop.shell.porthole;

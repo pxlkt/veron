@@ -872,7 +872,7 @@ impl Router {
                         w.restore = Some(size);
                         crate::geom::OUTPUT
                     });
-                    r.command(Command::Respond(id, Mode::Maximized, Some(on)));
+                    r.command(Command::Respond(id, Mode::Maximized, on));
                     r.request_size(id, a, b);
                 } else {
                     r.command(Command::Close(id))

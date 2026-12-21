@@ -79,7 +79,7 @@ impl TimeOfDay {
 pub struct Theater {
     daylight: Tween,
     pub screen: Option<Id>,
-    prompt: Option<Id>,
+    pub prompt: Option<Id>,
     asking: Tween,
     transition: Tween,
     /// Theater's own environment. The desktop's returns on exit.
@@ -251,7 +251,16 @@ impl Theater {
         }
     }
 }
+/// A client asks to be fullscreen or no longer. For a game that is its own
+/// business: it is on the screen either way.
 pub fn request(r: &mut Registry, id: Id, on: bool) {
+    if games::game_of(r, id).is_some() {
+        r.command(Command::Respond(id, Mode::Fullscreen, on));
+        if on {
+            games::show(r, id)
+        }
+        return;
+    }
     let now = r.desktop.now;
     let t = &mut r.desktop.shell.theater;
     if !on {
@@ -261,21 +270,25 @@ pub fn request(r: &mut Registry, id: Id, on: bool) {
             if t.prompt == Some(id) {
                 t.asking.toggle(now, false, ASK_OUT, Ease::Out)
             }
-            r.command(Command::Respond(id, Mode::Fullscreen, Some(false)))
+            r.command(Command::Respond(id, Mode::Fullscreen, false))
         }
     } else if t.screen == Some(id) && t.active() {
-        r.command(Command::Respond(id, Mode::Fullscreen, Some(true)))
+        r.command(Command::Respond(id, Mode::Fullscreen, true))
     } else if t.screen.is_some() {
-        r.command(Command::Respond(id, Mode::Fullscreen, None))
+        fill(r, id)
     } else {
         let old = t.prompt.replace(id);
         t.asking.toggle(now, true, ASK_IN, Ease::Spring);
         if let Some(other) = old
             && other != id
         {
-            r.command(Command::Respond(other, Mode::Fullscreen, None))
+            fill(r, other)
         }
     }
+}
+/// Fullscreen without theater: the app fills its own window.
+fn fill(r: &mut Registry, id: Id) {
+    r.command(Command::Respond(id, Mode::Fullscreen, true))
 }
 pub fn answer(r: &mut Registry, id: Id, yes: bool) {
     let Some(w) = r.windows.get(&id) else { return };
@@ -283,14 +296,13 @@ pub fn answer(r: &mut Registry, id: Id, yes: bool) {
     let s = &mut r.desktop.shell;
     s.theater.asking.toggle(now, false, ASK_OUT, Ease::Out);
     if !yes {
-        r.command(Command::Respond(id, Mode::Fullscreen, None));
-        return;
+        return fill(r, id);
     }
     s.show(now, None);
     s.theater.begin(now, id);
     s.send(Request::Screen { pid: w.pid });
     r.desktop.cues.push((Cue::TheaterEnter, 1, w.transform));
-    r.command(Command::Respond(id, Mode::Fullscreen, Some(true)));
+    r.command(Command::Respond(id, Mode::Fullscreen, true));
     r.command(Command::Focus(Some(id)));
     r.request_size(id, OUTPUT[0], OUTPUT[1])
 }
@@ -315,12 +327,15 @@ pub fn show(r: &mut Registry, id: Id) {
     }
     let asked = t.prompt.filter(|p| *p != id);
     let before = t.screen.filter(|s| *s != id && r.windows.contains_key(s));
+    // A game's other windows wait where they are.
+    let before = before.filter(|&b| games::game_of(r, b).is_none());
+    let d = &mut r.desktop;
     if let Some((before, size)) = before.and_then(|b| Some((b, d.layout.logical_size(b)?))) {
-        r.command(Command::Respond(before, Mode::Fullscreen, Some(false)));
+        r.command(Command::Respond(before, Mode::Fullscreen, false));
         sizes.push((before, size))
     }
     if let Some(asked) = asked {
-        r.command(Command::Respond(asked, Mode::Fullscreen, None))
+        fill(r, asked)
     }
     for (id, [w, h]) in sizes {
         r.request_size(id, w, h)
@@ -397,9 +412,13 @@ pub fn exit(r: &mut Registry) {
     for (id, [w, h]) in sizes {
         r.request_size(id, w, h)
     }
+    games::leave(r);
+    if games::game_of(r, id).is_some() {
+        return;
+    }
     // The layout still holds the size the window had before it went fullscreen.
     if let Some([w, h]) = r.desktop.layout.logical_size(id) {
-        r.command(Command::Respond(id, Mode::Fullscreen, Some(false)));
+        r.command(Command::Respond(id, Mode::Fullscreen, false));
         r.request_size(id, w, h)
     }
 }

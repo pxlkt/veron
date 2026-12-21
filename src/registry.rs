@@ -54,8 +54,8 @@ pub enum Command {
     /// Linux evdev key number, pressed state and monotonic milliseconds.
     Key(u16, bool, u32),
     Close(Id),
-    /// None declines, Some sets the requested state. Size is independent.
-    Respond(Id, Mode, Option<bool>),
+    /// Put the window in the state or out of it. Size is independent.
+    Respond(Id, Mode, bool),
     /// veron puts this on the clipboard, for its windows and the host.
     Copy(crate::clipboard::Contents),
 }
@@ -381,7 +381,10 @@ impl Registry {
                 pid: pid(),
             },
         );
-        if self.desktop.shell.theater.active() {
+        // A game's window is for theater's screen, never beside it.
+        if self.desktop.shell.theater.active()
+            && crate::ui::shell::games::game_of(self, self.next).is_none()
+        {
             crate::ui::shell::theater::opened(self, self.next, size)
         } else {
             self.desktop.layout.set_size(self.next, size);
