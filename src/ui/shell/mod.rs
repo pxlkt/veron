@@ -277,7 +277,7 @@ impl Shell {
                 Message::Call(call) => self.now.call = call,
                 Message::Threads(threads) => self.now.threads = threads,
                 Message::Cinema(cinema) => self.theater.cinema = cinema,
-                Message::Games { items } => self.launcher.games.list(items),
+                Message::Games { items, categories } => self.launcher.games.list(items, categories),
                 Message::Captures { items } => self.control.captures = items,
                 Message::Game(progress) => games::progress(self, now, progress),
             }
@@ -326,7 +326,7 @@ pub fn update(r: &mut Registry, time: u32) {
         }
     }
     let d = &mut r.desktop;
-    d.layout.eyes = d.shell.head.map(|h| Pose(h).origin());
+    d.layout.head = d.shell.head;
     let view = &mut d.shell.view;
     if let Some(turn) = view.heading {
         d.layout.heading = wrap(turn.value(now));
@@ -376,7 +376,7 @@ pub fn update(r: &mut Registry, time: u32) {
             m.value(now) * strength
         })
         .fold(radial * DIM_WINDOWS, f32::max);
-    s.keyboard.update(now);
+    s.keyboard.update(now, s.now.any());
     // The taskbar steps away in theater until X calls it back, and carries
     // the theater button while there.
     let in_theater = s.theater.active();
@@ -464,7 +464,7 @@ pub fn surfaces(r: &Registry) -> Vec<Spec> {
 }
 pub(crate) fn click(r: &mut Registry, b: Btn) {
     let now = r.desktop.now;
-    let focused = r.focused();
+    let (focused, head) = (r.focused(), aside(&r.desktop));
     r.desktop.highlights.press(Lit::Shell(b), now);
     let s = &mut r.desktop.shell;
     match b {
@@ -522,7 +522,7 @@ pub(crate) fn click(r: &mut Registry, b: Btn) {
             }
         }
         Btn::Launcher(tab) => s.launcher.turn_to(tab),
-        Btn::Game(i) => s.launcher.games.choose(now, i),
+        Btn::Game(i) => s.launcher.games.pick(now, i),
         Btn::Play => games::play(s),
         Btn::Page(n) => s.launcher.show(now, n),
         Btn::MoveHere(notice) => elsewhere::act(s, now, notice),
@@ -562,7 +562,7 @@ pub(crate) fn click(r: &mut Registry, b: Btn) {
         | Btn::Size(_)
         | Btn::Curve
         | Btn::Lights
-        | Btn::Glow => s.theater.click(now, b),
+        | Btn::Glow => s.theater.click(now, b, head),
         Btn::Cinema => {
             if s.theater.cinema.unavailable.is_none() {
                 s.send(Request::Cinema(!s.theater.cinema.active))
@@ -619,6 +619,15 @@ fn local_time(format: &str) -> String {
         .map(|s| s.to_string())
         .unwrap_or_default()
 }
+/// Where the user's head is from the center point, or from where that is
+/// going.
+fn aside(d: &Desktop) -> [f32; 3] {
+    let center = (d.shell.view.center.as_ref())
+        .map_or(d.layout.center, |c| std::array::from_fn(|i| c[i].target()));
+    (d.shell.head).map_or([0.; 3], |head| {
+        std::array::from_fn(|i| head[i][3] - center[i])
+    })
+}
 /// Face me: glide the world round to stand around the user: upright ahead
 /// of a level gaze, and leaning back for one lying back until the place
 /// windows open in is straight ahead of their eyes. What stands in it comes
@@ -644,6 +653,7 @@ fn recenter(d: &mut Desktop) {
         turn(l.lean.azimuth, to.lean.azimuth)
     };
     d.shell.view.lean = Some([azimuth, glide(l.lean.tilt, to.lean.tilt)]);
+    d.shell.theater.face(now);
     d.layout.gather();
     grab::gather(&mut d.shell, now);
     porthole::face(d, to)
@@ -687,12 +697,17 @@ pub fn shortcuts(router: &Router, r: &mut Registry, sample: &Sample, clients: [O
     } else if radial {
         s.view.latched = true
     }
-    // While the launcher is open, up and down turn its pages, or left and
-    // right move along its games instead of turning the world.
+    // While the launcher is open, up and down turn its pages or scroll its
+    // games, and left and right move along those instead of turning the
+    // world.
     let games = s.open == Some(Panel::Launcher) && s.launcher.tab == launcher::Tab::Games;
     if games {
-        let along = if radial || y.abs() > x.abs() { 0. } else { x };
-        s.launcher.games.stick(d.now, along);
+        let push = match radial {
+            true => [0., 0.],
+            false if y.abs() > x.abs() => [0., y],
+            false => [x, 0.],
+        };
+        s.launcher.games.stick(d.now, push);
         s.view.latched |= x.abs() >= 0.3
     }
     if s.open == Some(Panel::Launcher) && !games && y.abs() > x.abs() {
@@ -801,9 +816,12 @@ pub fn route(
         if b.lights() {
             d.cues.push((Cue::Press, hand, pose))
         }
-        // On the launcher's grid a press may become a swipe, so its app
-        // opens when the trigger comes up without moving.
-        let grid = matches!(b, Btn::App(_) | Btn::Surface(Panel::Launcher));
+        // On the launcher's grid a press may become a swipe, so its app or
+        // game takes it when the trigger comes up without moving.
+        let grid = matches!(
+            b,
+            Btn::App(_) | Btn::Game(_) | Btn::Surface(Panel::Launcher)
+        );
         let target = (b != Btn::Surface(Panel::Launcher)).then_some(b);
         if !(grid && launcher::press(d, hand, ray, target)) {
             if b == Btn::Porthole(porthole::Part::Corner) {
@@ -976,7 +994,7 @@ mod tests {
             frames(&mut r, &mut router, &sample, &mut time, 1);
             assert_eq!(r.desktop.cues.last().unwrap().0, Cue::Pickup, "{x} {y}");
             // The hand goes right and up: so does the taskbar, one to one,
-            // without turning for so little.
+            // and hardly turns for so little.
             let moved = Pose(at).translate_local(0.02, 0.02, 0.);
             let by: [f32; 3] = std::array::from_fn(|i| moved[i][3] - at[i][3]);
             sample.poses[0] = Some(moved);
@@ -984,8 +1002,8 @@ mod tests {
             for (was, key) in [(bar, "taskbar"), (panel, "control")] {
                 let (is, _) = surface(&r, key);
                 for i in 0..3 {
-                    assert!((is[i][3] - was[i][3] - by[i]).abs() < 1e-3, "{key} {is:?}");
-                    assert!((0..3).all(|k| (is[i][k] - was[i][k]).abs() < 1e-5));
+                    assert!((is[i][3] - was[i][3] - by[i]).abs() < 0.01, "{key} {is:?}");
+                    assert!((0..3).all(|k| (is[i][k] - was[i][k]).abs() < 0.02));
                 }
             }
             sample.grips[0] = false;
@@ -1095,8 +1113,8 @@ mod tests {
             sample.grips[0] = false;
             frames(&mut r, &mut router, &sample, &mut time, 1);
             let (after, _) = surface(&r, keyboard::APART);
-            assert!((apart(keys, after) - 0.05).abs() < 1e-3);
-            assert!((0..3).all(|i| (0..3).all(|k| (keys[i][k] - after[i][k]).abs() < 1e-5)));
+            assert!((apart(keys, after) - 0.05).abs() < 0.01);
+            assert!(Pose(keys).turn_to(after).1 < 0.05);
         }
         assert!(apart(surface(&r, "taskbar").0, bar) < 1e-5);
         // The taskbar's opens as well, and has nothing to do with it.
@@ -1334,7 +1352,11 @@ mod tests {
     fn the_stick_picks_games_and_does_not_turn_the_world() {
         let mut r = Registry::default();
         let mut router = Router::default();
-        r.desktop.shell.launcher.games.list(games::stand_ins(4));
+        r.desktop
+            .shell
+            .launcher
+            .games
+            .list(games::stand_ins(4), vec![]);
         click(&mut r, Btn::Open(Panel::Launcher));
         click(&mut r, Btn::Launcher(launcher::Tab::Games));
         let mut time = 0;
@@ -1618,7 +1640,8 @@ mod tests {
         click(&mut r, Btn::Search);
         pass(&mut r, Some(Panel::Launcher), "launcher", 3000)?;
         click(&mut r, Btn::Launcher(launcher::Tab::Games));
-        r.desktop.shell.launcher.games.list(games::sample());
+        let (items, categories) = games::sample();
+        r.desktop.shell.launcher.games.list(items, categories);
         pass(&mut r, Some(Panel::Launcher), "launcher", 3500)?;
         click(&mut r, Btn::Game(2));
         pass(&mut r, Some(Panel::Launcher), "launcher", 3580)?;
@@ -1632,6 +1655,10 @@ mod tests {
         pass(&mut r, Some(Panel::Launcher), "launcher", 3900)?;
         click(&mut r, Btn::Game(10));
         pass(&mut r, Some(Panel::Launcher), "launcher", 3990)?;
+        for (i, time) in [(1., 3991), (3., 3992)] {
+            r.desktop.shell.launcher.games.scroll_to(i * 330.);
+            pass(&mut r, Some(Panel::Launcher), "launcher", time)?
+        }
         pass(&mut r, Some(Panel::Keyboard), "keyboard", 4000)?;
         click(&mut r, Btn::Voice);
         pass(&mut r, Some(Panel::Control), "control", 5000)?;

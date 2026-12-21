@@ -64,6 +64,9 @@ const HANDLE_PRESS: f32 = 0.12;
 const RESIZE: [f64; 2] = [64., 8192.];
 /// The window's corner in the handle's UV.
 const HANDLE_CORNER: f32 = (HANDLE - HANDLE_OUT) / HANDLE;
+/// A group's bar is a thin line. It is held this far past its ends, above it,
+/// short of the pill, and below it, short of a window standing there.
+const BAR_REACH: [f32; 3] = [0.05, 0.036, 0.032];
 /// How far a dashed outline stands out from the window it surrounds.
 const OUTLINE: f32 = 0.018;
 pub fn parts(r: &Registry) -> Vec<Part> {
@@ -258,6 +261,8 @@ pub enum Lights {
     Buttons([f32; 3]),
     /// How far the resize handle is lit, and how far it is pressed in.
     Handle { lit: f32, held: f32 },
+    /// How far a group's bar is lit.
+    Bar(f32),
 }
 /// Steps fine enough to fade smoothly, coarse enough that a settled light
 /// does not redraw.
@@ -406,7 +411,12 @@ fn part(
         }
         Kind::Bar => {
             round(c, 0., 0., w, h, h / 2.);
-            c.set_source_rgba(1., 1., 1., if active { 0.9 } else { 0.38 });
+            let lit = match lights {
+                Lights::Bar(lit) => lit as f64 * 4.,
+                _ => 0.,
+            };
+            let alpha = if active { 0.9 } else { 0.38 + lit };
+            c.set_source_rgba(1., 1., 1., alpha.min(0.9));
             c.fill()?
         }
         Kind::Handle => {
@@ -494,6 +504,7 @@ mod tests {
                 },
             ),
             ("bar", Kind::Bar, [384, 16], Lights::None),
+            ("bar-hover", Kind::Bar, [384, 16], Lights::Bar(0.09)),
             ("outline", Kind::Outline, [400, 250], Lights::None),
         ] {
             let label = (
@@ -576,8 +587,11 @@ pub fn surfaces(r: &Registry) -> Vec<Spec> {
                     }
                 }
                 Kind::Bar => {
-                    let h = 0.036 / p.size[1];
-                    add(Control::Move, [0., 0.5 - h / 2., 1., h], 0.)
+                    let [w, h] = p.size;
+                    let [end, over, under] = BAR_REACH;
+                    let (end, over, under) = (end / w, over / h, under / h);
+                    let rect = [-end, 0.5 - over, 1. + 2. * end, over + under];
+                    add(Control::Move, rect, 0.)
                 }
                 Kind::Handle => {
                     for rect in handle_rects() {
@@ -597,6 +611,7 @@ pub fn surfaces(r: &Registry) -> Vec<Spec> {
                     lit: step(h.amount(resize, now)),
                     held: step(h.held(resize, now)),
                 },
+                Kind::Bar => Lights::Bar(step(h.amount(Lit::Chrome(id, Control::Move), now))),
                 _ => Lights::None,
             };
             let label = if p.kind == Kind::Pill {
@@ -853,7 +868,8 @@ impl Router {
         if matches!(
             control,
             Control::Minimize | Control::Theater | Control::Close | Control::Resize
-        ) {
+        ) || p.kind == Kind::Bar
+        {
             r.desktop.highlights.hover = Some(Lit::Chrome(p.tile.id, control))
         }
         if !pressed || (matches!(action, Capture::Primary) && self.buttons[0]) {

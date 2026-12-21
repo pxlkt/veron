@@ -4,7 +4,7 @@
 //! through or cover one another where they stand together.
 use crate::{
     geom::{CENTER, M, Matrix, Pose, cross, dot},
-    hold::{Hold, Trail, User},
+    hold::{Hold, MIDDLE, Trail, User, middle},
     registry::Id,
 };
 use std::collections::BTreeMap;
@@ -99,12 +99,90 @@ impl Group {
         }
     }
 }
+/// A group none of whose windows is in front of the user turns its middle to
+/// them instead, wholly once the nearest is this far round.
+const ASIDE: f32 = 0.9;
 /// How a group's windows stand round its middle.
 struct Shape {
+    /// Where each column stands in its row, and each row, from the lowest up.
+    columns: Vec<Matrix>,
+    rows: Vec<Matrix>,
     /// Column, row, window, and where it stands from the group's middle.
     cells: Vec<(usize, usize, Id, Matrix)>,
     /// Where the group's bar hangs.
     bar: Matrix,
+}
+impl Shape {
+    /// The part of the group `u` columns from its left and `v` rows up from
+    /// its lowest, between whole ones too.
+    fn part(&self, u: f32, v: f32) -> Matrix {
+        let between = |of: &[Matrix], at: f32| {
+            let i = (at as usize).min(of.len() - 1);
+            let next = of.get(i + 1).unwrap_or(&of[i]);
+            Pose(of[i]).blend(*next, at - i as f32)
+        };
+        Pose(between(&self.rows, v)).then(between(&self.columns, u))
+    }
+    /// How far the middles of its outermost windows are from `held`: left and
+    /// right, down and up.
+    fn reach(&self, held: [f32; 3]) -> [[f32; 2]; 2] {
+        let ends = |of: &[Matrix], i: usize| {
+            let far = |at: &Matrix| at[i][3] - held[i];
+            [(-far(&of[0])).max(0.), far(&of[of.len() - 1]).max(0.)]
+        };
+        [ends(&self.columns, 0), ends(&self.rows, 1)]
+    }
+    /// How the group turns to the user. Its windows lean in less than facing
+    /// them all would take, so only one part of it faces the user squarely:
+    /// what they have in front of them, which goes over from one window to
+    /// the next as the group is moved along. With all of it off to a side,
+    /// that is its middle.
+    fn turn(&self, hold: &Hold, held: [f32; 3], user: User) -> Matrix {
+        let last = [self.columns.len(), self.rows.len()].map(|n| (n - 1) as f32);
+        if last == [0.; 2] {
+            return middle(hold, held, user);
+        }
+        // Along the ground the way the user looks, and to the right of it.
+        let high = dot(hold.gaze, user.up);
+        let ahead: [f32; 3] = std::array::from_fn(|i| hold.gaze[i] - high * user.up[i]);
+        let right = cross(ahead, user.up);
+        // How far round and up from there a part of it is, when that part
+        // faces the user, and how level the way there is.
+        let seen = |[u, v]: [f32; 2]| -> ([f32; 2], f32) {
+            let part = self.part(u, v);
+            let at = hold.under(hold.facing(held, user.up, part), held);
+            let to = Pose(Pose(at).then(part)).origin();
+            let way = std::array::from_fn(|i| to[i] - hold.eyes[i]);
+            let far = dot(way, way).sqrt().max(1e-3);
+            let rise = (dot(way, user.up) / far).clamp(-1., 1.).asin();
+            let round = dot(way, right).atan2(dot(way, ahead));
+            ([round, rise - high.clamp(-1., 1.).asin()], rise.cos())
+        };
+        let mut front = last.map(|n| n / 2.);
+        for _ in 0..2 {
+            for k in 0..2 {
+                let (mut from, mut to) = (0., last[k]);
+                for _ in 0..12 {
+                    front[k] = (from + to) / 2.;
+                    if seen(front).0[k] < 0. {
+                        from = front[k]
+                    } else {
+                        to = front[k]
+                    }
+                }
+            }
+        }
+        // Looking straight up or down, no way round is ahead.
+        let ([round, over], level) = seen(front);
+        let level = level.min(dot(ahead, ahead).sqrt());
+        let smooth = |t: f32| {
+            let t = t.clamp(0., 1.);
+            t * t * (3. - 2. * t)
+        };
+        let aside = smooth(round.hypot(over) / ASIDE).max(1. - smooth(level / 0.4));
+        let part = Pose(self.part(front[0], front[1])).blend(MIDDLE, aside);
+        hold.facing(held, user.up, part)
+    }
 }
 /// Flat pieces hinged end to end into a shallow bowl. Each has the room
 /// kept before it, its length and its tilt; for each, how far along and how
@@ -411,8 +489,8 @@ pub struct Layout {
     pub heading: f32,
     pub lean: Lean,
     pub drag: Option<Drag>,
-    /// Where the user's eyes really are in the room, once that is known.
-    pub eyes: Option<[f32; 3]>,
+    /// Where the user's head really is in the room, once that is known.
+    pub head: Option<Matrix>,
 }
 impl Default for Layout {
     fn default() -> Self {
@@ -424,7 +502,7 @@ impl Default for Layout {
             heading: 0.,
             lean: Lean::default(),
             drag: None,
-            eyes: None,
+            head: None,
         }
     }
 }
@@ -529,19 +607,23 @@ impl Layout {
                 [0., s, c, rows[i][1]],
             ]
         };
-        let cells = (g.cells())
-            .map(|(c, i, id)| {
-                let (sin, cos) = turns[c].sin_cos();
-                let turned = [
-                    [cos, 0., -sin, columns[c][0]],
-                    [0., 1., 0., 0.],
-                    [sin, 0., cos, columns[c][1]],
-                ];
-                (c, i, id, Pose(row(i)).then(turned))
+        let rows: Vec<_> = (0..heights.len()).map(row).collect();
+        let columns: Vec<Matrix> = (turns.iter().zip(&columns))
+            .map(|(turn, [x, z])| {
+                let (s, c) = turn.sin_cos();
+                [[c, 0., -s, *x], [0., 1., 0., 0.], [s, 0., c, *z]]
             })
             .collect();
-        let bar = Pose(row(0)).translate_local(0., -heights[0] / 2. - BAR_GAP, 0.);
-        Shape { cells, bar }
+        let cells = (g.cells())
+            .map(|(c, i, id)| (c, i, id, Pose(rows[i]).then(columns[c])))
+            .collect();
+        let bar = Pose(rows[0]).translate_local(0., -heights[0] / 2. - BAR_GAP, 0.);
+        Shape {
+            columns,
+            rows,
+            cells,
+            bar,
+        }
     }
     /// The boxes a group takes up where it stands.
     fn slabs(&self, g: &Group) -> Vec<Slab> {
@@ -568,15 +650,22 @@ impl Layout {
         out
     }
     /// Move `after`, a changed `before`, so that the windows of `keep` stay
-    /// where they stood, on average.
+    /// as they stood: the first of them the way it faced, and all of them
+    /// where they were, on average.
     fn hold_still(&self, before: &Group, after: &mut Group, keep: &[Id]) {
         let (was, is) = (self.shape(before), self.shape(after));
         let place = |g: &Group, s: &Shape, id: Id| {
             let cell = s.cells.iter().find(|v| v.2 == id)?;
-            Some(Pose(Pose(g.at).then(cell.3)).origin())
+            Some(Pose(g.at).then(cell.3))
         };
+        let first = |g: &Group, s: &Shape| keep.iter().find_map(|&id| place(g, s, id));
+        if let (Some(a), Some(b)) = (first(before, &was), first(after, &is)) {
+            // The group as the window sees it, put where the window was.
+            after.at = Pose(Pose(a).then(Pose(after.at).within(b))).squared()
+        }
         let moved: Vec<_> = (keep.iter())
             .filter_map(|&id| Some((place(before, &was, id)?, place(after, &is, id)?)))
+            .map(|(a, b)| (Pose(a).origin(), Pose(b).origin()))
             .collect();
         if moved.is_empty() {
             return;
@@ -677,6 +766,7 @@ impl Layout {
     /// the group goes over to it.
     fn regroup(&mut self, i: usize, mut g: Group) {
         g.at = self.cleared(&g);
+        let (user, shape) = (self.user(), self.shape(&g));
         if let Some(Drag::Bar {
             id,
             hold,
@@ -686,7 +776,8 @@ impl Layout {
             && g.has(*id)
         {
             let by = Pose(g.at).within(self.groups[i].at);
-            hold.pass(by);
+            hold.pass(by, user, |h: &Hold, held, user| shape.turn(h, held, user));
+            hold.reach = shape.reach(hold.arm());
             trail.pass(by);
             *at = Pose(*at).then(by)
         }
@@ -872,15 +963,19 @@ impl Layout {
                 return;
             };
             let at = self.room(g.at);
+            let shape = self.shape(g);
+            let turn = |h: &Hold, held, user| shape.turn(h, held, user);
+            let mut hold = Hold::take(at, ray, length, self.user(), turn);
+            hold.reach = shape.reach(hold.arm());
             Drag::Bar {
                 id,
-                hold: Hold::take(at, ray, length),
+                hold,
                 trail: Trail::from(at),
                 at,
             }
         } else {
             self.detach(id);
-            let hold = Hold::take(self.room(tile.at), ray, length);
+            let hold = Hold::take(self.room(tile.at), ray, length, self.user(), middle);
             Drag::Pill {
                 id,
                 hold,
@@ -897,9 +992,15 @@ impl Layout {
     }
     /// Who what is held is turned to.
     pub fn user(&self) -> User {
+        let frame = self.frame();
+        let head = Pose(
+            self.head
+                .unwrap_or(Pose(frame).then(around(0., HOME_RISE, 0.))),
+        );
         User {
-            eyes: self.eyes.unwrap_or(self.center),
-            up: Pose(self.frame()).axis(1),
+            eyes: head.origin(),
+            gaze: head.axis(2).map(|v| -v),
+            up: Pose(frame).axis(1),
         }
     }
     /// The hand moves what it holds: along `ray`, `push` meters away. A
@@ -915,9 +1016,12 @@ impl Layout {
                 trail,
                 at,
             } => {
-                let shown = trail.step(hold.follow(ray, push, user), dt);
-                let wish = Pose(shown).within(self.frame());
+                let frame = self.frame();
                 if let Some(i) = self.groups.iter().position(|g| g.has(*id)) {
+                    let shape = self.shape(&self.groups[i]);
+                    let turn = |h: &Hold, held, user| shape.turn(h, held, user);
+                    let shown = trail.step(hold.follow(ray, push, user, turn), dt);
+                    let wish = Pose(shown).within(frame);
                     let g = Group {
                         at: wish,
                         ..self.groups[i].clone()
@@ -933,7 +1037,7 @@ impl Layout {
                 floating,
                 hover: over,
             } => {
-                let mut to = hold.follow(ray, push, user);
+                let mut to = hold.follow(ray, push, user, middle);
                 *over = hover.map(|h| h.0);
                 // Over a zone the pill comes to the front of it.
                 if let Some((_, length)) = hover {
@@ -1204,7 +1308,7 @@ mod tests {
         l.set_size(1, DEFAULT);
         let was = tile(&l, 1).at;
         let from = pick(&mut l, 1, true);
-        // A little to the side it only slides, and faces the way it did.
+        // A little to the side it slides, and hardly turns.
         l.motion(
             aim(&l, Pose(around(0.1, HOME_RISE, 1.)).origin()),
             0.,
@@ -1212,9 +1316,9 @@ mod tests {
             None,
         );
         let at = tile(&l, 1).at;
-        assert!(Pose(at).turn_to(was).1 < 1e-3);
+        assert!(Pose(at).turn_to(was).1 < 0.02);
         let way: [f32; 3] = std::array::from_fn(|i| at[i][3] - from[i]);
-        assert!(dot(way, Pose(was).axis(2)).abs() < 1e-3, "left its plane");
+        assert!(dot(way, Pose(was).axis(2)).abs() < 2e-3, "left its plane");
         // To either side, behind, overhead and down low.
         for (yaw, rise) in [(1.5, 0.), (-0.9, 0.2), (3., 0.), (0.8, 1.2), (0., -1.)] {
             l.motion(
@@ -1224,7 +1328,7 @@ mod tests {
                 None,
             );
             let at = tile(&l, 1).at;
-            assert!(Pose(at).turn_to(Pose(at).facing([0.; 3], [0., 1., 0.])).1 < 1e-2);
+            assert!(Pose(at).turn_to(Pose(at).facing([0.; 3], [0., 1., 0.])).1 < 0.14);
             // Under the laser, no farther than sliding takes it.
             let [y, r] = bearing(at);
             assert!(wrap(y - yaw).abs() < 1e-2 && (r - rise).abs() < 1e-2);
@@ -1253,7 +1357,7 @@ mod tests {
         join(&mut l, 6, Zone(5, Side::Right));
         // The real eyes, a little off the middle of the world.
         let eyes = [0.1, CENTER[1] - 0.1, 0.1];
-        l.eyes = Some(eyes);
+        l.head = Some(Pose::aimed(eyes, 0., 0.));
         for (id, yaw) in [(1, 0.), (3, 1.9), (5, -1.9)] {
             pick(&mut l, id, true);
             for step in 1..=20 {
@@ -1274,6 +1378,113 @@ mod tests {
         let face = |id| Pose(l.groups.iter().find(|g| g.has(id)).unwrap().at).axis(2);
         assert!(dot(face(3), face(5)) < 0.);
         clear(&l)
+    }
+    /// How far a window is from facing the user, as an angle.
+    fn askew(l: &Layout, id: Id) -> f32 {
+        let (at, user) = (l.room(tile(l, id).at), l.user());
+        Pose(at).turn_to(Pose(at).facing(user.eyes, user.up)).1
+    }
+    #[test]
+    fn whichever_window_of_a_group_is_in_front_faces_the_user() {
+        // Wherever they lie and look, whatever way the world faces.
+        for look in [0f32, 0.9, -2.5] {
+            for count in [2, 3] {
+                let mut l = Layout::default();
+                for id in 1..=count {
+                    l.set_size(id, DEFAULT)
+                }
+                let eyes = [0.3, CENTER[1] - 0.2, 0.4];
+                let head = Pose::aimed(eyes, look, 0.);
+                l.head = Some(head);
+                // The first one in front of them, the others to its right.
+                l.groups[0].at = Pose(Pose(head).translate_local(0., -0.2, -1.5)).within(l.frame());
+                l.groups[0].at = Pose(l.groups[0].at).facing(
+                    Pose(Pose(eyes_at(eyes)).within(l.frame())).origin(),
+                    [0., 1., 0.],
+                );
+                let first = tile(&l, 1).at;
+                for id in 2..=count {
+                    join(&mut l, id, Zone(id - 1, Side::Right))
+                }
+                // Joining leaves the one there as it was.
+                assert!(apart(tile(&l, 1).at, first) < 1e-3);
+                assert!(Pose(tile(&l, 1).at).turn_to(first).1 < 1e-3);
+                // Take the group by any of them and slide it along: each in
+                // turn comes to the front, straight.
+                let there = l.groups[0].at;
+                for by in 1..=count {
+                    l.groups[0].at = there;
+                    let to = Pose(l.room(tile(&l, by).at)).origin();
+                    let way: [f32; 3] = std::array::from_fn(|i| to[i] - eyes[i]);
+                    let far = dot(way, way).sqrt();
+                    let ray = |yaw| Pose::aimed(eyes, yaw, (way[1] / far).asin());
+                    let start = way[0].atan2(-way[2]);
+                    l.pickup(by, true, ray(start), far);
+                    let mut last = tile(&l, by).at;
+                    let mut best = vec![(9f32, 9f32); count as usize];
+                    for step in 0..=300 {
+                        l.motion(ray(start - step as f32 * 0.01), 0., LONG, None);
+                        let at = tile(&l, by).at;
+                        let turned = Pose(last).turn_to(at).1;
+                        assert!(turned < 0.03, "a step at {step}: {turned}");
+                        last = at;
+                        for id in 1..=count {
+                            let at = Pose(l.room(tile(&l, id).at)).within(head);
+                            let off = at[0][3].atan2(-at[2][3]).abs();
+                            let best = &mut best[id as usize - 1];
+                            if off < best.0 {
+                                *best = (off, askew(&l, id))
+                            }
+                        }
+                    }
+                    l.release();
+                    for (id, (off, askew)) in best.into_iter().enumerate() {
+                        assert!(off < 0.02 && askew < 0.13, "{id} by {by}: {askew}")
+                    }
+                }
+            }
+        }
+    }
+    #[test]
+    fn a_held_group_does_not_sway_with_the_head() {
+        let mut l = Layout::default();
+        for id in 1..=2 {
+            l.set_size(id, DEFAULT)
+        }
+        join(&mut l, 2, Zone(1, Side::Right));
+        let look = |yaw: f32| Some(Pose::aimed(CENTER, yaw, 0.));
+        l.head = look(0.);
+        let ray = {
+            let at = l.room(tile(&l, 1).at);
+            aim(&l, Pose(Pose(at).within(l.frame())).origin())
+        };
+        l.pickup(1, true, ray, 1.5);
+        l.motion(ray, 0., LONG, None);
+        let still = tile(&l, 1).at;
+        for step in 0..60 {
+            l.head = look(0.07 * (step as f32 * 0.4).sin());
+            l.motion(ray, 0., LONG, None);
+            assert!(Pose(tile(&l, 1).at).turn_to(still).1 < 1e-3)
+        }
+        // Put aside while looking there, or while looking ahead of it, it
+        // turns to have another part in front.
+        let away = Pose(ray).about(CENTER, [0., 1., 0.], 0.5);
+        let mut put = |yaw: f32| {
+            l.head = look(yaw);
+            for _ in 0..9 {
+                l.motion(away, 0., LONG, None)
+            }
+            tile(&l, 1).at
+        };
+        let by = Pose(put(-0.5)).turn_to(put(0.2)).1;
+        assert!(by > 0.1, "{by}")
+    }
+    fn eyes_at(eyes: [f32; 3]) -> Matrix {
+        std::array::from_fn(|i| {
+            let mut row = [0.; 4];
+            (row[i], row[3]) = (1., eyes[i]);
+            row
+        })
     }
     #[test]
     fn a_window_in_the_way_is_slid_past_not_through_and_passed_in_front_of() {

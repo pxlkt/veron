@@ -73,6 +73,12 @@ pub fn icon_of(d: &Desktop, id: Id) -> Option<(Matrix, f32)> {
 pub fn home() -> Matrix {
     stance(0., Y, DEPTH, TILT)
 }
+/// How low and how far from the middle a point on its slope is, `down` pixels
+/// below its middle.
+pub fn slope(down: f32) -> [f32; 2] {
+    let (s, c) = TILT.to_radians().sin_cos();
+    [Y - down * UNIT * c, DEPTH - down * UNIT * s]
+}
 pub fn pose(d: &Desktop) -> Matrix {
     let a = d.shell.bar.show.value(d.now);
     d.shell.anchor(d, Y - SLIDE * (1. - a), DEPTH, TILT)

@@ -1,4 +1,5 @@
 """Against a made-up Steam folder, with stand-ins for Steam and a game."""
+import json
 import os
 import struct
 import tempfile
@@ -116,6 +117,33 @@ class SteamTest(unittest.TestCase):
         path.write_bytes(path.read_bytes() + b"more")
         self.steam.tell()
         self.assertEqual(self.events[-1][1]["items"], [])
+
+    def test_games_that_are_not_installed_and_the_categories(self):
+        def collection(name, games, key=None, **more):
+            key = key or name.lower()
+            value = json.dumps({"id": key, "name": name, "added": games, "removed": []})
+            return [f"user-collections.{key}", {"key": key, "value": value, **more}]
+
+        self.write(f"userdata/{ME}/config/cloudstorage/cloud-storage-namespace-1.json", json.dumps([
+            ["something-else", {"value": "[]"}], collection("Next", [50, APP]), collection("Empty", []),
+            collection("Old", [20], is_deleted=True), collection("Favorites", [20], "favorite"),
+            collection("Hidden", [30], "hidden")]))
+        self.write(f"userdata/{ME}/config/librarycache/60.json", "[]")
+        art = self.write("appcache/librarycache/50/abc/header.jpg", "")
+        self.records |= {50: game("Wanted"), 60: game("Looked at"), 480: game("Spacewar")}
+        (self.root / "appcache/appinfo/appinfo_00.vdf").write_bytes(catalog(self.records))
+        self.steam.tell()
+        data = self.events[-1][1]
+        # What is hidden in Steam is hidden here, and the installed ones lead.
+        self.assertEqual([(g["name"], g["installed"]) for g in data["items"]],
+                         [("Hedgehog", True), ("Native", True), ("Looked at", False), ("Wanted", False)])
+        self.assertEqual(data["items"][3]["banner"], str(art))
+        self.assertEqual(data["categories"], [dict(name="Favorites", games=[20]), dict(name="Next", games=[APP, 50])])
+        # To play one is to have Steam install it.
+        with patch.object(self.steam, "ask") as ask, patch("steam.HANDED_OVER", 0):
+            self.steam.run(self.steam.games[50], False)
+        ask.assert_called_once_with("steam://install/50")
+        self.assertEqual([e[1]["phase"] for e in self.events[-2:]], ["starting", ""])
 
     def test_days_are_said_plainly(self):
         now = time.mktime((2026, 1, 2, 12, 0, 0, 0, 0, -1))

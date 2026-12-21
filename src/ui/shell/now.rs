@@ -24,8 +24,8 @@ const STEP: f32 = BUTTON + 4.;
 const FACE_STEP: f32 = 34.;
 const FACES: usize = 4;
 /// The bar is at most this wide, and what does not fit in one row goes in the
-/// next. Pills that fit in none are left out. The docked keyboard covers all
-/// but the first.
+/// next. Pills that fit in none are left out. The taskbar's keyboard lies
+/// below the first, over the others.
 const WIDEST: f32 = 960.;
 const ROWS: usize = 2;
 const ROW_STEP: f32 = HEIGHT + GAP;
@@ -165,7 +165,7 @@ fn going_on(r: &Registry) -> Vec<View> {
     }
     if s.now.shown.threads && threads.state == Access::Live && !threads.items.is_empty() {
         let mut threads = threads.clone();
-        // The docked keyboard leaves room for the first alone.
+        // The keyboard leaves room for the first alone.
         if s.open == Some(Panel::Keyboard) {
             threads.items.truncate(1)
         }
@@ -248,6 +248,15 @@ pub fn update(r: &mut Registry) {
         if pill.show.value(now) > 0. {
             pills.push(pill)
         }
+    }
+}
+/// Where the first row ends, with the gap below it, in pixels below the
+/// taskbar's middle.
+pub const END_OF_ROW: f32 = taskbar::HEIGHT / 2. + BELOW + HEIGHT + GAP;
+impl State {
+    /// Whether anything is going on.
+    pub fn any(&self) -> bool {
+        self.pills.iter().any(|p| p.show.target() > 0.)
     }
 }
 pub fn draw(d: &Desktop) -> Vec<Spec> {
@@ -705,7 +714,8 @@ pub mod tests {
                 assert!(apart, "{a:?} {b:?}")
             }
         }
-        // The docked keyboard comes up over the second row.
+        // The keyboard comes up over the second row and below the first, as
+        // the user sees them, docked and upright.
         click(&mut r, Btn::Open(Panel::Keyboard));
         at(&mut r, 1016);
         at(&mut r, 2000);
@@ -715,7 +725,30 @@ pub mod tests {
         assert!(
             left.iter()
                 .all(|s| (level(s) - level(&left[0])).abs() < 1e-3)
-        )
+        );
+        // How far down from the eyes a surface's edge is.
+        let down = |r: &Registry, s: &Spec, edge: f32| {
+            let at = Pose(s.pose).translate_local(0., edge * s.size[1] / 2., 0.);
+            let [_, y, z] = Pose(Pose(at).within(r.desktop.layout.frame())).origin();
+            (-y).atan2(-z)
+        };
+        for time in [2000, 3000] {
+            at(&mut r, time);
+            let keys = keyboard::draw(&r.desktop, 1.);
+            for pill in draw(&r.desktop) {
+                assert!(down(&r, &keys, 1.) > down(&r, &pill, -1.))
+            }
+            click(&mut r, Btn::Tilt);
+            at(&mut r, time + 10)
+        }
+        // With nothing going on it is back at the taskbar.
+        at(&mut r, 4000);
+        let nearer = Pose(keyboard::draw(&r.desktop, 1.).pose).origin();
+        r.desktop.shell.now = State::default();
+        at(&mut r, 4100);
+        at(&mut r, 5000);
+        let back = Pose(keyboard::draw(&r.desktop, 1.).pose).origin();
+        assert!(back[2] < nearer[2] - 0.03, "{nearer:?} {back:?}")
     }
     #[test]
     fn a_crowded_call_shows_who_talks() {

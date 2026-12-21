@@ -1,6 +1,7 @@
-//! The launcher's Games tab: Steam's games as on a console, the last played
-//! first. The chosen one's banner fills the top with Play under it, over a row
-//! of covers. The companion starts games and has Steam sync their saves
+//! The launcher's Games tab: Steam's games as on a console. The chosen one's
+//! picture fills the top with Play under it, over a row of posters, those last
+//! played first. Below, every game's banner stands under the categories the
+//! user has in Steam. All of it scrolls. The companion starts games and has Steam sync their saves
 //! (services/steam.py); what it says is shown here, or as a notice when this
 //! is not in view. A game's window opens in theater, in game mode.
 use super::{
@@ -9,22 +10,44 @@ use super::{
     *,
 };
 
-const BANNER: Rect = [SIDE, 46., WIDTH - 2. * SIDE, 178.];
-/// The logo's place, in the banner's bottom left corner.
-const LOGO: Rect = [SIDE + 20., 106., 210., 104.];
-const BAR: f32 = 236.;
+/// Everything scrolls through here.
+const VIEW: Rect = [0., 43., WIDTH, GRID - 43.];
+/// The places of what is on top, before any scrolling.
+const HERO: Rect = [SIDE, 46., WIDTH - 2. * SIDE, 150.];
+/// The logo's place, in the hero's bottom left corner.
+const LOGO: Rect = [SIDE + 20., 88., 200., 94.];
+const BAR: f32 = 206.;
 const PLAY: Rect = [SIDE, BAR, 112., 36.];
 /// Each figure beside Play has this much of the width. Four fit.
 const STAT: f32 = 104.;
 /// The covers' row: its top, a cover's size, and the chosen one's.
-const ROW: f32 = 287.;
+const ROW: f32 = 255.;
 const COVER: [f32; 2] = [62., 93.];
 const CHOSEN: [f32; 2] = [76., 114.];
 const PITCH: f32 = COVER[0] + 10.;
 const GROWTH: f32 = CHOSEN[0] - COVER[0];
+/// The row has the last played of the installed games, this many at most.
+const SUGGESTED: usize = 12;
+/// The categories: the first one's top, a title's height, and the banners
+/// under it, in Steam's own shape and this far apart.
+const LIST: f32 = 382.;
+const TITLE: f32 = 28.;
+const ACROSS: usize = 4;
+const GAP: f32 = 10.;
+const BANNER: [f32; 2] = {
+    let w = (HERO[2] - (ACROSS - 1) as f32 * GAP) / ACROSS as f32;
+    [w, w * 215. / 460.]
+};
+const BETWEEN: f32 = 12.;
+/// A game that is not installed shows this much of its banner.
+const AWAY: f64 = 0.42;
+const REST_OF_THEM: &str = "Uncategorized";
+/// How far along it is scrolled, on the right.
+const THUMB: [f32; 2] = [4., 48.];
 /// Room around the row for the ring on the chosen cover.
 const EDGE: f32 = 3.;
 const SLIDE: f32 = 0.3;
+const SCROLL: f32 = 0.35;
 /// The stick moves along past this deflection, again after this long while
 /// it is held, and from rest below `REST`.
 const FLICK: f32 = 0.7;
@@ -38,14 +61,23 @@ const FIRST_ID: u64 = 1 << 41;
 #[derive(Default)]
 pub struct State {
     items: Vec<services::Game>,
+    /// The categories, each with its games' places in `items`.
+    shelves: Vec<(String, Vec<usize>)>,
     chosen: usize,
     /// The one chosen before, whose banner fades away as `turn` goes to 1.
     before: usize,
     turn: Tween,
-    /// The row's position, in covers. It eases to `chosen`.
+    /// The row's position, in covers. It eases to `chosen` when that is one
+    /// of them, and `lift` is then 1.
     slide: Tween,
+    lift: Tween,
     /// When a held stick moves along next.
     next: Option<f32>,
+    /// How far down it is scrolled, and the stick's push on that since the
+    /// last frame.
+    scroll: Tween,
+    glide: crate::input::Glide,
+    last: f32,
     /// How each game is doing.
     progress: BTreeMap<u32, Progress>,
     /// The game window last put on theater's screen, and when it closed if
@@ -55,12 +87,38 @@ pub struct State {
 }
 impl State {
     /// Take a new list, with the same game still chosen.
-    pub fn list(&mut self, items: Vec<services::Game>) {
+    pub fn list(&mut self, items: Vec<services::Game>, categories: Vec<services::Category>) {
         let id = self.game().map(|g| g.id);
         self.items = items;
+        let mut left: Vec<_> = (0..self.items.len()).collect();
+        self.shelves.clear();
+        for services::Category { name, games } in categories {
+            let games: Vec<_> = games.iter().filter_map(|&id| self.find(id)).collect();
+            left.retain(|i| !games.contains(i));
+            if !games.is_empty() {
+                self.shelves.push((name, games))
+            }
+        }
+        if !left.is_empty() {
+            let name = if self.shelves.is_empty() {
+                "All games"
+            } else {
+                REST_OF_THEM
+            };
+            self.shelves.push((name.into(), left))
+        }
         self.chosen = id.and_then(|id| self.find(id)).unwrap_or(0);
         self.before = self.chosen;
-        self.slide.snap(self.chosen as f32)
+        let row = self.row();
+        self.slide
+            .snap(self.chosen.min(row.saturating_sub(1)) as f32);
+        self.lift.snap(f32::from(u8::from(self.chosen < row)));
+        self.scroll_to(self.scroll.target())
+    }
+    /// How many games the row has. They are the first ones.
+    fn row(&self) -> usize {
+        let installed = self.items.iter().take_while(|g| g.installed).count();
+        installed.min(SUGGESTED)
     }
     pub fn find(&self, id: u32) -> Option<usize> {
         self.items.iter().position(|g| g.id == id)
@@ -79,34 +137,84 @@ impl State {
         self.chosen = i;
         self.turn.snap(0.);
         self.turn.set(now, 1., QUICK, Ease::Out);
-        self.slide.set(now, i as f32, SLIDE, Ease::Out)
+        let listed = i < self.row();
+        self.lift.toggle(now, listed, SLIDE, Ease::Out);
+        if listed {
+            self.slide.set(now, i as f32, SLIDE, Ease::Out)
+        }
     }
-    /// The stick, left or right along the row.
-    pub fn stick(&mut self, now: f32, x: f32) {
+    /// A press on a game: it is on top, and so is the view.
+    pub fn pick(&mut self, now: f32, i: usize) {
+        self.choose(now, i);
+        self.scroll.set(now, 0., SCROLL, Ease::Out)
+    }
+    /// How far it is scrolled, in mockup pixels.
+    pub fn scrolled(&self, now: f32) -> f32 {
+        self.scroll.value(now)
+    }
+    pub fn scroll_to(&mut self, to: f32) {
+        let most = (self.end() - VIEW[1] - VIEW[3]).max(0.);
+        self.scroll.snap(to.clamp(0., most))
+    }
+    /// The categories, each with its top.
+    fn shelves(&self) -> impl Iterator<Item = (f32, &str, &[usize])> {
+        self.shelves.iter().scan(LIST, |y, (name, games)| {
+            let top = *y;
+            *y += shelf(games.len());
+            Some((top, &**name, &**games))
+        })
+    }
+    /// Where the last one ends.
+    fn end(&self) -> f32 {
+        let shelves = self.shelves.iter().map(|(_, games)| shelf(games.len()));
+        LIST + shelves.sum::<f32>()
+    }
+    /// The stick: up and down scrolls, left and right goes along the row.
+    pub fn stick(&mut self, now: f32, [x, y]: [f32; 2]) {
+        let dt = (now - std::mem::replace(&mut self.last, now)).clamp(0., 0.1);
+        if let Some(by) = self.glide.step(Some(0), y, dt) {
+            self.scroll_to(self.scrolled(now) + by)
+        }
+        // Out of view the row stays as it is.
+        let x = if self.scrolled(now) > ROW { 0. } else { x };
         if x.abs() < REST {
             self.next = None
         } else if x.abs() > FLICK && self.next.is_none_or(|at| now >= at) {
             self.next = Some(now + REPEAT);
-            let to = self.chosen as i32 + x.signum() as i32;
-            self.choose(now, to.max(0) as usize)
+            // From a game that is not in the row, back to where it was.
+            let row = self.row();
+            let to = if self.chosen < row {
+                self.chosen as i32 + x.signum() as i32
+            } else {
+                self.slide.target() as i32
+            };
+            if (0..row as i32).contains(&to) {
+                self.choose(now, to as usize)
+            }
         }
     }
     /// A cover's place in the row, and how much of the chosen one it is.
     fn cover(&self, now: f32, i: usize) -> (Rect, f32) {
         let at = self.slide.value(now);
-        let left = |i: f32| i * PITCH + GROWTH * (i - at).clamp(0., 1.);
-        let room = BANNER[2];
-        let width = left(self.items.len() as f32) - (PITCH - COVER[0]);
+        let lift = self.lift.value(now);
+        let left = |i: f32| i * PITCH + GROWTH * lift * (i - at).clamp(0., 1.);
+        let room = HERO[2];
+        let width = left(self.row() as f32) - (PITCH - COVER[0]);
         // The chosen one stays in the middle, short of the row's ends.
         let middle = at * PITCH + CHOSEN[0] / 2.;
         let scroll = (middle - room / 2.).clamp(0., (width - room).max(0.));
-        let near = (1. - (i as f32 - at).abs()).max(0.);
+        let near = (1. - (i as f32 - at).abs()).max(0.) * lift;
         let [w, h] = [0, 1].map(|k| COVER[k] + (CHOSEN[k] - COVER[k]) * near);
         let y = ROW + (CHOSEN[1] - h) / 2.;
         ([SIDE + left(i as f32) - scroll, y, w, h], near)
     }
 }
-/// Play the chosen game, or open it on the desktop if it is one of those.
+/// How much of the height a category with this many games takes.
+fn shelf(games: usize) -> f32 {
+    TITLE + games.div_ceil(ACROSS) as f32 * (BANNER[1] + GAP) - GAP + BETWEEN
+}
+/// Play the chosen game, or open it on the desktop if it is one of those. One
+/// that is not here is installed in Steam.
 pub fn play(s: &Shell) {
     let state = &s.launcher.games;
     if let Some(game) = state.game() {
@@ -127,7 +235,7 @@ pub fn launch(s: &mut Shell, now: f32, app: &str) -> bool {
     };
     s.launcher.reset();
     s.launcher.turn_to(Tab::Games);
-    s.launcher.games.choose(now, i);
+    s.launcher.games.pick(now, i);
     s.show(now, Some(Panel::Launcher));
     play(s);
     true
@@ -235,18 +343,90 @@ pub fn leave(r: &mut Registry) {
         }
     }
 }
+/// What of `r` is in view, if any is.
+fn seen([x, y, w, h]: Rect) -> Option<Rect> {
+    let (top, bottom) = (y.max(VIEW[1]), (y + h).min(VIEW[1] + VIEW[3]));
+    (bottom > top).then_some([x, top, w, bottom - top])
+}
 pub fn draw(c: &mut Canvas, state: &State, now: f32) {
     let Some(game) = state.game() else {
         c.label(
             [SIDE, 46., WIDTH - 2. * SIDE, GRID - 46.],
-            "No Steam games are installed",
+            "No Steam games",
             14.,
             Ink::Dim,
         );
         return;
     };
-    // The banner of the one before stays beneath while the new one comes in.
-    c.fill(BANNER, 16., GLASS);
+    let scrolled = state.scrolled(now);
+    let down = |[x, y, w, h]: Rect| [x, y - scrolled, w, h];
+    c.clip(Some(VIEW));
+    if seen(down([SIDE, HERO[1], HERO[2], LIST - HERO[1]])).is_some() {
+        top(c, state, game, now, &down)
+    }
+    c.clip(Some(VIEW));
+    for (y, name, games) in state.shelves() {
+        if seen(down([SIDE, y, HERO[2], shelf(games.len())])).is_none() {
+            continue;
+        }
+        c.line(down([SIDE, y, HERO[2], TITLE - 6.]), name, 13., Ink::Bright);
+        for (k, &i) in games.iter().enumerate() {
+            let [w, h] = BANNER;
+            let r = down([
+                SIDE + (k % ACROSS) as f32 * (w + GAP),
+                y + TITLE + (k / ACROSS) as f32 * (h + GAP),
+                w,
+                h,
+            ]);
+            if let Some(shown) = seen(r) {
+                banner(c, r, &state.items[i]);
+                c.hit(shown, 8., Btn::Game(i))
+            }
+        }
+    }
+    c.clip(None);
+    let most = state.end() - VIEW[1] - VIEW[3];
+    if most > 0. {
+        let [w, h] = THUMB;
+        let y = VIEW[1] + 3. + (VIEW[3] - 3. - h) * (scrolled / most).clamp(0., 1.);
+        c.fill(
+            [WIDTH - (SIDE + w) / 2., y, w, h],
+            w / 2.,
+            [1., 1., 1., 0.58],
+        )
+    }
+}
+/// A game as Steam's library has it in a row: its banner, or its logo on a
+/// larger picture, or just its name.
+fn banner(c: &mut Canvas, r: Rect, game: &services::Game) {
+    let alpha = if game.installed { 1. } else { AWAY };
+    c.fill(r, 8., GLASS);
+    if c.art(r, 8., &game.banner, alpha) {
+        return;
+    }
+    let [x, y, w, h] = r;
+    c.cover(r, 8., &game.hero, [w * 1.5, h * 1.5], alpha);
+    let within = [x + w * 0.14, y + h * 0.16, w * 0.72, h * 0.68];
+    if !c.emblem(within, &game.logo, alpha) {
+        let ink = if game.installed {
+            Ink::Bright
+        } else {
+            Ink::Dim
+        };
+        c.label([x + 6., y, w - 12., h], &*game.name, 11., ink)
+    }
+}
+/// The chosen game and the row of posters, moved by `down`.
+fn top(
+    c: &mut Canvas,
+    state: &State,
+    game: &services::Game,
+    now: f32,
+    down: &impl Fn(Rect) -> Rect,
+) {
+    // The picture of the one before stays beneath while the new one comes in.
+    let hero = down(HERO);
+    c.fill(hero, 16., GLASS);
     let turn = state.turn.value(now) as f64;
     let turn = if state.before == state.chosen {
         1.
@@ -254,65 +434,86 @@ pub fn draw(c: &mut Canvas, state: &State, now: f32) {
         turn
     };
     if let Some(before) = state.items.get(state.before).filter(|_| turn < 1.) {
-        c.art(BANNER, 16., &before.hero, 1.);
+        c.art(hero, 16., &before.hero, 1.);
     }
-    c.art(BANNER, 16., &game.hero, turn);
-    if !c.logo(LOGO, &game.logo, turn) {
-        let [x, y, w, h] = LOGO;
+    c.art(hero, 16., &game.hero, turn);
+    let logo = down(LOGO);
+    if !c.logo(logo, &game.logo, turn) {
+        let [x, y, w, h] = logo;
         c.line([x, y + h - 40., w * 2., 40.], &*game.name, 26., Ink::Bright)
     }
     let progress = state.progress(game.id);
     let label = match progress.phase {
+        Phase::Idle if !game.installed => "Install",
         Phase::Idle if progress.trouble == Trouble::Unsynced => "Play anyway",
         Phase::Idle if game.outside => "Open",
         Phase::Idle => "Play",
         Phase::Syncing => "Syncing…",
+        Phase::Starting if !game.installed => "Opening…",
         Phase::Starting => "Starting…",
         Phase::Running => "Playing",
         Phase::Saving => "Saving…",
     };
+    let play = down(PLAY);
     if progress.phase == Phase::Idle {
-        c.primary(PLAY, label, Btn::Play)
+        c.fill(play, BUTTON_RADIUS, WHITE);
+        c.label(play, label, 13., Ink::Dark);
+        if let Some(shown) = seen(play) {
+            c.hit(shown, BUTTON_RADIUS, Btn::Play)
+        }
     } else {
-        c.fill(PLAY, BUTTON_RADIUS, HI);
-        c.label(PLAY, label, 13., Ink::Dim)
+        c.fill(play, BUTTON_RADIUS, HI);
+        c.label(play, label, 13., Ink::Dim)
     }
     let left = PLAY[0] + PLAY[2] + 20.;
     if progress.note.is_empty() {
         for (i, (label, value)) in game.stats.iter().enumerate() {
             let x = left + i as f32 * STAT;
-            c.line([x, BAR, STAT - 8., 16.], &**label, 11., Ink::Dim);
-            c.line([x, BAR + 16., STAT - 8., 20.], &**value, 14., Ink::Bright)
+            c.line(down([x, BAR, STAT - 8., 16.]), &**label, 11., Ink::Dim);
+            c.line(
+                down([x, BAR + 16., STAT - 8., 20.]),
+                &**value,
+                14.,
+                Ink::Bright,
+            )
         }
     } else {
         let width = WIDTH - SIDE - left;
-        c.line([left, BAR, width, 36.], &*progress.note, 13., Ink::Bright)
+        c.line(
+            down([left, BAR, width, 36.]),
+            &*progress.note,
+            13.,
+            Ink::Bright,
+        )
     }
     let band = [
         SIDE - EDGE,
         ROW - EDGE,
-        BANNER[2] + 2. * EDGE,
+        HERO[2] + 2. * EDGE,
         CHOSEN[1] + 2. * EDGE,
     ];
+    let Some(band) = seen(down(band)) else { return };
     c.clip(Some(band));
-    for (i, game) in state.items.iter().enumerate() {
+    for (i, game) in state.items[..state.row()].iter().enumerate() {
         let (r, near) = state.cover(now, i);
+        let r = down(r);
         let [x, y, w, h] = r;
         // What of it is in view.
-        let (from, to) = (x.max(SIDE), (x + w).min(SIDE + BANNER[2]));
+        let (from, to) = (x.max(SIDE), (x + w).min(SIDE + HERO[2]));
         if to <= from {
             continue;
         }
         c.fill(r, 8., HI);
-        if !c.cover(r, 8., &game.poster, CHOSEN) {
+        if !c.cover(r, 8., &game.poster, CHOSEN, 1.) {
             c.label([x + 4., y, w - 8., h], &*game.name, 11., Ink::Dim)
         }
         if near > 0. {
             c.outline(r, 8., 2., [1., 1., 1., near as f64])
         }
-        c.hit([from, y, to - from, h], 8., Btn::Game(i))
+        if let Some(shown) = seen([from, y, to - from, h]) {
+            c.hit(shown, 8., Btn::Game(i))
+        }
     }
-    c.clip(None)
 }
 #[cfg(test)]
 impl State {
@@ -326,26 +527,29 @@ impl State {
 /// The games in the file `VERON_GAMES` names, one `games` event of the
 /// companion's, with their pictures loaded; or else stand-ins without any.
 #[cfg(test)]
-pub fn sample() -> Vec<services::Game> {
+pub fn sample() -> (Vec<services::Game>, Vec<services::Category>) {
     let Ok(path) = std::env::var("VERON_GAMES") else {
-        return stand_ins(11);
+        return (stand_ins(11), vec![]);
     };
     let event = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
-    let services::Message::Games { items } = event else {
+    let services::Message::Games { items, categories } = event else {
         panic!("not a games event")
     };
     for game in &items {
         for (path, [.., w, h]) in [
-            (&game.hero, BANNER),
+            (&game.hero, HERO),
             (&game.logo, LOGO),
             (&game.poster, [0., 0., CHOSEN[0], CHOSEN[1]]),
+            (&game.banner, [0., 0., BANNER[0], BANNER[1]]),
+            (&game.logo, [0., 0., BANNER[0] * 0.72, BANNER[1] * 0.68]),
+            (&game.hero, [0., 0., BANNER[0] * 1.5, BANNER[1] * 1.5]),
         ] {
             if !path.is_empty() {
                 crate::icons::wait(path, art_size([w, h]))
             }
         }
     }
-    items
+    (items, categories)
 }
 /// Games without pictures. Every third one is Steam's to open.
 #[cfg(test)]
@@ -354,6 +558,7 @@ pub fn stand_ins(count: u32) -> Vec<services::Game> {
         .map(|id| services::Game {
             id,
             name: format!("Game {id}"),
+            installed: true,
             outside: id % 3 == 2,
             stats: vec![("Last played".into(), "Today".into())],
             ..Default::default()
@@ -365,7 +570,7 @@ mod tests {
     use super::*;
     fn shell() -> Shell {
         let mut s = Shell::default();
-        s.launcher.games.list(stand_ins(11));
+        s.launcher.games.list(stand_ins(11), vec![]);
         s
     }
     fn news(id: u32, phase: Phase, trouble: Trouble) -> Progress {
@@ -380,17 +585,17 @@ mod tests {
     fn the_stick_moves_along_the_row_and_the_choice_stays_with_its_game() {
         let mut s = shell();
         let state = &mut s.launcher.games;
-        state.stick(0., -1.);
+        state.stick(0., [-1., 0.]);
         assert_eq!(state.chosen, 0, "stays at the first");
-        state.stick(0.1, 0.);
-        state.stick(0.2, 1.);
-        state.stick(0.3, 1.);
+        state.stick(0.1, [0., 0.]);
+        state.stick(0.2, [1., 0.]);
+        state.stick(0.3, [1., 0.]);
         assert_eq!(state.chosen, 1);
-        state.stick(0.5, 1.);
+        state.stick(0.5, [1., 0.]);
         assert_eq!(state.chosen, 2, "goes on while held");
         let mut later = stand_ins(11);
         later.rotate_left(1);
-        state.list(later);
+        state.list(later, vec![]);
         assert_eq!((state.chosen, state.items[1].id), (1, 2));
     }
     #[test]
@@ -409,6 +614,76 @@ mod tests {
                     assert_eq!(w, CHOSEN[0]);
                     assert!(x >= SIDE - 0.01 && x + w <= WIDTH - SIDE + 0.01, "{i}: {x}");
                 }
+            }
+        }
+    }
+    /// Eleven installed games and nine that are not, some in categories.
+    fn library() -> State {
+        let mut items = stand_ins(20);
+        for game in &mut items[11..] {
+            game.installed = false
+        }
+        let category = |name: &str, games: &[u32]| services::Category {
+            name: name.into(),
+            games: games.to_vec(),
+        };
+        let mut state = State::default();
+        let categories = vec![
+            category("Next", &[2, 15, 99]),
+            category("Gone", &[99]),
+            category("Done", &[0, 1, 2, 3, 12]),
+        ];
+        state.list(items, categories);
+        state
+    }
+    #[test]
+    fn every_game_is_under_its_categories_or_in_the_rest() {
+        let state = library();
+        let shelves: Vec<_> = state.shelves().collect();
+        let names: Vec<_> = shelves.iter().map(|s| s.1).collect();
+        assert_eq!(names, ["Next", "Done", REST_OF_THEM]);
+        assert_eq!(shelves[0].2, [2, 15]);
+        assert_eq!(shelves[2].2.len(), 20 - 6);
+        // One below the other: five games take two rows, two take one.
+        let tall = |i: usize| shelves[i + 1].0 - shelves[i].0;
+        assert!((tall(1) - tall(0) - BANNER[1] - GAP).abs() < 1e-3);
+        assert_eq!(state.row(), 11);
+    }
+    #[test]
+    fn the_stick_scrolls_down_to_the_end_and_a_banner_comes_out_on_top() {
+        let mut state = library();
+        let push = |state: &mut State, from: usize, y: f32| {
+            for i in from..from + 360 {
+                state.stick(i as f32 / 90., [0., y])
+            }
+            state.scrolled((from + 360) as f32 / 90.)
+        };
+        let end = push(&mut state, 0, 1.);
+        assert!((state.end() - end - VIEW[1] - VIEW[3]).abs() < 1e-3);
+        // Along the row nothing goes while it is out of view.
+        state.stick(4., [1., 0.]);
+        assert_eq!(state.chosen, 0);
+        // The last game, which is not installed and so not in the row.
+        state.pick(4.1, 19);
+        assert_eq!((state.chosen, state.scrolled(5.)), (19, 0.));
+        assert!((0..11).all(|i| state.cover(5., i).1 == 0.));
+        state.stick(5., [0., 0.]);
+        state.stick(5.1, [1., 0.]);
+        assert_eq!(state.chosen, 0, "back in the row");
+        assert_eq!(push(&mut state, 500, -1.), 0.)
+    }
+    #[test]
+    fn nothing_out_of_view_is_pressed() {
+        let mut state = library();
+        for scrolled in [0., 140., 260., 400., 900.] {
+            state.scroll_to(scrolled);
+            let mut c = Canvas::new(WIDTH, GRID);
+            draw(&mut c, &state, 1.);
+            let spec = c.finish("launcher", [[0.; 4]; 3], 1.);
+            assert!(!spec.regions.is_empty());
+            for region in &spec.regions {
+                let [_, y, _, h] = region.rect.map(|v| v * GRID);
+                assert!(y >= VIEW[1] - 0.01 && y + h <= GRID + 0.01, "{y} {h}")
             }
         }
     }

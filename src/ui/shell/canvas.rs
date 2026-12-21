@@ -121,6 +121,8 @@ enum Fit {
     Fill,
     /// Whole, at the bottom left.
     Corner,
+    /// Whole, in the middle.
+    Center,
 }
 fn trace(c: &cairo::Context, path: &[Seg]) {
     let p = |[x, y]: [f32; 2]| (x as f64, y as f64);
@@ -248,13 +250,25 @@ impl Canvas {
     pub fn art(&mut self, r: Rect, radius: f32, path: &str, alpha: f64) -> bool {
         self.picture(r, radius, path, [r[2], r[3]], alpha, Fit::Fill)
     }
-    /// The same for one that grows and shrinks, up to `largest`.
-    pub fn cover(&mut self, r: Rect, radius: f32, path: &str, largest: [f32; 2]) -> bool {
-        self.picture(r, radius, path, largest, 1., Fit::Fill)
+    /// The same for one that grows and shrinks, up to `largest`, or that
+    /// loses this much to its place.
+    pub fn cover(
+        &mut self,
+        r: Rect,
+        radius: f32,
+        path: &str,
+        largest: [f32; 2],
+        alpha: f64,
+    ) -> bool {
+        self.picture(r, radius, path, largest, alpha, Fit::Fill)
     }
     /// The same, whole and in the bottom left corner of `r`.
     pub fn logo(&mut self, r: Rect, path: &str, alpha: f64) -> bool {
         self.picture(r, 0., path, [r[2], r[3]], alpha, Fit::Corner)
+    }
+    /// The same, in the middle of `r`.
+    pub fn emblem(&mut self, r: Rect, path: &str, alpha: f64) -> bool {
+        self.picture(r, 0., path, [r[2], r[3]], alpha, Fit::Center)
     }
     /// Centered in `r`, its grid `size` pixels across.
     pub fn glyph(&mut self, glyph: Glyph, r: Rect, size: f32, ink: Ink) {
@@ -463,11 +477,11 @@ impl Canvas {
                         let (wide, tall) = (w / iw, h / ih);
                         let scale = match fit {
                             Fit::Fill => wide.max(tall),
-                            Fit::Corner => wide.min(tall),
+                            Fit::Corner | Fit::Center => wide.min(tall),
                         };
                         let (dx, dy) = (w - iw * scale, h - ih * scale);
                         match fit {
-                            Fit::Fill => c.translate(x + dx / 2., y + dy / 2.),
+                            Fit::Fill | Fit::Center => c.translate(x + dx / 2., y + dy / 2.),
                             Fit::Corner => c.translate(x, y + dy),
                         }
                         c.scale(scale, scale);

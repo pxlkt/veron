@@ -45,6 +45,8 @@ SYNC_PATIENCE = 30
 UPLOAD_STARTS = 8
 # A game that ends sooner than this did not start.
 STARTS = 10
+# What Steam's own tests run as. Its library does not show it either.
+SPACEWAR = 480
 # How long it is said that Steam is opening one.
 HANDED_OVER = 5
 TOKEN = re.compile(r'"((?:[^"\\]|\\.)*)"|([{}])|//[^\n]*')
@@ -162,9 +164,10 @@ def read_info(folder, wanted):
 
 
 class Game:
-    def __init__(self, app, name, folder, library):
-        self.app, self.name, self.folder, self.library = app, name, folder, library
-        self.compat = library / "compatdata" / str(app)
+    def __init__(self, app, name):
+        self.app, self.name = app, name
+        self.installed = False
+        self.folder = self.library = self.compat = None
         self.program = self.directory = None
         self.arguments = ""
         # Where it opens when it is left to Steam.
@@ -183,6 +186,8 @@ class Steam:
         self.saves = Path(data) / "veron/saves"
         self.log = self.root / "logs/cloud_log.txt"
         self.games, self.info = {}, {}
+        # The user's own categories: names, and the games in each.
+        self.categories = []
         self.lock = threading.Lock()
         self.busy = set()
 
@@ -200,17 +205,49 @@ class Steam:
                 state = read_vdf(path).get("appstate", {})
                 if state.get("appid", "").isdigit() and "installdir" in state:
                     manifests[int(state["appid"])] = (state, library)
-        self.info = read_info(self.root / "appcache/appinfo", set(manifests) | {TOOLS})
+        self.settings = self.account()
+        self.categories, hidden = self.collections()
+        known = self.known() | set(manifests)
+        self.info = read_info(self.root / "appcache/appinfo", known | {TOOLS})
         self.folders = {app: library / "common" / state["installdir"]
                         for app, (state, library) in manifests.items()}
-        self.settings = self.account()
         games = {}
-        for app, (state, library) in manifests.items():
+        for app in known - hidden - {SPACEWAR}:
             info = self.info.get(app, {})
             # Tools, SteamVR and runtimes are installed the same way.
             if str(dig(info, "common", "type")).lower() == "game":
-                games[app] = self.describe(app, state, library, info)
+                games[app] = self.describe(app, info, *manifests.get(app, ()))
         self.games = games
+
+    def known(self):
+        """The games of this account that Steam has written something down
+        for: that were played, put in a category or looked at in the library.
+        The list of all it owns is Steam's alone to read."""
+        pages = (self.root / f"userdata/{self.user}/config/librarycache").glob("*.json")
+        names = {*self.settings, *(page.stem for page in pages)}
+        return {int(name) for name in names if name.isdigit()}.union(*(c[1] for c in self.categories))
+
+    def collections(self):
+        """The categories in Steam's library, and what is hidden there. Those
+        Steam fills by itself are not written down with their games."""
+        path = self.root / f"userdata/{self.user}/config/cloudstorage/cloud-storage-namespace-1.json"
+        found, hidden = [], set()
+        try:
+            entries = json.loads(path.read_text())
+            for key, entry in entries:
+                if not key.startswith("user-collections.") or entry.get("is_deleted") or not entry.get("value"):
+                    continue
+                collection = json.loads(entry["value"])
+                games = [int(app) for app in collection.get("added") or []]
+                if collection.get("id") == "hidden":
+                    hidden = set(games)
+                elif games:
+                    found.append((collection["name"], games, collection.get("id") == "favorite"))
+        except ERRORS + (TypeError,) as error:
+            if not isinstance(error, FileNotFoundError):
+                print(f"Steam categories: {error!r}", file=sys.stderr)
+        found.sort(key=lambda c: (not c[2], c[0].casefold()))
+        return [(name, games) for name, games, _ in found], hidden
 
     def account(self):
         users = read_vdf(self.root / "config/loginusers.vdf").get("users", {})
@@ -219,12 +256,16 @@ class Steam:
         path = self.root / f"userdata/{self.user}/config/localconfig.vdf"
         return dig(read_vdf(path), "userlocalconfigstore", "software", "valve", "steam", "apps")
 
-    def describe(self, app, state, library, info):
-        game = Game(app, dig(info, "common", "name") or state.get("name", str(app)),
-                    self.folders[app], library)
+    def describe(self, app, info, state=None, library=None):
+        game = Game(app, dig(info, "common", "name") or (state or {}).get("name", str(app)))
         mine = dig(self.settings, str(app))
         game.played = int(mine.get("lastplayed") or 0)
         game.minutes = int(mine.get("playtime") or 0)
+        if state is None:
+            return game
+        game.installed = True
+        game.folder, game.library = self.folders[app], library
+        game.compat = library / "compatdata" / str(app)
         ufs = info.get("ufs", {})
         game.cloud = bool(int(ufs.get("quota") or 0) and int(ufs.get("maxnumfiles") or 0)
                           and not ufs.get("hidecloudui") and mine.get("cloudenabled") != "0")
@@ -318,16 +359,22 @@ class Steam:
             yield "Opens", game.desktop
 
     def tell(self):
-        """Read the games again and list them, the last played first."""
+        """Read the games again and list them: the installed ones first, and
+        of those and of the others the last played."""
         try:
             self.refresh()
         except ERRORS as error:
             print(f"Steam games: {error!r}", file=sys.stderr)
-        games = sorted(self.games.values(), key=lambda g: (-g.played, g.name.casefold()))
+        games = sorted(self.games.values(), key=lambda g: (not g.installed, -g.played, g.name.casefold()))
+        in_order = [g.app for g in games]
+        categories = [dict(name=name, games=[app for app in in_order if app in mine])
+                      for name, mine in self.categories]
         self.emit("games", items=[dict(
-            id=g.app, name=g.name, outside=bool(g.desktop), stats=list(self.stats(g)),
+            id=g.app, name=g.name, installed=g.installed, outside=bool(g.desktop), stats=list(self.stats(g)),
+            banner=self.art(g.app, "library_header.jpg") or self.art(g.app, "header.jpg"),
             poster=self.art(g.app, "library_600x900.jpg"), hero=self.art(g.app, "library_hero.jpg"),
-            logo=self.art(g.app, "logo.png")) for g in games])
+            logo=self.art(g.app, "logo.png")) for g in games],
+                  categories=[c for c in categories if c["games"]])
 
     # Steam itself.
 
@@ -508,6 +555,13 @@ class Steam:
         # The options, the Proton chosen and the updates may have changed.
         self.refresh()
         game = self.games.get(app, game)
+        if not game.installed:
+            # Where to, and whether there is room, is asked in Steam.
+            self.ask(f"steam://install/{app}")
+            self.say(app, "starting", "Confirm it in Steam, on your desktop")
+            time.sleep(HANDED_OVER)
+            self.say(app)
+            return
         if game.desktop:
             self.ask(f"steam://rungameid/{app}")
             self.say(app, "starting", "Starting in VR" if game.vr else "Opening on your desktop")

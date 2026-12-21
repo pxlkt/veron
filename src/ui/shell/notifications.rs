@@ -172,7 +172,8 @@ pub fn toast(d: &Desktop) -> Option<Spec> {
     let s = &d.shell;
     let a = risen(d)?;
     let mut c = Canvas::new(WIDTH, CARD);
-    card(&mut c, s.notifications.items.first()?, 0.);
+    // Pressed anywhere it opens the list, but for its button, which is on
+    // top of that.
     if s.open.is_none() {
         c.hit(
             [0., 0., WIDTH, CARD],
@@ -180,6 +181,7 @@ pub fn toast(d: &Desktop) -> Option<Spec> {
             Btn::Open(Panel::Notifications),
         )
     }
+    card(&mut c, s.notifications.items.first()?, 0.);
     let pose = s.anchor(
         d,
         taskbar::TOP - CARD * UNIT / 2. + TOAST_RISE * a,
@@ -187,4 +189,31 @@ pub fn toast(d: &Desktop) -> Option<Spec> {
         TOAST_TILT,
     );
     Some(c.finish("toast", pose, a))
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui::{Action, touch};
+    #[test]
+    fn a_toasts_button_is_pressed_on_the_toast() {
+        let mut d = Desktop::default();
+        let notice = Notice {
+            message: "Discord is open on your desktop".into(),
+            action: Some(Btn::MoveHere(7)),
+            ..Default::default()
+        };
+        d.shell.notifications.push(notice, 0., false);
+        d.now = 1.;
+        let toast = [toast(&d).unwrap()];
+        let press = |x: f32, y: f32| {
+            let at = place(toast[0].pose, [WIDTH, CARD], [x, y]);
+            let ray = Pose(at).translate_local(0., 0., 0.3);
+            match touch(&toast, ray).and_then(|t| t.action) {
+                Some(Action::Shell(b)) => Some(b),
+                _ => None,
+            }
+        };
+        assert_eq!(press(WIDTH - 60., 42.), Some(Btn::MoveHere(7)));
+        assert_eq!(press(100., 20.), Some(Btn::Open(Panel::Notifications)));
+    }
 }

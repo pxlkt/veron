@@ -145,11 +145,15 @@ way round you (src/hold.rs). The laser slides the point it holds over the
 plane the thing faced along; reaching out or in, or the stick
 at up to 1 m/s, takes that plane along, from 0.2 to 9 m. A reach along the
 laser counts for three times the distance the thing is at, so 15 cm takes a
-window from 1.5 m to well over 2, and never for less than itself. More than 30° off
-straight at that plane, the point swings round at the distance it has there.
-Seen from your eyes, a thing starts to turn 10° from where it was taken and
-faces you from 34° on, so it can go to your side, behind you or overhead.
-Moved there in small steps, it still ends within 20° of facing you. The
+window from 1.5 m to well over 2, and never for less than itself. Toward 30°
+off straight at that plane, the point passes into swinging round at the
+distance it has there.
+How a thing is turned follows from where the held point is and nothing else:
+it faces you, less a share of how askew it was when it was taken, and that
+share falls away smoothly the farther round you the point has gone. So there
+is no angle at which turning begins or ends, a small move hardly turns it,
+and it can go to your side, behind you or overhead. Looking around while
+holding it does not turn it; your eyes have to move 25 cm first. The
 taskbar and the separate keyboard keep their tilt while they turn. What is
 shown trails the hand by about 0.1 s (`Trail`), which keeps a hand's tremor
 out of it; let go, it stays where it is seen.
@@ -164,6 +168,9 @@ widest window, with no limit to either way; one bar under the bottom window
 nearest its middle moves it all. Its windows tilt toward you a little the
 farther they are from its middle, 0.42 radians a meter and at most 0.8. They
 are hinged at the edges they share, so they meet there and never cross.
+Carried, a group turns so that the part of it in front of you, where you
+look, is straight before you: slide it along and each window in turn faces
+you squarely. All of it to one side, it faces you with its middle.
 Joining, resizing or taking a window out moves the group only as far as
 the others make it.
 
@@ -245,7 +252,9 @@ Theater opens in The Marquee, an Art Deco cinema. The Rooms tab shows the
 room's own plan, seen from above, with your seat on it, and switches for the
 house lights and screen glow. Press another seat to sit there: the view goes
 dark for a blink and the room is then seen from that seat. Your facing
-stays the same. Ambient restores the sky choices and the adjustable
+stays the same. The room stands so that the seat's eyes are where your head
+was when you sat down, however low you sit, and from every seat the whole
+picture clears the chairs in front. Ambient restores the sky choices and the adjustable
 size and curve. The room
 fits the film to its flat screen and stays fixed when the desktop moves.
 
@@ -291,6 +300,7 @@ SteamVR recentering leave it there. Nothing dims it. A grip carries it like
 any window (src/hold.rs): round the user at the distance it has, turning to
 face them, and the stick pushes it behind the windows or pulls it in front,
 which depth alone decides. Face me turns it to the user where it stands. It
+keeps its pill and resize handle in theater. It
 opens and closes as an iris, as half a green is a green tint and not half a
 view. It needs SteamVR 2.19 and Steam Link 2.1 on the headset; without them
 the window says so.
@@ -317,7 +327,7 @@ src/glass.comp blurs the panorama and the nearest window behind it.
 | Grip tap, either hand | Right click; holding the grip still grabs |
 | Grip, either hand | Grab pills, windows and their group bars, the taskbar or a panel by any bare part, the separate keyboard; carry an app icon |
 | Either stick left/right | Snap turn by 30°, or choose a game in the launcher's Games tab |
-| Either stick up/down | Scroll, turn the launcher's pages, or push and pull a held group |
+| Either stick up/down | Scroll, also the launcher's games, turn its pages, or push and pull a held group |
 | A | Dictation on and off |
 | B, held | Radial menu at that controller |
 | X | In theater, call the taskbar back or send it away |
@@ -349,10 +359,17 @@ desktop stays where it is.
   dots down the right side, and slide with a stick's up and down or
   a trigger-drag up or down the grid, the pages following the laser one to
   one. A press that does not move the laser by about 3.5° opens the app.
-- The launcher's Games tab lists the installed Steam games, the last played
-  first, with the pictures Steam has cached. A stick's left and
+- The launcher's Games tab has the chosen game on top with Play, and under
+  it a row of posters, the 12 installed games last played. A stick's left and
   right, or a press, chooses one (the stick does not snap turn there), and
-  Play starts it here while Steam stays on the desktop. Steam's own entry
+  Play starts it here while Steam stays on the desktop. Below, every game
+  has a small banner under the categories you made in Steam; the stick's up
+  and down or a trigger-drag scrolls there, and a press brings that game to
+  the top. Games that are not installed are dimmed, and Install opens Steam's
+  dialog on the desktop. The pictures are those Steam has cached. What is
+  hidden in Steam is left out, and so are games never played, categorized or
+  looked at in the library, as only Steam can read the list of all you own.
+  Categories Steam fills by itself are not on disk either. Steam's own entry
   for a game, in the Apps tab or on the taskbar, does the same. A game's
   windows (Proton's class, `steam_app_<app ID>`) are only ever on theater's
   screen, in game mode, in place of anything there: the newest shows,
@@ -469,8 +486,9 @@ desktop stays where it is.
   treat it as XInput. Sticks, clicks, triggers (analog), grips as bumpers
   and A/B/X/Y map straight across. One knock switches to a layer where Y is
   View, B is Menu and the left stick is the D-pad; knock again to switch
-  back. A knock is a fast approach that stops with less than 5 cm between
-  the controllers' shapes, from their unsmoothed poses. The first time ever,
+  back. A knock is an approach that loses 0.17 m/s within 0.05 s with less
+  than 2.7 cm between the controllers' shapes, from their unsmoothed poses
+  (src/gamepad/tap.rs). Bringing them together gently is not one. The first time ever,
   a dialog above the taskbar explains this with a diagram of the mapping, on
   outlines of the Quest 3's controllers and an Xbox pad at one scale. It stays
   until its × or a double knock closes it; until then the lasers work and the
@@ -488,7 +506,7 @@ desktop stays where it is.
   PipeWire filter chain with a convolution room and a gentle compressor.
   Windows opened in theater, and open windows whose taskbar icon is
   clicked there, stand in an arc above the taskbar. Each app lays itself
-  out at 560 × 350 and is shown 45 cm wide, so it reads large. Leaving
+  out at 720 × 450 and is shown 64 cm wide, so it reads large. Leaving
   theater, pulled windows fly back to their spots and every mini window
   gets its own size back; those opened in theater open on the desktop.
 

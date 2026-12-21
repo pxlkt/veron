@@ -1,7 +1,8 @@
 //! Two tabs: a grid of every installed app, with search, and Steam's games
 //! (`games`). No background: the surroundings dim instead. The grid's pages
 //! stack top to bottom and slide up and down under the stick or a
-//! trigger-drag; the page dots along the right side follow.
+//! trigger-drag; the page dots along the right side follow. The games scroll
+//! under both.
 use super::*;
 const COLUMNS: usize = 5;
 const PER_PAGE: usize = 20;
@@ -65,10 +66,12 @@ pub struct State {
 struct Swipe {
     hand: usize,
     /// The laser when it went down, how far along it met the launcher, and
-    /// where, in mockup pixels down the launcher.
+    /// where, in mockup pixels down the launcher, and how far the games were
+    /// scrolled.
     ray: Matrix,
     distance: f32,
     from: f32,
+    scrolled: f32,
     /// What it went down on; a press that never moves clicks it.
     target: Option<Btn>,
     moved: bool,
@@ -189,13 +192,10 @@ pub fn home(d: &Desktop, app: usize) -> Option<Matrix> {
     let center = [x + CELL[0] / 2., y + ICON / 2.];
     Some(place(pose(d), [WIDTH, state.height()], center))
 }
-/// A trigger pressed on the launcher: on an app or on the grid around
-/// the apps. Starts a swipe, which clicks the app if it never moves.
+/// A trigger pressed on the launcher: on an app or a game, or around them.
+/// Starts a swipe, which clicks what it is on if it never moves.
 pub fn press(d: &mut Desktop, hand: usize, ray: Matrix, target: Option<Btn>) -> bool {
     let state = &d.shell.launcher;
-    if state.tab != Tab::Apps {
-        return false;
-    }
     let pose = pose(d);
     let Some([_, y]) = point(pose, [WIDTH, state.height()], ray) else {
         return false;
@@ -211,6 +211,7 @@ pub fn press(d: &mut Desktop, hand: usize, ray: Matrix, target: Option<Btn>) -> 
         ray,
         distance,
         from: y,
+        scrolled: d.shell.launcher.games.scrolled(d.now),
         target,
         moved: false,
     });
@@ -234,7 +235,10 @@ pub fn swipe(r: &mut Registry, sample: &Sample) -> bool {
         ray.is_some_and(|ray| crate::ui::moved(swipe.ray, ray, swipe.distance) >= crate::ui::DRAG);
     let last = (state.pages() - 1) as f32;
     let dragged = state.page as f32 - dy / PAGE;
-    if swipe.moved {
+    let games = state.tab == Tab::Games;
+    if swipe.moved && games {
+        state.games.scroll_to(swipe.scrolled - dy)
+    } else if swipe.moved {
         state.slide.snap(dragged.clamp(-OVERDRAG, last + OVERDRAG))
     }
     if sample.buttons[0] {
@@ -242,7 +246,9 @@ pub fn swipe(r: &mut Registry, sample: &Sample) -> bool {
         return true;
     }
     state.swipe = None;
-    if swipe.moved {
+    if swipe.moved && games {
+        // The games stay where they were let go.
+    } else if swipe.moved {
         let turn = if dy.abs() > PAGE * SWIPE_TURN {
             -dy.signum() as i32
         } else {

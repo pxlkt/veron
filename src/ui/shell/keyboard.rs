@@ -48,6 +48,8 @@ pub struct State {
     pub symbols: bool,
     pub upright: bool,
     tilt: Tween,
+    /// How far it has made way for the now bar.
+    room: Tween,
     pub apart: Apart,
 }
 /// The surface of the keyboard that stands on its own.
@@ -70,6 +72,10 @@ impl Apart {
 pub fn home() -> Matrix {
     stance(0., DOCKED.y, taskbar::DEPTH - DOCKED.forward, 0.)
 }
+/// How the separate keyboard lies, docked, from where it stands upright.
+pub fn docked() -> Matrix {
+    stance(0., 0., 0., DOCKED.tilt)
+}
 /// Open the separate keyboard in front of the user, whichever way they
 /// look, or put it away.
 pub fn toggle_apart(d: &mut Desktop) {
@@ -90,21 +96,30 @@ pub fn put_away(d: &mut Desktop) {
     show.toggle(d.now, false, PANEL, Ease::Out)
 }
 impl State {
-    pub fn update(&mut self, now: f32) {
-        self.tilt.toggle(now, self.upright, TILT_TIME, Ease::Out)
+    /// `below` the now bar, while that shows something.
+    pub fn update(&mut self, now: f32, below: bool) {
+        self.tilt.toggle(now, self.upright, TILT_TIME, Ease::Out);
+        self.room.toggle(now, below, PANEL, Ease::Out)
     }
 }
-/// The taskbar's keyboard.
+/// The taskbar's keyboard. Below the now bar its top edge is where the bar's
+/// first row ends.
 pub fn draw(d: &Desktop, a: f32) -> Spec {
     let c = keys(d, None);
     let up = d.shell.keyboard.tilt.value(d.now);
     let mix = |a: f32, b: f32| a + (b - a) * up;
-    let pose = d.shell.anchor(
-        d,
-        mix(DOCKED.y, UPRIGHT.y) + RISE * (1. - a),
+    let tilt = mix(DOCKED.tilt, UPRIGHT.tilt);
+    let at = [
+        mix(DOCKED.y, UPRIGHT.y),
         taskbar::DEPTH - mix(DOCKED.forward, UPRIGHT.forward),
-        mix(DOCKED.tilt, UPRIGHT.tilt),
-    );
+    ];
+    let edge = taskbar::slope(now::END_OF_ROW);
+    let (sin, cos) = tilt.to_radians().sin_cos();
+    let half = HEIGHT * UNIT / 2.;
+    let below = [edge[0] - half * cos, edge[1] - half * sin];
+    let room = d.shell.keyboard.room.value(d.now);
+    let [y, depth] = std::array::from_fn(|i| at[i] + (below[i] - at[i]) * room);
+    let pose = d.shell.anchor(d, y + RISE * (1. - a), depth, tilt);
     c.finish(Panel::Keyboard.key(), pose, a)
 }
 /// The keyboard on its own, while it is out.

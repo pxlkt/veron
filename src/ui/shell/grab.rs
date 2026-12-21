@@ -3,7 +3,7 @@
 //! it comes along. The separate keyboard and the window into the real world
 //! are held the same way, each by itself. None moves anything else.
 use super::*;
-use crate::hold::{Hold, Trail};
+use crate::hold::{Hold, Trail, middle};
 
 /// Face me brings a surface home that is this far from there, as an angle
 /// from the eyes.
@@ -47,12 +47,16 @@ pub struct Grab {
     time: f32,
 }
 impl Handle {
-    /// Where the middle of what it holds stands in the room.
+    /// Where the middle of what it holds stands in the room, facing the way
+    /// it is seen to.
     fn stood(self, d: &Desktop) -> Matrix {
         let s = &d.shell;
         match self {
             Self::Taskbar => d.layout.room(Pose(s.dock.at(d.now)).then(taskbar::home())),
-            Self::Keyboard => d.layout.room(s.keyboard.apart.at.at(d.now)),
+            Self::Keyboard => {
+                let at = Pose(s.keyboard.apart.at.at(d.now)).then(keyboard::docked());
+                d.layout.room(at)
+            }
             Self::Porthole => s.porthole.stood(d.now),
         }
     }
@@ -66,22 +70,21 @@ impl Handle {
                 let home = Pose(taskbar::home()).inverse();
                 s.dock.snap(Pose(within).then(home))
             }
-            Self::Keyboard => s.keyboard.apart.at.snap(within),
+            Self::Keyboard => {
+                let docked = Pose(keyboard::docked()).inverse();
+                s.keyboard.apart.at.snap(Pose(within).then(docked))
+            }
             Self::Porthole => s.porthole.stand(at),
         }
     }
 }
 /// Take hold of `handle` where `ray` meets it, `length` along.
 pub fn take(d: &mut Desktop, handle: Handle, hand: usize, ray: Matrix, length: f32) {
-    let held = Hold::take(handle.stood(d), ray, length);
+    let held = Hold::take(handle.stood(d), ray, length, d.layout.user(), middle);
     d.shell.grab = Some(Grab {
         hand,
         handle,
-        // What hands work on lies tipped back under them.
-        held: match handle {
-            Handle::Taskbar | Handle::Keyboard => held.leaning(),
-            Handle::Porthole => held,
-        },
+        held,
         trail: Trail::from(held.pose),
         time: d.now,
     });
@@ -104,7 +107,7 @@ pub fn hold(d: &mut Desktop, sample: &Sample) -> bool {
         let dt = (d.now - grab.time).clamp(0., 0.05);
         let user = d.layout.user();
         let push = crate::hold::push(sample.scroll[1], dt);
-        let to = grab.held.follow(ray, push, user);
+        let to = grab.held.follow(ray, push, user, middle);
         grab.handle.stand(d, grab.trail.step(to, dt))
     }
     grab.time = d.now;

@@ -165,6 +165,7 @@ pub struct Game {
     /// Steam's app ID.
     pub id: u32,
     pub name: String,
+    pub installed: bool,
     /// Steam opens it instead, outside veron.
     pub outside: bool,
     /// What to show of it: labels and values.
@@ -173,6 +174,14 @@ pub struct Game {
     pub poster: String,
     pub hero: String,
     pub logo: String,
+    pub banner: String,
+}
+/// One of the user's categories in Steam's library, its games by app ID.
+#[derive(Debug, Default, Clone, Deserialize)]
+#[serde(default)]
+pub struct Category {
+    pub name: String,
+    pub games: Vec<u32>,
 }
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -335,15 +344,24 @@ pub struct Cinema {
 #[derive(Debug, Deserialize)]
 #[serde(tag = "event", rename_all = "snake_case")]
 pub enum Message {
-    Apps { items: Vec<App> },
+    Apps {
+        items: Vec<App>,
+    },
     Notification(Notice),
-    Media { items: Vec<Player> },
+    Media {
+        items: Vec<Player>,
+    },
     Call(Call),
     Threads(Threads),
     Cinema(Cinema),
-    Games { items: Vec<Game> },
+    Games {
+        items: Vec<Game>,
+        categories: Vec<Category>,
+    },
     Game(Progress),
-    Captures { items: Vec<Capture> },
+    Captures {
+        items: Vec<Capture>,
+    },
 }
 type Pulse = [f32; 4];
 pub struct Services {

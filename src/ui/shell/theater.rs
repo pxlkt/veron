@@ -32,9 +32,9 @@ const GLOW_REACH: f32 = 1.5;
 /// Mini windows stand in an arc above the taskbar, their bottoms level,
 /// this wide and this far apart along the arc. Apps lay themselves out at
 /// `MINI_SIZE`, a small window, which is shown large.
-pub const MINI_WIDTH: f32 = 0.45;
-const MINI_PITCH: f32 = 0.47;
-pub const MINI_SIZE: [i32; 2] = [560, 350];
+pub const MINI_WIDTH: f32 = 0.64;
+const MINI_PITCH: f32 = 0.66;
+pub const MINI_SIZE: [i32; 2] = [720, 450];
 const MINI_BOTTOM: f32 = -0.4;
 const MINI_BEHIND: f32 = 0.2;
 const MINI_TILT: f32 = 8.;
@@ -90,8 +90,11 @@ pub struct Theater {
     room: World,
     /// The seat taken in the room, the one before it, and the blink between
     /// them, 0 to 1.
-    seat: [usize; 2],
+    seat: [Seated; 2],
     blink: Tween,
+    /// How much of the way from the center point to their head whoever is
+    /// seated still has: facing them brings the center point there.
+    aside: Tween,
     immersion: Tween,
     tab: Tab,
     /// The taskbar has been called back with X.
@@ -109,6 +112,14 @@ pub struct Theater {
     /// Mini windows: opened while in theater, or pulled down into it from
     /// the desktop.
     pub mini: Vec<Mini>,
+}
+/// A seat, and where the head of whoever took it was from the center point.
+/// The room stands so that the seat's eyes are theirs: someone who sits lower
+/// than the desktop would else look at the chairs in front.
+#[derive(Clone, Copy, Debug)]
+struct Seated {
+    seat: usize,
+    head: [f32; 3],
 }
 pub struct Mini {
     pub id: Id,
@@ -129,8 +140,12 @@ impl Default for Theater {
             environment: Environment::default(),
             room: World::Cinema,
             daylight: Tween::at(TimeOfDay::Sunset.phase()),
-            seat: [World::Cinema.plan().home; 2],
+            seat: [Seated {
+                seat: World::Cinema.plan().home,
+                head: [0.; 3],
+            }; 2],
             blink: Tween::at(1.),
+            aside: Tween::at(1.),
             immersion: Tween::at(1.),
             tab: Tab::Rooms,
             menu: false,
@@ -165,7 +180,11 @@ impl Theater {
         }
         let amount = self.amount(now) * self.immersion.value(now);
         let (seat, blink) = self.seated(now);
-        let viewer = self.room.seat_frame(seat);
+        let viewer = self.room.seat_frame(seat.seat);
+        let aside = self.aside.value(now);
+        for (center, by) in stands.center.iter_mut().zip(seat.head) {
+            *center += by * aside
+        }
         (amount > 0.).then_some(Room {
             world: self.room,
             time: if self.room.in_penthouse() {
@@ -179,13 +198,26 @@ impl Theater {
         })
     }
     /// The seat the room is seen from, and how dark it is in between two.
-    fn seated(&self, now: f32) -> (usize, f32) {
+    fn seated(&self, now: f32) -> (Seated, f32) {
         let t = self.blink.value(now);
         if t < SHUT {
             (self.seat[1], t / SHUT)
         } else {
             (self.seat[0], (1. - t) / (1. - SHUT))
         }
+    }
+    /// Whoever has their head at `head` from the center point takes `seat`.
+    fn sit(&mut self, now: f32, seat: usize, head: [f32; 3]) {
+        // The one before is seen until it is dark.
+        let mut before = self.seated(now).0;
+        let aside = self.aside.value(now);
+        before.head = before.head.map(|v| v * aside);
+        self.aside = Tween::at(1.);
+        self.seat = [Seated { seat, head }, before]
+    }
+    /// The world comes round to the user, and its center point to their head.
+    pub fn face(&mut self, now: f32) {
+        self.aside.set(now, 0., anim::PANEL, Ease::InOut)
     }
     /// Layout windows that theater keeps out of sight and reach.
     pub fn hides(&self, id: Id) -> bool {
@@ -214,7 +246,8 @@ impl Theater {
         let left = LIGHTS_DOWN + (LIGHTS_UP - LIGHTS_DOWN) * self.house.value(now);
         1. - self.amount(now) * (1. - left)
     }
-    pub fn click(&mut self, now: f32, b: Btn) {
+    /// `head` is where the user's is from the center point.
+    pub fn click(&mut self, now: f32, b: Btn, head: [f32; 3]) {
         match b {
             Btn::Tab(tab) => self.tab = tab,
             Btn::Scene(Scene::Ambient(e)) => {
@@ -223,15 +256,17 @@ impl Theater {
             }
             Btn::Scene(Scene::Room(room)) => {
                 if self.room != room {
-                    self.seat = [room.plan().home; 2]
+                    for seated in &mut self.seat {
+                        seated.seat = room.plan().home
+                    }
                 }
                 self.room = room;
                 self.immersion.toggle(now, true, CURVE_TIME, Ease::InOut)
             }
             Btn::TimeOfDay(time) => self.daylight.set(now, time.phase(), 1.5, Ease::InOut),
             Btn::Seat(seat) if seat < self.room.plan().seats.len() => {
-                if seat != self.seat[0] {
-                    self.seat = [seat, self.seated(now).0];
+                if seat != self.seat[0].seat {
+                    self.sit(now, seat, head);
                     self.blink = Tween::default();
                     self.blink.set(now, 1., BLINK, Ease::InOut)
                 }
@@ -298,13 +333,18 @@ fn fill(r: &mut Registry, id: Id) {
 }
 pub fn answer(r: &mut Registry, id: Id, yes: bool) {
     let Some(w) = r.windows.get(&id) else { return };
-    let now = r.desktop.now;
+    let (now, head) = (r.desktop.now, aside(&r.desktop));
     let s = &mut r.desktop.shell;
     s.theater.asking.toggle(now, false, ASK_OUT, Ease::Out);
     if !yes {
         return fill(r, id);
     }
     s.show(now, None);
+    if s.theater.amount(now) == 0. {
+        let seat = s.theater.seat[0].seat;
+        s.theater.sit(now, seat, head);
+        s.theater.seat[1] = s.theater.seat[0]
+    }
     s.theater.begin(now, id);
     s.send(Request::Screen { pid: w.pid });
     r.desktop.cues.push((Cue::TheaterEnter, 1, w.transform));
@@ -752,7 +792,7 @@ fn ticket(c: &mut Canvas, t: &Theater, now: f32) {
             let at = [PLAN[0] - 16., y, 12., size[1]];
             c.label(at, seat.row.to_string(), 9.5, Ink::Dim)
         }
-        let color = if t.seat[0] == i {
+        let color = if t.seat[0].seat == i {
             WHITE
         } else {
             [1., 1., 1., 0.24]
@@ -762,7 +802,7 @@ fn ticket(c: &mut Canvas, t: &Theater, now: f32) {
     }
     let (stub, top) = (561., 22.);
     c.fill([stub - 16., 14., 2., PANEL[1] - 28.], 1., HI);
-    let seat = &plan.seats[t.seat[0]];
+    let seat = &plan.seats[t.seat[0].seat];
     for (x, label, value) in [
         (stub, "Row", seat.row.to_string()),
         (stub + 58., "Seat", seat.number.to_string()),
@@ -812,7 +852,7 @@ mod tests {
         let mut t = Theater::default();
         t.begin(0., 1);
         for world in World::ALL {
-            t.click(3., Btn::Scene(Scene::Room(world)));
+            t.click(3., Btn::Scene(Scene::Room(world)), [0.; 3]);
             let screen = world.screen();
             let head = Pose::aimed([0.17, 1.2, -0.1], 0.71, screen.angles[1]);
             let room = t.world(4., Facing::toward(head).unwrap()).unwrap();
@@ -838,7 +878,7 @@ mod tests {
     fn in_bed_the_room_stays_level_and_its_screen_is_up() {
         let mut t = Theater::default();
         t.begin(0., 1);
-        t.click(3., Btn::Scene(Scene::Room(World::Bedroom)));
+        t.click(3., Btn::Scene(Scene::Room(World::Bedroom)), [0.; 3]);
         // Sitting up, looking ahead or already up at the screen, and lying.
         for pitch in [0., 0.6, 1.25] {
             let head = Pose::aimed([0.2, 0.9, 0.4], 0.8, pitch);
@@ -854,9 +894,33 @@ mod tests {
             assert!(x.abs() < 1e-3 && y > 2. && (-1. ..0.).contains(&z));
         }
         // Another room leans back with who lies in it.
-        t.click(5., Btn::Scene(Scene::Room(World::Cinema)));
+        t.click(5., Btn::Scene(Scene::Room(World::Cinema)), [0.; 3]);
         let stands = Facing::toward(Pose::aimed([0.; 3], 0., 1.2)).unwrap();
         assert!(Pose(t.world(6., stands).unwrap().frame).axis(1)[1] < 0.5)
+    }
+    #[test]
+    fn a_seat_has_its_eyes_where_the_users_are() {
+        // They sit lower than the desktop stands, and off to its side.
+        let stands = Facing::toward(Pose::aimed([0.1, 1.4, 0.], 0.6, 0.)).unwrap();
+        let lower = [0.05, -0.3, 0.1];
+        let mut t = Theater::default();
+        let home = t.seat[0].seat;
+        t.sit(0., home, lower);
+        t.begin(0., 1);
+        let eyes = |t: &Theater, now: f32, seat: usize| {
+            let room = t.world(now, stands).unwrap();
+            let seat = Pose(room.frame).then(World::Cinema.seat_frame(seat));
+            Pose(seat).origin()
+        };
+        let is = |by: [f32; 3]| std::array::from_fn(|i| stands.center[i] + by[i]);
+        assert!(near(eyes(&t, 4., home), is(lower)));
+        // They sit up, and take another seat: the room moves in the dark.
+        t.click(4., Btn::Seat(3), [0., 0.1, 0.]);
+        assert!(near(eyes(&t, 4., home), is(lower)));
+        assert!(near(eyes(&t, 4. + BLINK, 3), is([0., 0.1, 0.])));
+        // Faced, the desktop itself comes to their eyes.
+        t.face(5.);
+        assert!(near(eyes(&t, 6., 3), stands.center))
     }
     fn near(a: [f32; 3], b: [f32; 3]) -> bool {
         (0..3).all(|i| (a[i] - b[i]).abs() < 1e-4)
@@ -867,18 +931,18 @@ mod tests {
         t.begin(0., 1);
         let frame = Facing::toward(Pose::aimed([0.; 3], 0., 0.)).unwrap();
         let deck = Btn::Scene(Scene::Room(World::Deck));
-        t.click(3., deck);
+        t.click(3., deck, [0.; 3]);
         assert_eq!(t.world(3., frame).unwrap().time, 1.);
-        t.click(3., Btn::TimeOfDay(TimeOfDay::Night));
+        t.click(3., Btn::TimeOfDay(TimeOfDay::Night), [0.; 3]);
         let between = t.world(3.75, frame).unwrap().time;
         assert!(between > 1. && between < 2.);
-        t.click(3.75, Btn::TimeOfDay(TimeOfDay::Day));
+        t.click(3.75, Btn::TimeOfDay(TimeOfDay::Day), [0.; 3]);
         assert_eq!(t.world(3.75, frame).unwrap().time, between);
-        t.click(6., Btn::TimeOfDay(TimeOfDay::Night));
-        t.click(8., Btn::Scene(Scene::Room(World::Cinema)));
+        t.click(6., Btn::TimeOfDay(TimeOfDay::Night), [0.; 3]);
+        t.click(8., Btn::Scene(Scene::Room(World::Cinema)), [0.; 3]);
         assert_eq!(t.world(8., frame).unwrap().time, 0.);
         for room in [World::Bedroom, World::Living, World::Deck] {
-            t.click(9., Btn::Scene(Scene::Room(room)));
+            t.click(9., Btn::Scene(Scene::Room(room)), [0.; 3]);
             assert_eq!(t.world(9., frame).unwrap().time, 2.);
         }
     }

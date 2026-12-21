@@ -104,7 +104,6 @@ impl Pose {
         // D = R_to · R_selfᵀ, built from the axes both poses share.
         let d = |i: usize, j: usize| (0..3).map(|k| b.axis(k)[i] * self.axis(k)[j]).sum::<f32>();
         let trace = d(0, 0) + d(1, 1) + d(2, 2);
-        let angle = ((trace - 1.) / 2.).clamp(-1., 1.).acos();
         let skew = [d(2, 1) - d(1, 2), d(0, 2) - d(2, 0), d(1, 0) - d(0, 1)];
         let length = dot(skew, skew).sqrt();
         if length < 1e-7 {
@@ -112,7 +111,9 @@ impl Pose {
             // makes between two frames.)
             return ([0., 1., 0.], 0.);
         }
-        (skew.map(|v| v / length), angle)
+        // The skew is twice the sine and the trace has twice the cosine: from
+        // both, small turns come out as exact as large ones.
+        (skew.map(|v| v / length), length.atan2(trace - 1.))
     }
     /// The pose a fraction `t` of the way to `to`: its origin along the
     /// line between them and its orientation turned the short way round.
@@ -124,6 +125,17 @@ impl Pose {
             m[i][3] = a[i] + t * (b[i] - a[i])
         }
         m
+    }
+    /// This pose with what rounding has added up in its axes taken out.
+    pub fn squared(self) -> Matrix {
+        let unit = |v: [f32; 3]| {
+            let length = dot(v, v).sqrt();
+            v.map(|v| v / length)
+        };
+        let z = unit(self.axis(2));
+        let x = unit(cross(self.axis(1), z));
+        let (y, o) = (cross(z, x), self.origin());
+        std::array::from_fn(|i| [x[i], y[i], z[i], o[i]])
     }
     /// The pose turned by `angle` about `axis`, a unit vector, through `pivot`.
     pub fn about(self, pivot: [f32; 3], axis: [f32; 3], angle: f32) -> Matrix {

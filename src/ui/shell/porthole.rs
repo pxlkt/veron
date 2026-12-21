@@ -190,9 +190,9 @@ pub fn draw(d: &Desktop) -> Vec<Spec> {
     }
     let at = p.at.at(now);
     let mut out = vec![pane(p, now)];
-    // Its controls step away in theater and dim like any window's.
-    let theater = (1. - d.shell.theater.amount(now) * 2.).max(0.);
-    let alpha = p.show.value(now) * theater * d.shell.veil();
+    // Its controls dim like any window's, but stay in theater, where the
+    // hole stays too.
+    let alpha = p.show.value(now) * d.shell.veil();
     let lit = |part| {
         let amount = d.highlights.amount(Lit::Shell(Btn::Porthole(part)), now);
         chrome::step(amount)
@@ -244,16 +244,14 @@ pub fn draw(d: &Desktop) -> Vec<Spec> {
             action: Action::Shell(Btn::Porthole(part)),
         };
         out[0].regions = vec![region([0., 0., 1., 1.], 0., Part::Body)];
-        if theater == 1. {
-            let (rect, radius) = chrome::close_button();
-            out[1].regions = vec![
-                region([0., 0., 1., 1.], 0.5, Part::Body),
-                region(rect, radius, Part::Close),
-            ];
-            out[2].regions = (chrome::handle_rects())
-                .map(|rect| region(rect, 0., Part::Corner))
-                .into()
-        }
+        let (rect, radius) = chrome::close_button();
+        out[1].regions = vec![
+            region([0., 0., 1., 1.], 0.5, Part::Body),
+            region(rect, radius, Part::Close),
+        ];
+        out[2].regions = (chrome::handle_rects())
+            .map(|rect| region(rect, 0., Part::Corner))
+            .into()
     }
     out
 }
@@ -580,6 +578,29 @@ mod tests {
         let closing = widths(&mut r, &mut router, &mut time);
         assert!(closing.iter().rev().is_sorted() && closing[0] > 0.5 * SIZE[0]);
         assert_eq!(closing[29], 0.);
+    }
+    #[test]
+    fn in_theater_it_is_still_moved_sized_and_closed() {
+        let (mut r, mut router, mut time) = opened();
+        r.desktop.shell.theater.begin(r.desktop.now, 1);
+        frames(&mut r, &mut router, &mut time, &Sample::default(), 200);
+        let drawn = draw(&r.desktop);
+        assert!(drawn[1].alpha > 0.99);
+        assert!(drawn[1..].iter().all(|s| !s.regions.is_empty()));
+        // The button on its pill, pressed with the laser.
+        let (rect, _) = chrome::close_button();
+        let pill = &drawn[1];
+        let at = Pose(pill.pose).translate_local(
+            (rect[0] + rect[2] / 2. - 0.5) * pill.size[0],
+            (0.5 - rect[1] - rect[3] / 2.) * pill.size[1],
+            0.5,
+        );
+        for down in [false, true, false] {
+            let mut s = hand(at);
+            s.buttons[0] = down;
+            frames(&mut r, &mut router, &mut time, &s, 2)
+        }
+        assert!(!r.desktop.shell.porthole.open())
     }
     #[test]
     fn nothing_dims_it() {

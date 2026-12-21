@@ -343,7 +343,7 @@ const SCROLL_EASE: f32 = 0.12;
 /// Slower than this many pixels a second, a glide is over.
 const SCROLL_STOP: f32 = 8.;
 #[derive(Default)]
-struct Glide {
+pub struct Glide {
     speed: f32,
     /// The window it scrolls. It does not go over to another.
     over: Option<Id>,
@@ -351,7 +351,7 @@ struct Glide {
 impl Glide {
     /// How far to scroll `over` in the next `dt` seconds with the stick at
     /// `v`, or `None` where nothing moves. The same way at any frame rate.
-    fn step(&mut self, over: Option<Id>, v: f32, dt: f32) -> Option<f32> {
+    pub fn step(&mut self, over: Option<Id>, v: f32, dt: f32) -> Option<f32> {
         if over != self.over {
             (self.over, self.speed) = (over, 0.)
         }

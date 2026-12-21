@@ -108,11 +108,12 @@ impl Spec {
     pub fn place(&self) -> Placement {
         Placement::flat(self.pose, self.size.map(|v| v * self.scale))
     }
-    /// What a ray meets on the surface's regions.
+    /// What a ray meets on the surface's regions, which may reach past what
+    /// is drawn.
     pub fn hit(&self, ray: Matrix) -> Option<Hit> {
-        let (distance, [x, y]) = self.place().hit(ray)?;
+        let (distance, at) = Pose(ray).ray_plane(self.pose)?;
         let size = self.place().size;
-        let uv = [x / size[0] + 0.5, y / size[1] + 0.5];
+        let uv = std::array::from_fn(|i| at[i] as f32 / size[i] + 0.5);
         self.regions.iter().rev().find_map(|region| {
             region.contains(uv, size).then_some(Hit {
                 distance,
