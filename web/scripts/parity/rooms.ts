@@ -163,7 +163,7 @@ function roomScreenSpec(world: World, alpha = 1) {
 function buildParityViews(): ParityViewSpec[] {
   const views: ParityViewSpec[] = [];
   const FULL: [number, number] = [1024, 640];
-  const SWEEP: [number, number] = [512, 320];
+  const SWEEP: [number, number] = [1024, 640];
   const WIDE_FOV: [number, number, number, number] = [-1.25, 1.25, 0.78, -0.78];
 
   const addRoom = (
@@ -465,6 +465,7 @@ export async function parity(): Promise<boolean> {
 <canvas id="c" width="1024" height="640"></canvas>
 <script type="module">
 import { createRenderer } from "/renderer.js";
+try {
 
 const canvas = document.getElementById("c");
 const renderer = createRenderer(canvas);
@@ -566,6 +567,9 @@ window.__parity = {
     return views.length;
   },
 };
+} catch (err) {
+  window.__bootError = String(err && err.stack ? err.stack : err);
+}
 </script></body></html>`;
 
   const server = Bun.serve({
@@ -599,6 +603,8 @@ window.__parity = {
   const chrome = await launchHeadlessChrome();
   try {
     await chrome.navigate(`http://127.0.0.1:${server.port}/`);
+    const bootErr = await chrome.evalJson<string | null>("window.__bootError ?? null");
+    if (bootErr) throw new Error(`Parity page boot failed:\n${bootErr}`);
     const unmasked = await chrome.evalJson<string | null>("window.__parity.unmasked");
     assertRadeon610M(unmasked);
     console.log(`Browser GPU: ${unmasked}`);

@@ -4,7 +4,6 @@
 import type { Frame, Matrix, Screen } from "../contract.ts";
 import type { Caps } from "./gl.ts";
 import {
-  type Fov,
   identityMatrix,
   matrixFromColumnMajor,
   tangentsFromProjection,
@@ -12,7 +11,7 @@ import {
 
 export interface XrEyeView {
   pose: Matrix;
-  fov: Fov;
+  fov: [number, number, number, number];
   viewportX: number;
   viewportY: number;
   viewportW: number;
@@ -219,6 +218,8 @@ export class XrSessionManager {
   private mediaLayerActive = false;
 
   private rafId = 0;
+  private rafSessionFn: ((cb: XRFrameRequestCallback) => number) | null = null;
+  private projDepthAttachment = 0;
   private latestFrame: Frame | null = null;
   private activeXrFrame: XRFrame | null = null;
   private renderedCurrentXrFrame = false;
@@ -292,31 +293,52 @@ export class XrSessionManager {
       this.refSpace = await session.requestReferenceSpace("local");
     }
 
-    // Prefer WebXR Layers projection layer (with multiview + fixed foveation).
+    // Detect webxr-layers-polyfill (which monkey-patches session.requestAnimationFrame
+    // to only run the first registered callback, dropping renderer callbacks).
+    const polySession = session as XRSession & {
+      _requestAnimationFrame?: (cb: XRFrameRequestCallback) => number;
+    };
+    const isLayersPolyfill = typeof polySession._requestAnimationFrame === "function";
+    this.rafSessionFn = isLayersPolyfill
+      ? (cb) => polySession._requestAnimationFrame!.call(session, cb)
+      : (cb) => session.requestAnimationFrame(cb);
+
+    // Prefer native WebXR Layers projection layer (with fixed foveation).
     const XRWebGLBindingCtor = (globalThis as Record<string, unknown>).XRWebGLBinding as
       | (new (s: XRSession, ctx: WebGL2RenderingContext) => XrWebGLBindingLike)
       | undefined;
     let configuredLayers = false;
-    if (XRWebGLBindingCtor) {
+    if (XRWebGLBindingCtor && !isLayersPolyfill) {
       try {
         const binding = new XRWebGLBindingCtor(session, gl);
         if (typeof binding.createProjectionLayer === "function") {
           const wantMultiview = false;
-          const layer = binding.createProjectionLayer({
-            textureType: wantMultiview ? "texture-array" : "texture",
-            colorFormat: gl.RGBA8,
-            depthFormat: gl.DEPTH_COMPONENT32F,
-            scaleFactor: 1.0,
-          });
-          if (typeof layer.fixedFoveation === "number") {
-            layer.fixedFoveation = 0.5;
+          let layer: XrProjectionLayerLike | null = null;
+          for (const depthFormat of [gl.DEPTH_COMPONENT24, gl.DEPTH_COMPONENT16, gl.DEPTH_COMPONENT32F]) {
+            try {
+              layer = binding.createProjectionLayer({
+                textureType: wantMultiview ? "texture-array" : "texture",
+                colorFormat: gl.RGBA8,
+                depthFormat,
+                scaleFactor: 1.0,
+              });
+              break;
+            } catch {
+              layer = null;
+            }
           }
-          this.glBinding = binding;
-          this.projLayer = layer;
-          this.projFbo = gl.createFramebuffer();
-          this.useMultiviewLayer = wantMultiview;
-          session.updateRenderState({ layers: [layer] } as XRRenderStateInit);
-          configuredLayers = true;
+          if (layer) {
+            if (typeof layer.fixedFoveation === "number") {
+              layer.fixedFoveation = 0.5;
+            }
+            this.glBinding = binding;
+            this.projLayer = layer;
+            this.projFbo = gl.createFramebuffer();
+            this.projDepthAttachment = gl.DEPTH_ATTACHMENT;
+            this.useMultiviewLayer = wantMultiview;
+            session.updateRenderState({ layers: [layer] } as XRRenderStateInit);
+            configuredLayers = true;
+          }
         }
       } catch {
         this.glBinding = null;
@@ -351,7 +373,7 @@ export class XrSessionManager {
     }
 
     session.addEventListener("end", this.onSessionEnd);
-    this.rafId = session.requestAnimationFrame(this.onXrFrame);
+    this.rafId = this.rafSessionFn(this.onXrFrame);
   }
 
   /** Receives the latest app `Frame`. Draws immediately if inside an active XR frame. */
@@ -369,7 +391,9 @@ export class XrSessionManager {
 
   private readonly onXrFrame = (_time: DOMHighResTimeStamp, xrFrame: XRFrame): void => {
     if (!this.session) return;
-    this.rafId = this.session.requestAnimationFrame(this.onXrFrame);
+    this.rafId = this.rafSessionFn
+      ? this.rafSessionFn(this.onXrFrame)
+      : this.session.requestAnimationFrame(this.onXrFrame);
     this.activeXrFrame = xrFrame;
     this.renderedCurrentXrFrame = false;
     if (this.latestFrame) {
@@ -514,12 +538,10 @@ export class XrSessionManager {
           const eye = this.eyes[i]!;
           matrixFromColumnMajor(v.transform.matrix, eye.pose);
           tangentsFromProjection(v.projectionMatrix, this.fovScratch[i]!);
-          eye.fov = [
-            this.fovScratch[i]![0]!,
-            this.fovScratch[i]![1]!,
-            this.fovScratch[i]![2]!,
-            this.fovScratch[i]![3]!,
-          ];
+          eye.fov[0] = this.fovScratch[i]![0]!;
+          eye.fov[1] = this.fovScratch[i]![1]!;
+          eye.fov[2] = this.fovScratch[i]![2]!;
+          eye.fov[3] = this.fovScratch[i]![3]!;
           eye.viewportX = sub.viewport.x;
           eye.viewportY = sub.viewport.y;
           eye.viewportW = sub.viewport.width;
@@ -564,12 +586,10 @@ export class XrSessionManager {
         const eye = this.eyes[0]!;
         matrixFromColumnMajor(v.transform.matrix, eye.pose);
         tangentsFromProjection(v.projectionMatrix, this.fovScratch[0]!);
-        eye.fov = [
-          this.fovScratch[0]![0]!,
-          this.fovScratch[0]![1]!,
-          this.fovScratch[0]![2]!,
-          this.fovScratch[0]![3]!,
-        ];
+        eye.fov[0] = this.fovScratch[0]![0]!;
+        eye.fov[1] = this.fovScratch[0]![1]!;
+        eye.fov[2] = this.fovScratch[0]![2]!;
+        eye.fov[3] = this.fovScratch[0]![3]!;
         eye.viewportX = sub.viewport.x;
         eye.viewportY = sub.viewport.y;
         eye.viewportW = sub.viewport.width;
@@ -586,11 +606,25 @@ export class XrSessionManager {
         if (sub.depthStencilTexture) {
           gl.framebufferTexture2D(
             gl.FRAMEBUFFER,
-            gl.DEPTH_ATTACHMENT,
+            this.projDepthAttachment || gl.DEPTH_ATTACHMENT,
             gl.TEXTURE_2D,
             sub.depthStencilTexture,
             0,
           );
+          if (
+            this.projDepthAttachment === gl.DEPTH_ATTACHMENT &&
+            gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE
+          ) {
+            gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, null, 0);
+            gl.framebufferTexture2D(
+              gl.FRAMEBUFFER,
+              gl.DEPTH_STENCIL_ATTACHMENT,
+              gl.TEXTURE_2D,
+              sub.depthStencilTexture,
+              0,
+            );
+            this.projDepthAttachment = gl.DEPTH_STENCIL_ATTACHMENT;
+          }
         }
         this.callbacks.onFrame(
           xrFrame,
@@ -614,12 +648,10 @@ export class XrSessionManager {
         const eye = this.eyes[i]!;
         matrixFromColumnMajor(v.transform.matrix, eye.pose);
         tangentsFromProjection(v.projectionMatrix, this.fovScratch[i]!);
-        eye.fov = [
-          this.fovScratch[i]![0]!,
-          this.fovScratch[i]![1]!,
-          this.fovScratch[i]![2]!,
-          this.fovScratch[i]![3]!,
-        ];
+        eye.fov[0] = this.fovScratch[i]![0]!;
+        eye.fov[1] = this.fovScratch[i]![1]!;
+        eye.fov[2] = this.fovScratch[i]![2]!;
+        eye.fov[3] = this.fovScratch[i]![3]!;
         eye.viewportX = vp.x;
         eye.viewportY = vp.y;
         eye.viewportW = vp.width;
@@ -656,9 +688,11 @@ export class XrSessionManager {
       this.projFbo = null;
     }
     this.projLayer = null;
+    this.projDepthAttachment = 0;
     this.glBinding = null;
     this.baseLayer = null;
     this.refSpace = null;
+    this.rafSessionFn = null;
     this.session = null;
     this.activeXrFrame = null;
   }

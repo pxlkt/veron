@@ -182,6 +182,7 @@ export function createEyeTarget(
   width: number,
   height: number,
   samples: number,
+  depthFormat: number = gl.DEPTH_COMPONENT16,
 ): EyeTarget {
   const msaaFbo = gl.createFramebuffer()!;
   const colorRb = gl.createRenderbuffer()!;
@@ -195,9 +196,9 @@ export function createEyeTarget(
   }
   gl.bindRenderbuffer(gl.RENDERBUFFER, depthRb);
   if (samples > 1) {
-    gl.renderbufferStorageMultisample(gl.RENDERBUFFER, samples, gl.DEPTH_COMPONENT32F, width, height);
+    gl.renderbufferStorageMultisample(gl.RENDERBUFFER, samples, depthFormat, width, height);
   } else {
-    gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT32F, width, height);
+    gl.renderbufferStorage(gl.RENDERBUFFER, depthFormat, width, height);
   }
   gl.bindRenderbuffer(gl.RENDERBUFFER, null);
 

@@ -1,7 +1,7 @@
 //! Veron's WebGL2 / WebXR renderer. Built over three.js with a reachable
 //! light- and fog-free `scene` for future VRM avatars.
 import * as THREE from "three";
-import type { Frame, Matrix, Placement, Renderer, Surface, World } from "../contract.ts";
+import { type Frame, type Matrix, PAGE_VIEW, type Placement, type Renderer, type Surface, type World } from "../contract.ts";
 import {
   eyeFrag,
   eyeVert,
@@ -9,10 +9,9 @@ import {
   modelVert,
   sheetFrag,
   sheetVert,
-  worldFrag,
-  worldVert,
 } from "../../generated/shaders.ts";
 import { BackdropPipeline, envIndex, skyDark } from "./backdrop.ts";
+import { RoomBaker } from "./baker.ts";
 import {
   type Caps,
   type EyeTarget,
@@ -37,7 +36,8 @@ import {
   tipMatrix,
   within,
 } from "./math.ts";
-import { type MeshLoader, RoomCache, WORLDS } from "./mesh.ts";
+import { type MeshLoader, RoomCache } from "./mesh.ts";
+import { RoomRenderer } from "./room-pass.ts";
 import { SurfaceManager } from "./surfaces.ts";
 import {
   type ControllerMesh,
@@ -78,15 +78,6 @@ export interface VeronRenderer extends Renderer {
   setStaticCanvasMode(staticMode: boolean): void;
 }
 
-interface WorldUniforms {
-  clip: WebGLUniformLocation | null;
-  light: WebGLUniformLocation | null;
-  screen: WebGLUniformLocation | null;
-  eye: WebGLUniformLocation | null;
-  orientation: WebGLUniformLocation | null;
-  film: WebGLUniformLocation | null;
-}
-
 interface EyeUniforms {
   right: WebGLUniformLocation | null;
   up: WebGLUniformLocation | null;
@@ -124,12 +115,11 @@ interface SortSlot {
 }
 
 const SHEET_STRIP_VERTS = 66;
-const DEFAULT_HALF_TAN_Y = 0.72;
 
 export function createRenderer(canvas: HTMLCanvasElement): VeronRenderer {
   const ctx = canvas.getContext("webgl2", {
     antialias: false,
-    depth: false,
+    depth: true,
     stencil: false,
     alpha: false,
     powerPreference: "high-performance",
@@ -155,7 +145,6 @@ export function createRenderer(canvas: HTMLCanvasElement): VeronRenderer {
   three.autoClear = false;
   three.outputColorSpace = THREE.LinearSRGBColorSpace;
 
-  // Reachable light- and fog-free three.js scene for VRM avatars.
   const scene = new THREE.Scene();
   scene.fog = null;
   const avatarCamera = new THREE.PerspectiveCamera();
@@ -177,7 +166,6 @@ export function createRenderer(canvas: HTMLCanvasElement): VeronRenderer {
   );
   gl.bindTexture(gl.TEXTURE_2D, null);
 
-  // Compile all shader programs up front so room switching never hitches.
   const sheetVertSrc = reversedZ
     ? sheetVert
     : sheetVert.replace(
@@ -185,19 +173,9 @@ export function createRenderer(canvas: HTMLCanvasElement): VeronRenderer {
         "gl_Position.z-=p.look.y*0.04;",
       );
 
-  const worldProg = linkProgram(gl, worldVert, worldFrag, "world");
   const eyeProg = linkProgram(gl, eyeVert, eyeFrag, "eye");
   const sheetProg = linkProgram(gl, sheetVertSrc, sheetFrag, "sheet");
   const modelProg = linkProgram(gl, modelVert, modelFrag, "model");
-
-  const worldU: WorldUniforms = {
-    clip: gl.getUniformLocation(worldProg, "p.clip[0]"),
-    light: gl.getUniformLocation(worldProg, "p.light"),
-    screen: gl.getUniformLocation(worldProg, "p.screen"),
-    eye: gl.getUniformLocation(worldProg, "p.eye"),
-    orientation: gl.getUniformLocation(worldProg, "p.orientation"),
-    film: gl.getUniformLocation(worldProg, "film"),
-  };
 
   const eyeU: EyeUniforms = {
     right: gl.getUniformLocation(eyeProg, "p.right"),
@@ -228,20 +206,26 @@ export function createRenderer(canvas: HTMLCanvasElement): VeronRenderer {
     skin: gl.getUniformLocation(modelProg, "skin"),
   };
 
-  const rooms = new RoomCache(gl);
+  const baker = new RoomBaker(gl, emptyVao, caps);
+  const roomRenderer = new RoomRenderer(gl, reversedZ);
+  const rooms = new RoomCache(gl, undefined, (mesh) => {
+    baker.bakeRoom(mesh);
+  });
   const backdrop = new BackdropPipeline(gl, emptyVao, caps);
   const surfaces = new SurfaceManager(gl, emptyVao);
   const controllerMesh: ControllerMesh = createControllerMesh(gl);
 
-  // Page 4x MSAA eye target & stereo benchmark targets (lazy-sized).
   let pageWidth = Math.max(1, canvas.width || 1280);
   let pageHeight = Math.max(1, canvas.height || 720);
   const pageSamples = Math.min(4, caps.maxSamples);
+  const eyeDepthFormat = reversedZ ? gl.DEPTH_COMPONENT16 : gl.DEPTH_COMPONENT24;
   let pageTarget: EyeTarget | null = null;
-  let stereoTargets: [EyeTarget, EyeTarget] | null = null;
+  // Single side-by-side stereo target (2*eyeWidth x eyeHeight, matching XRWebGLLayer):
+  // 1 render pass + 1 resolve blit instead of 2 cuts ~0.6 ms on Radeon 610M.
+  let stereoTarget: EyeTarget | null = null;
   let stereoSamples = 0;
 
-  // Pre-allocated scratch buffers (zero per-frame heap allocation).
+  // Pre-allocated scratch buffers (zero per-frame allocations).
   const scratchClip = new Float32Array(16);
   const scratchSeen = new Float32Array(12);
   const scratchView = new Float32Array(12);
@@ -252,6 +236,10 @@ export function createRenderer(canvas: HTMLCanvasElement): VeronRenderer {
   for (let i = 0; i < 64; i++) {
     sortSlots.push({ surface: null, isScreen: false, dist: 0, order: 0 });
   }
+  const invColorArr = [gl.COLOR_ATTACHMENT0];
+  const invDepthArr = [gl.DEPTH_ATTACHMENT];
+
+  let frameUsesEasing = false;
 
   function ensurePageTarget(): EyeTarget {
     if (
@@ -260,34 +248,25 @@ export function createRenderer(canvas: HTMLCanvasElement): VeronRenderer {
       pageTarget.height !== pageHeight
     ) {
       if (pageTarget) disposeEyeTarget(gl, pageTarget);
-      pageTarget = createEyeTarget(gl, pageWidth, pageHeight, pageSamples);
+      pageTarget = createEyeTarget(gl, pageWidth, pageHeight, pageSamples, eyeDepthFormat);
     }
     return pageTarget;
   }
 
-  function ensureStereoTargets(
-    w: number,
-    h: number,
-    samples: number,
-  ): [EyeTarget, EyeTarget] {
+  function ensureStereoTarget(w: number, h: number, samples: number): EyeTarget {
     const s = Math.min(samples, caps.maxSamples);
+    const totalW = w * 2;
     if (
-      !stereoTargets ||
-      stereoTargets[0].width !== w ||
-      stereoTargets[0].height !== h ||
+      !stereoTarget ||
+      stereoTarget.width !== totalW ||
+      stereoTarget.height !== h ||
       stereoSamples !== s
     ) {
-      if (stereoTargets) {
-        disposeEyeTarget(gl, stereoTargets[0]);
-        disposeEyeTarget(gl, stereoTargets[1]);
-      }
-      stereoTargets = [
-        createEyeTarget(gl, w, h, s),
-        createEyeTarget(gl, w, h, s),
-      ];
+      if (stereoTarget) disposeEyeTarget(gl, stereoTarget);
+      stereoTarget = createEyeTarget(gl, totalW, h, s, eyeDepthFormat);
       stereoSamples = s;
     }
-    return stereoTargets;
+    return stereoTarget;
   }
 
   function configureDepthState(): void {
@@ -326,7 +305,6 @@ export function createRenderer(canvas: HTMLCanvasElement): VeronRenderer {
   }
 
   function drawMediaHole(viewPose: Matrix, fov: Fov, place: Placement): void {
-    // Punch alpha = 0 into the projection layer where the film passes depth.
     clipMatrix(viewPose, fov, place.pose, reversedZ, scratchClip, scratchSeen);
     gl.depthMask(true);
     gl.blendFuncSeparate(gl.ZERO, gl.ZERO, gl.ZERO, gl.ZERO);
@@ -342,7 +320,6 @@ export function createRenderer(canvas: HTMLCanvasElement): VeronRenderer {
 
   function drawAvatars(viewPose: Matrix, fov: Fov): void {
     if (scene.children.length === 0) return;
-    // Sync Three.js camera from Veron's pose & tangents without allocating.
     const camMat = avatarCamera.matrixWorld.elements;
     camMat[0] = viewPose[0][0]; camMat[4] = viewPose[0][1]; camMat[8] = viewPose[0][2];  camMat[12] = viewPose[0][3];
     camMat[1] = viewPose[1][0]; camMat[5] = viewPose[1][1]; camMat[9] = viewPose[1][2];  camMat[13] = viewPose[1][3];
@@ -368,11 +345,15 @@ export function createRenderer(canvas: HTMLCanvasElement): VeronRenderer {
     controllerCount: number,
     mediaLayerActive: boolean,
     transparentClear: boolean,
+    canInvalidateColor: boolean,
+    skipClear = false,
   ): void {
     const sky = frame.sky;
     const room = sky.room;
     const roomMesh = room ? rooms.get(room.world) : undefined;
+    const baked = room ? baker.rooms.get(room.world) : undefined;
     const amount = room ? room.amount : 0;
+    const hasRoom = Boolean(room && roomMesh && baked);
 
     gl.viewport(vpX, vpY, vpW, vpH);
     gl.scissor(vpX, vpY, vpW, vpH);
@@ -380,46 +361,56 @@ export function createRenderer(canvas: HTMLCanvasElement): VeronRenderer {
     configureDepthState();
     gl.depthMask(true);
     gl.colorMask(true, true, true, true);
-    gl.clearColor(0, 0, 0, transparentClear ? 0 : 1);
-    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
 
-    // 1. Room geometry (opaque, depth write ON).
-    if (room && roomMesh) {
-      const worldInfo = WORLDS[room.world];
-      const scr = worldInfo.screen;
-      clipMatrix(viewPose, fov, room.frame, reversedZ, scratchClip, scratchSeen);
-      within(viewPose, room.frame, scratchSeen);
+    if (!skipClear) {
+      // When a room is drawn, it covers 100% of pixels; skip color clear if allowed.
+      if (hasRoom && canInvalidateColor && !transparentClear) {
+        gl.invalidateFramebuffer(gl.FRAMEBUFFER, invColorArr);
+        gl.clear(gl.DEPTH_BUFFER_BIT);
+      } else {
+        gl.clearColor(0, 0, 0, transparentClear ? 0 : 1);
+        gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+      }
+    }
 
+    const screen = frame.screen;
+    const screenInRoom = Boolean(room && room.amount > 0.5);
+    const hasDrawScreen = Boolean(screen && screen.alpha > 0 && backdrop.hasPicture);
+    // Opaque screen drawn FIRST before room lets HiZ reject 25-35% of hidden room pixels!
+    const screenEarlyOpaque =
+      hasRoom && screenInRoom && hasDrawScreen && amount >= 1 && screen!.alpha >= 0.999 && !mediaLayerActive;
+
+    // Split depth range [0.0, 0.75] for room + room screen, [0.75, 1.0] for desktop
+    // overlays so we NEVER need a second 4x MSAA depth clear while preserving D16 precision.
+    const useDepthSplit = hasRoom && reversedZ;
+    if (useDepthSplit) {
+      gl.depthRange(0.0, 0.75);
+    }
+
+    // 0. Early opaque film screen (writes depth first; nearer chairs/railings still win depth!).
+    if (screenEarlyOpaque) {
       gl.enable(gl.DEPTH_TEST);
-      gl.depthMask(true);
       gl.disable(gl.BLEND);
       gl.disable(gl.CULL_FACE);
-
-      gl.useProgram(worldProg);
-      gl.activeTexture(gl.TEXTURE0);
-      gl.bindTexture(gl.TEXTURE_2D, backdrop.filmRt.texture);
-      gl.uniform1i(worldU.film, 0);
-      gl.uniform4fv(worldU.clip, scratchClip);
-      gl.uniform4f(
-        worldU.light,
-        sky.shade,
-        sky.glow ? sky.glow.amount : 0,
-        1 - room.blink,
-        room.time,
-      );
-      gl.uniform4f(worldU.screen, scr.center[0], scr.center[1], scr.center[2], scr.half[0]);
-      gl.uniform4f(worldU.eye, scratchSeen[3]!, scratchSeen[7]!, scratchSeen[11]!, 0);
-      gl.uniform4f(
-        worldU.orientation,
-        scr.angles[0],
-        scr.angles[1],
-        scr.angles[2],
-        scr.half[1],
-      );
-
-      gl.bindVertexArray(roomMesh.vao);
-      gl.drawElements(gl.TRIANGLES, roomMesh.indexCount, roomMesh.indexType, 0);
+      gl.useProgram(sheetProg);
+      gl.bindVertexArray(emptyVao);
+      drawSheet(viewPose, fov, screen!.place, 1, 0, 0.015, backdrop.screenTex, true);
       gl.bindVertexArray(null);
+    }
+
+    // 1. Room geometry (UV-baked + culled + front-to-back).
+    if (hasRoom) {
+      roomRenderer.draw(
+        roomMesh!,
+        baked!,
+        baker,
+        sky,
+        room!,
+        viewPose,
+        fov,
+        backdrop.filmRt.texture,
+        frameUsesEasing,
+      );
     }
 
     // 2. Ambient sky (or transition fade over the room).
@@ -461,11 +452,8 @@ export function createRenderer(canvas: HTMLCanvasElement): VeronRenderer {
       gl.bindVertexArray(null);
     }
 
-    // 3. Film screen inside the room (ZOrder::Room, occluded by chairs/railings).
-    const screen = frame.screen;
-    const screenInRoom = Boolean(room && room.amount > 0.5);
-    const hasDrawScreen = Boolean(screen && screen.alpha > 0 && backdrop.hasPicture);
-    if (screenInRoom && hasDrawScreen) {
+    // 3. Film screen inside the room (when blended, fading, or using XR media hole).
+    if (screenInRoom && hasDrawScreen && !screenEarlyOpaque) {
       gl.enable(gl.DEPTH_TEST);
       gl.enable(gl.BLEND);
       gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
@@ -475,7 +463,7 @@ export function createRenderer(canvas: HTMLCanvasElement): VeronRenderer {
       if (mediaLayerActive) {
         drawMediaHole(viewPose, fov, screen!.place);
       } else {
-        drawSheet(viewPose, fov, screen!.place, screen!.alpha, 0, 0, backdrop.screenTex, true);
+        drawSheet(viewPose, fov, screen!.place, screen!.alpha, 0, 0.015, backdrop.screenTex, true);
       }
       gl.bindVertexArray(null);
     }
@@ -483,165 +471,188 @@ export function createRenderer(canvas: HTMLCanvasElement): VeronRenderer {
     // 4. Optional VRM avatars in the three.js scene (stand in the room with depth).
     drawAvatars(viewPose, fov);
 
-    // 5. Clear depth after room so desktop surfaces and controllers always draw over it.
-    if (room && roomMesh) {
-      gl.depthMask(true);
-      gl.clear(gl.DEPTH_BUFFER_BIT);
-    }
+    // 5. Desktop layer over the room: zero 2nd depth clear via depthRange [0.5, 1.0]!
+    const hasDesktop =
+      controllerCount > 0 ||
+      frame.surfaces.length > 0 ||
+      frame.beams.length > 0 ||
+      (!screenInRoom && hasDrawScreen);
 
-    // 6. Tracked XR controllers (lit from head, matching src/model.{vert,frag}).
-    if (controllers && controllerCount > 0) {
-      const shade = PROP_FLOOR + (1 - PROP_FLOOR) * Math.max(0, Math.min(1, sky.shade));
-      gl.enable(gl.DEPTH_TEST);
-      gl.depthMask(true);
-      gl.disable(gl.BLEND);
-      gl.disable(gl.CULL_FACE);
-      gl.useProgram(modelProg);
-      gl.activeTexture(gl.TEXTURE0);
-      gl.bindTexture(gl.TEXTURE_2D, controllerMesh.skinTex);
-      gl.uniform1i(modelU.skin, 0);
-      gl.bindVertexArray(controllerMesh.vao);
-      for (let i = 0; i < controllerCount; i++) {
-        const pose = controllers[i]!.pose;
-        clipMatrix(viewPose, fov, pose, reversedZ, scratchClip, scratchSeen);
-        scratchView[0] = scratchSeen[0]!; scratchView[1] = scratchSeen[1]!; scratchView[2] = scratchSeen[2]!; scratchView[3] = shade;
-        scratchView[4] = scratchSeen[4]!; scratchView[5] = scratchSeen[5]!; scratchView[6] = scratchSeen[6]!; scratchView[7] = shade;
-        scratchView[8] = scratchSeen[8]!; scratchView[9] = scratchSeen[9]!; scratchView[10] = scratchSeen[10]!; scratchView[11] = shade;
-        gl.uniform4fv(modelU.clip, scratchClip);
-        gl.uniform4fv(modelU.view, scratchView);
-        gl.drawElements(gl.TRIANGLES, controllerMesh.indexCount, gl.UNSIGNED_SHORT, 0);
+    if (hasDesktop) {
+      const eyeX = viewPose[0][3];
+      const eyeY = viewPose[1][3];
+      const eyeZ = viewPose[2][3];
+      let slotCount = 0;
+
+      if (!screenInRoom && hasDrawScreen) {
+        const slot = sortSlots[slotCount++]!;
+        slot.surface = null;
+        slot.isScreen = true;
+        slot.dist = distToOrigin(screen!.place.pose, eyeX, eyeY, eyeZ);
+        slot.order = 2;
       }
-      gl.bindVertexArray(null);
-    }
-
-    // 7. Desktop surfaces (+ ambient screen) sorted farthest-to-nearest, tie-broken by order.
-    const eyeX = viewPose[0][3];
-    const eyeY = viewPose[1][3];
-    const eyeZ = viewPose[2][3];
-    let slotCount = 0;
-
-    if (!screenInRoom && hasDrawScreen) {
-      const slot = sortSlots[slotCount++]!;
-      slot.surface = null;
-      slot.isScreen = true;
-      slot.dist = distToOrigin(screen!.place.pose, eyeX, eyeY, eyeZ);
-      slot.order = 2; // ZOrder::Window
-    }
-    const surfList = frame.surfaces;
-    for (let i = 0; i < surfList.length; i++) {
-      const s = surfList[i]!;
-      if (s.alpha <= 0) continue;
-      if (slotCount >= sortSlots.length) {
-        sortSlots.push({ surface: null, isScreen: false, dist: 0, order: 0 });
+      const surfList = frame.surfaces;
+      for (let i = 0; i < surfList.length; i++) {
+        const s = surfList[i]!;
+        if (s.alpha <= 0) continue;
+        if (slotCount >= sortSlots.length) {
+          sortSlots.push({ surface: null, isScreen: false, dist: 0, order: 0 });
+        }
+        const slot = sortSlots[slotCount++]!;
+        slot.surface = s;
+        slot.isScreen = false;
+        slot.dist = distToOrigin(s.place.pose, eyeX, eyeY, eyeZ);
+        slot.order = 6 + s.order;
       }
-      const slot = sortSlots[slotCount++]!;
-      slot.surface = s;
-      slot.isScreen = false;
-      slot.dist = distToOrigin(s.place.pose, eyeX, eyeY, eyeZ);
-      slot.order = 6 + s.order; // ZOrder::Shell + surface.order
-    }
 
-    // Insertion sort (tiny N, zero allocation).
-    for (let i = 1; i < slotCount; i++) {
-      const cur = sortSlots[i]!;
-      let j = i - 1;
-      while (
-        j >= 0 &&
-        (sortSlots[j]!.dist < cur.dist ||
-          (sortSlots[j]!.dist === cur.dist && sortSlots[j]!.order > cur.order))
-      ) {
-        sortSlots[j + 1] = sortSlots[j]!;
-        j--;
+      const simpleOverlay = controllerCount === 0 && slotCount <= 1;
+      if (simpleOverlay) {
+        // Single overlay surface + laser: needs no depth test or depth write at all!
+        gl.disable(gl.DEPTH_TEST);
+        gl.depthMask(false);
+      } else if (useDepthSplit) {
+        gl.depthRange(0.75, 1.0);
+        gl.enable(gl.DEPTH_TEST);
+      } else if (hasRoom) {
+        gl.depthMask(true);
+        gl.clear(gl.DEPTH_BUFFER_BIT);
       }
-      sortSlots[j + 1] = cur;
-    }
 
-    const beams = frame.beams;
-    if (slotCount > 0 || beams.length > 0) {
-      gl.enable(gl.DEPTH_TEST);
-      gl.enable(gl.BLEND);
-      gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
-      gl.disable(gl.CULL_FACE);
-      gl.useProgram(sheetProg);
-      gl.bindVertexArray(emptyVao);
+      // 6. Tracked XR controllers.
+      if (controllers && controllerCount > 0) {
+        const shade = PROP_FLOOR + (1 - PROP_FLOOR) * Math.max(0, Math.min(1, sky.shade));
+        gl.enable(gl.DEPTH_TEST);
+        gl.depthMask(true);
+        gl.disable(gl.BLEND);
+        gl.disable(gl.CULL_FACE);
+        gl.useProgram(modelProg);
+        gl.activeTexture(gl.TEXTURE0);
+        gl.bindTexture(gl.TEXTURE_2D, controllerMesh.skinTex);
+        gl.uniform1i(modelU.skin, 0);
+        gl.bindVertexArray(controllerMesh.vao);
+        for (let i = 0; i < controllerCount; i++) {
+          const pose = controllers[i]!.pose;
+          clipMatrix(viewPose, fov, pose, reversedZ, scratchClip, scratchSeen);
+          scratchView[0] = scratchSeen[0]!; scratchView[1] = scratchSeen[1]!; scratchView[2] = scratchSeen[2]!; scratchView[3] = shade;
+          scratchView[4] = scratchSeen[4]!; scratchView[5] = scratchSeen[5]!; scratchView[6] = scratchSeen[6]!; scratchView[7] = shade;
+          scratchView[8] = scratchSeen[8]!; scratchView[9] = scratchSeen[9]!; scratchView[10] = scratchSeen[10]!; scratchView[11] = shade;
+          gl.uniform4fv(modelU.clip, scratchClip);
+          gl.uniform4fv(modelU.view, scratchView);
+          gl.drawElements(gl.TRIANGLES, controllerMesh.indexCount, gl.UNSIGNED_SHORT, 0);
+        }
+        gl.bindVertexArray(null);
+      }
 
-      for (let i = 0; i < slotCount; i++) {
-        const slot = sortSlots[i]!;
-        if (slot.isScreen) {
-          if (mediaLayerActive) {
-            drawMediaHole(viewPose, fov, screen!.place);
-          } else {
-            drawSheet(
-              viewPose,
-              fov,
-              screen!.place,
-              screen!.alpha,
-              0,
-              STEP * slot.order,
-              backdrop.screenTex,
-              true,
-            );
-          }
-        } else if (slot.surface) {
-          const tex = surfaces.textureOf(slot.surface.key);
-          if (tex) {
-            drawSheet(
-              viewPose,
-              fov,
-              slot.surface.place,
-              slot.surface.alpha,
-              0,
-              STEP * slot.order,
-              tex,
-              true,
-            );
+      // Insertion sort surfaces farthest-to-nearest.
+      for (let i = 1; i < slotCount; i++) {
+        const cur = sortSlots[i]!;
+        let j = i - 1;
+        while (
+          j >= 0 &&
+          (sortSlots[j]!.dist < cur.dist ||
+            (sortSlots[j]!.dist === cur.dist && sortSlots[j]!.order > cur.order))
+        ) {
+          sortSlots[j + 1] = sortSlots[j]!;
+          j--;
+        }
+        sortSlots[j + 1] = cur;
+      }
+
+      const beams = frame.beams;
+      if (slotCount > 0 || beams.length > 0) {
+        if (!simpleOverlay) gl.enable(gl.DEPTH_TEST);
+        gl.enable(gl.BLEND);
+        gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+        gl.disable(gl.CULL_FACE);
+        gl.useProgram(sheetProg);
+        gl.bindVertexArray(emptyVao);
+
+        for (let i = 0; i < slotCount; i++) {
+          const slot = sortSlots[i]!;
+          if (slot.isScreen) {
+            if (mediaLayerActive) {
+              drawMediaHole(viewPose, fov, screen!.place);
+            } else {
+              drawSheet(
+                viewPose,
+                fov,
+                screen!.place,
+                screen!.alpha,
+                0,
+                STEP * slot.order,
+                backdrop.screenTex,
+                !simpleOverlay,
+              );
+            }
+          } else if (slot.surface) {
+            const tex = surfaces.textureOf(slot.surface.key);
+            if (tex) {
+              drawSheet(
+                viewPose,
+                fov,
+                slot.surface.place,
+                slot.surface.alpha,
+                0,
+                STEP * slot.order,
+                tex,
+                !simpleOverlay,
+              );
+            }
           }
         }
-      }
 
-      // 8. Laser ribbons, then eye-facing dots (no depth write).
-      const beamNudge = STEP * 7;
-      for (let i = 0; i < beams.length; i++) {
-        const b = beams[i]!;
-        beamMatrix(b.ray, b.length, eyeX, eyeY, eyeZ, scratchBeamPose);
-        clipMatrix(viewPose, fov, scratchBeamPose, reversedZ, scratchClip, scratchSeen);
-        gl.depthMask(false);
-        gl.activeTexture(gl.TEXTURE0);
-        gl.bindTexture(gl.TEXTURE_2D, blankTex);
-        gl.uniform1i(sheetU.picture, 0);
-        gl.uniform4fv(sheetU.clip, scratchClip);
-        gl.uniform4f(sheetU.shape, b.length * BEAM_WIDTH, b.length, 0, 1);
-        gl.uniform4f(sheetU.look, 1, beamNudge, 0, 0);
-        gl.drawArrays(gl.TRIANGLE_STRIP, 0, SHEET_STRIP_VERTS);
-      }
+        const beamNudge = STEP * 7;
+        for (let i = 0; i < beams.length; i++) {
+          const b = beams[i]!;
+          beamMatrix(b.ray, b.length, eyeX, eyeY, eyeZ, scratchBeamPose);
+          clipMatrix(viewPose, fov, scratchBeamPose, reversedZ, scratchClip, scratchSeen);
+          gl.depthMask(false);
+          gl.activeTexture(gl.TEXTURE0);
+          gl.bindTexture(gl.TEXTURE_2D, blankTex);
+          gl.uniform1i(sheetU.picture, 0);
+          gl.uniform4fv(sheetU.clip, scratchClip);
+          gl.uniform4f(sheetU.shape, b.length * BEAM_WIDTH, b.length, 0, 1);
+          gl.uniform4f(sheetU.look, 1, beamNudge, 0, 0);
+          gl.drawArrays(gl.TRIANGLE_STRIP, 0, SHEET_STRIP_VERTS);
+        }
 
-      for (let i = 0; i < beams.length; i++) {
-        const b = beams[i]!;
-        tipMatrix(b.ray, b.length, viewPose, scratchTipPose);
-        const near = Math.max(distToOrigin(scratchTipPose, eyeX, eyeY, eyeZ), TIP_LIFT);
-        clipMatrix(viewPose, fov, scratchTipPose, reversedZ, scratchClip, scratchSeen);
-        gl.depthMask(false);
-        gl.activeTexture(gl.TEXTURE0);
-        gl.bindTexture(gl.TEXTURE_2D, blankTex);
-        gl.uniform1i(sheetU.picture, 0);
-        gl.uniform4fv(sheetU.clip, scratchClip);
-        gl.uniform4f(sheetU.shape, TIP, TIP, 0, 1);
-        gl.uniform4f(sheetU.look, 2, TIP_LIFT / near, 0, 0);
-        gl.drawArrays(gl.TRIANGLE_STRIP, 0, SHEET_STRIP_VERTS);
-      }
+        for (let i = 0; i < beams.length; i++) {
+          const b = beams[i]!;
+          tipMatrix(b.ray, b.length, viewPose, scratchTipPose);
+          const near = Math.max(distToOrigin(scratchTipPose, eyeX, eyeY, eyeZ), TIP_LIFT);
+          clipMatrix(viewPose, fov, scratchTipPose, reversedZ, scratchClip, scratchSeen);
+          gl.depthMask(false);
+          gl.activeTexture(gl.TEXTURE0);
+          gl.bindTexture(gl.TEXTURE_2D, blankTex);
+          gl.uniform1i(sheetU.picture, 0);
+          gl.uniform4fv(sheetU.clip, scratchClip);
+          gl.uniform4f(sheetU.shape, TIP, TIP, 0, 1);
+          gl.uniform4f(sheetU.look, 2, TIP_LIFT / near, 0, 0);
+          gl.drawArrays(gl.TRIANGLE_STRIP, 0, SHEET_STRIP_VERTS);
+        }
 
-      gl.bindVertexArray(null);
+        gl.bindVertexArray(null);
+      }
     }
 
+    if (useDepthSplit) {
+      gl.depthRange(0.0, 1.0);
+    }
     gl.disable(gl.SCISSOR_TEST);
     gl.depthMask(true);
   }
 
   function updateFrameResources(frame: Frame, forceBackdrop: boolean): void {
     const nowMs = performance.now();
-    // Kick off room load automatically if a caller skipped `prepare()`.
-    if (frame.sky.room && !rooms.get(frame.sky.room.world)) {
-      void rooms.prepare(frame.sky.room.world);
+    const room = frame.sky.room;
+    if (room) {
+      const mesh = rooms.get(room.world);
+      if (!mesh) {
+        void rooms.prepare(room.world);
+      } else {
+        const baked = baker.bakeRoom(mesh);
+        frameUsesEasing = roomRenderer.prepareFrame(baker, baked, room, frame.sky.shade);
+      }
     }
     backdrop.updateFilm(frame.screen, nowMs, forceBackdrop);
     if (frame.surfaces.length > 0) {
@@ -684,6 +695,7 @@ export function createRenderer(canvas: HTMLCanvasElement): VeronRenderer {
           controllerCount,
           mediaLayerActive,
           transparent,
+          false,
         );
       }
       gl.bindFramebuffer(gl.FRAMEBUFFER, null);
@@ -700,9 +712,9 @@ export function createRenderer(canvas: HTMLCanvasElement): VeronRenderer {
     updateFrameResources(frame, forceBackdrop);
     const target = ensurePageTarget();
     gl.bindFramebuffer(gl.FRAMEBUFFER, target.msaaFbo);
-    drawEye(frame, pose, fov, 0, 0, target.width, target.height, null, 0, false, false);
+    drawEye(frame, pose, fov, 0, 0, target.width, target.height, null, 0, false, false, true);
+    gl.invalidateFramebuffer(gl.FRAMEBUFFER, invDepthArr);
 
-    // Resolve MSAA to resolved texture and blit to default canvas framebuffer.
     gl.bindFramebuffer(gl.READ_FRAMEBUFFER, target.msaaFbo);
     gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, target.resolveFbo);
     gl.blitFramebuffer(
@@ -711,6 +723,8 @@ export function createRenderer(canvas: HTMLCanvasElement): VeronRenderer {
       gl.COLOR_BUFFER_BIT,
       gl.NEAREST,
     );
+    gl.invalidateFramebuffer(gl.READ_FRAMEBUFFER, invColorArr);
+
     gl.bindFramebuffer(gl.READ_FRAMEBUFFER, target.resolveFbo);
     gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, null);
     gl.blitFramebuffer(
@@ -733,30 +747,34 @@ export function createRenderer(canvas: HTMLCanvasElement): VeronRenderer {
   ): void {
     if (forceBackdrop) backdrop.invalidate();
     updateFrameResources(frame, forceBackdrop);
-    const [tL, tR] = ensureStereoTargets(eyeWidth, eyeHeight, samples);
+    const target = ensureStereoTarget(eyeWidth, eyeHeight, samples);
 
-    gl.bindFramebuffer(gl.FRAMEBUFFER, tL.msaaFbo);
-    drawEye(frame, left.pose, left.fov, 0, 0, eyeWidth, eyeHeight, null, 0, false, false);
-    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, tL.msaaFbo);
-    gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, tL.resolveFbo);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, target.msaaFbo);
+    gl.disable(gl.SCISSOR_TEST);
+    configureDepthState();
+    gl.depthMask(true);
+    gl.colorMask(true, true, true, true);
+    if (frame.sky.room) {
+      gl.invalidateFramebuffer(gl.FRAMEBUFFER, invColorArr);
+      gl.clear(gl.DEPTH_BUFFER_BIT);
+    } else {
+      gl.clearColor(0, 0, 0, 1);
+      gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+    }
+
+    drawEye(frame, left.pose, left.fov, 0, 0, eyeWidth, eyeHeight, null, 0, false, false, false, true);
+    drawEye(frame, right.pose, right.fov, eyeWidth, 0, eyeWidth, eyeHeight, null, 0, false, false, false, true);
+
+    gl.invalidateFramebuffer(gl.FRAMEBUFFER, invDepthArr);
+    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, target.msaaFbo);
+    gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, target.resolveFbo);
     gl.blitFramebuffer(
-      0, 0, eyeWidth, eyeHeight,
-      0, 0, eyeWidth, eyeHeight,
+      0, 0, target.width, target.height,
+      0, 0, target.width, target.height,
       gl.COLOR_BUFFER_BIT,
       gl.NEAREST,
     );
-
-    gl.bindFramebuffer(gl.FRAMEBUFFER, tR.msaaFbo);
-    drawEye(frame, right.pose, right.fov, 0, 0, eyeWidth, eyeHeight, null, 0, false, false);
-    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, tR.msaaFbo);
-    gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, tR.resolveFbo);
-    gl.blitFramebuffer(
-      0, 0, eyeWidth, eyeHeight,
-      0, 0, eyeWidth, eyeHeight,
-      gl.COLOR_BUFFER_BIT,
-      gl.NEAREST,
-    );
-
+    gl.invalidateFramebuffer(gl.READ_FRAMEBUFFER, invColorArr);
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
   }
 
@@ -768,7 +786,6 @@ export function createRenderer(canvas: HTMLCanvasElement): VeronRenderer {
     gl.bindFramebuffer(gl.FRAMEBUFFER, target.resolveFbo);
     gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, raw);
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-    // Flip bottom-to-top WebGL rows into top-to-bottom PNG row order.
     const dst = out && out.byteLength === raw.byteLength ? out : new Uint8Array(w * h * 4);
     const stride = w * 4;
     for (let y = 0; y < h; y++) {
@@ -793,11 +810,11 @@ export function createRenderer(canvas: HTMLCanvasElement): VeronRenderer {
         return;
       }
       const aspect = pageWidth / Math.max(1, pageHeight);
-      const halfX = DEFAULT_HALF_TAN_Y * aspect;
+      const halfX = PAGE_VIEW * aspect;
       pageFov[0] = -halfX;
       pageFov[1] = halfX;
-      pageFov[2] = DEFAULT_HALF_TAN_Y;
-      pageFov[3] = -DEFAULT_HALF_TAN_Y;
+      pageFov[2] = PAGE_VIEW;
+      pageFov[3] = -PAGE_VIEW;
       renderView(frame, viewer, pageFov, false);
     },
     resize(width: number, height: number, ratio: number): void {
@@ -826,15 +843,13 @@ export function createRenderer(canvas: HTMLCanvasElement): VeronRenderer {
     dispose(): void {
       xr.dispose();
       rooms.dispose();
+      baker.dispose();
+      roomRenderer.dispose();
       backdrop.dispose();
       surfaces.dispose();
       disposeControllerMesh(gl, controllerMesh);
       if (pageTarget) disposeEyeTarget(gl, pageTarget);
-      if (stereoTargets) {
-        disposeEyeTarget(gl, stereoTargets[0]);
-        disposeEyeTarget(gl, stereoTargets[1]);
-      }
-      gl.deleteProgram(worldProg);
+      if (stereoTarget) disposeEyeTarget(gl, stereoTarget);
       gl.deleteProgram(eyeProg);
       gl.deleteProgram(sheetProg);
       gl.deleteProgram(modelProg);

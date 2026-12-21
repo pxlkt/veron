@@ -93,9 +93,11 @@ export class BackdropPipeline {
   readonly screenTex: WebGLTexture;
   private screenWidth = 1;
   private screenHeight = 1;
+  private screenAllocated = true;
   private hasScreenPicture = false;
   private lastVideoEl: HTMLVideoElement | null = null;
   private videoFrameDirty = true;
+  private videoFrameReady = false;
   private videoFrameHandle = 0;
   private lastVideoTime = -1;
   private lastCanvasEl: HTMLCanvasElement | null = null;
@@ -251,12 +253,14 @@ export class BackdropPipeline {
     this.detachVideoCallback();
     this.lastVideoEl = video;
     this.videoFrameDirty = true;
+    this.videoFrameReady = video.readyState >= 3 || video.currentTime > 0;
     this.lastVideoTime = -1;
     const v = video as HTMLVideoElement & {
       requestVideoFrameCallback?: (cb: () => void) => number;
     };
     if (typeof v.requestVideoFrameCallback === "function") {
       const onFrame = () => {
+        this.videoFrameReady = true;
         this.videoFrameDirty = true;
         if (this.lastVideoEl === video) {
           this.videoFrameHandle = v.requestVideoFrameCallback!(onFrame);
@@ -293,13 +297,26 @@ export class BackdropPipeline {
       const w = pic.videoWidth;
       const h = pic.videoHeight;
       if (pic.readyState >= 2 && w > 0 && h > 0) {
-        const hasRvfc = typeof (pic as unknown as { requestVideoFrameCallback?: unknown }).requestVideoFrameCallback === "function";
-        const shouldUpload = hasRvfc
-          ? this.videoFrameDirty
-          : (this.videoFrameDirty || pic.currentTime !== this.lastVideoTime);
+        if (pic.readyState >= 3 || pic.currentTime > 0) {
+          this.videoFrameReady = true;
+        }
+        const hasRvfc =
+          typeof (pic as unknown as { requestVideoFrameCallback?: unknown })
+            .requestVideoFrameCallback === "function";
+        const sizeChanged = w !== this.screenWidth || h !== this.screenHeight;
+        // If Chrome hasn't decoded a real frame yet (readyState === 2, no rVFC yet),
+        // keep retrying so we never latch black on an empty initial upload.
+        const shouldUpload =
+          sizeChanged ||
+          !this.videoFrameReady ||
+          (hasRvfc
+            ? this.videoFrameDirty
+            : this.videoFrameDirty || pic.currentTime !== this.lastVideoTime);
         if (shouldUpload) {
           this.uploadImageSource(pic, w, h, false);
-          this.videoFrameDirty = false;
+          if (this.videoFrameReady) {
+            this.videoFrameDirty = false;
+          }
           this.lastVideoTime = pic.currentTime;
           uploaded = true;
         }
@@ -313,7 +330,12 @@ export class BackdropPipeline {
       const w = canvas.width;
       const h = canvas.height;
       if (w > 0 && h > 0) {
-        const changed = this.lastCanvasEl !== canvas || this.canvasAlwaysUpload || forceSwatch;
+        const changed =
+          this.lastCanvasEl !== canvas ||
+          w !== this.screenWidth ||
+          h !== this.screenHeight ||
+          this.canvasAlwaysUpload ||
+          forceSwatch;
         if (changed) {
           this.uploadImageSource(canvas, w, h, false);
           this.lastCanvasEl = canvas;
@@ -351,13 +373,17 @@ export class BackdropPipeline {
     gl.bindTexture(gl.TEXTURE_2D, this.screenTex);
     gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, 0);
     gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, premultiply ? 1 : 0);
-    if (width === this.screenWidth && height === this.screenHeight) {
-      gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, source);
-    } else {
-      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, source);
+    // Explicitly allocate (width x height) texture storage before texSubImage2D.
+    // If Chrome has no video frame ready on the first upload, texImage2D(source)
+    // can leave the texture 0x0 and break all later texSubImage2D calls; explicit
+    // null allocation guarantees valid storage and handles dynamic size changes.
+    if (!this.screenAllocated || width !== this.screenWidth || height !== this.screenHeight) {
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, width, height, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
       this.screenWidth = width;
       this.screenHeight = height;
+      this.screenAllocated = true;
     }
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, source);
     gl.bindTexture(gl.TEXTURE_2D, null);
   }
 

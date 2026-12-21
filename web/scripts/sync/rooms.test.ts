@@ -32,18 +32,23 @@ describe("sync/rooms", () => {
     }
   });
 
-  test("exported mesh binaries have valid VRM1 headers", () => {
+  test("exported mesh binaries have valid VRM3 headers", () => {
     for (const name of ["cinema.bin", "deck.bin", "living.bin", "bedroom.bin"]) {
       const path = join(GENERATED, name);
       expect(existsSync(path)).toBe(true);
       const buf = readFileSync(path);
-      expect(buf.subarray(0, 4).toString("ascii")).toBe("VRM1");
+      expect(buf.subarray(0, 4).toString("ascii")).toBe("VRM3");
       const view = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
       const vcount = view.getUint32(4, true);
       const icount = view.getUint32(8, true);
+      const ccount = view.getUint32(12, true);
+      const flags = view.getUint32(24, true);
+      const idxBytes = (flags & 1) !== 0 ? 2 : 4;
+      const matPadded = (vcount + 3) & ~3;
       expect(vcount).toBeGreaterThan(1000);
       expect(icount % 3).toBe(0);
-      expect(buf.byteLength).toBe(16 + vcount * 32 + icount * 4);
+      expect(ccount).toBeGreaterThan(5);
+      expect(buf.byteLength).toBe(32 + ccount * 36 + vcount * 28 + matPadded + icount * idxBytes);
     }
   });
 

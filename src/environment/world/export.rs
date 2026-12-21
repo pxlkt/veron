@@ -1,9 +1,17 @@
-//! Exports room plans, screens, meshes and Vulkan parity reference renders for
-//! the browser client (`web/generated`, `web/parity`).
+//! Exports room plans, optimized UV-packed meshes (`VRM2`) and Vulkan parity
+//! reference renders for the browser client (`web/generated`, `web/parity`).
 use super::*;
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
-use std::path::Path;
+use std::{collections::BTreeMap, path::Path};
+
+/// Records one `Builder::grid` surface patch for UV packing and simplification.
+pub(super) struct Patch {
+    pub material: u8,
+    pub cols: usize,
+    pub rows: usize,
+    pub base_vertex: u32,
+}
 
 #[derive(Serialize)]
 struct SeatJson {
@@ -77,23 +85,955 @@ fn world_json(world: World) -> WorldJson {
     }
 }
 
-fn encode_mesh(mesh: &Builder) -> Vec<u8> {
-    let vcount = mesh.vertices.len() as u32;
-    let icount = mesh.indices.len() as u32;
-    let mut out = Vec::with_capacity(16 + mesh.vertices.len() * 32 + mesh.indices.len() * 4);
-    out.extend_from_slice(b"VRM1");
-    out.extend_from_slice(&vcount.to_le_bytes());
-    out.extend_from_slice(&icount.to_le_bytes());
+// --- VRM3 optimized mesh & UV atlas exporter ---
+
+const ATLAS_W: u32 = 4096;
+const ATLAS_H: u32 = 2048;
+const GUTTER: u32 = 2;
+
+// Shader kinds matching web/src/render/mesh.ts.
+const KIND_BAKED_SOLID: u8 = 0;
+const KIND_BAKED_RIM: u8 = 1;
+const KIND_BAKED_TEXTILE: u8 = 2;
+const KIND_BAKED_METAL: u8 = 3;
+const KIND_BAKED_GLOSS: u8 = 4;
+const KIND_BAKED_DECK_FLOOR: u8 = 5;
+const KIND_EMISSIVE_CINEMA: u8 = 6;
+const KIND_CINEMA_LENS: u8 = 7;
+const KIND_PENTHOUSE_BEACON: u8 = 8;
+const KIND_PENTHOUSE_LED: u8 = 9;
+const KIND_PENTHOUSE_BEZEL: u8 = 10;
+const KIND_PENTHOUSE_TOWER: u8 = 11;
+const KIND_PENTHOUSE_STREETS: u8 = 12;
+const KIND_PENTHOUSE_DOME: u8 = 13;
+
+// Zone tags for exact portal/side culling.
+const ZONE_SHARED: u8 = 0;
+const ZONE_OUTSIDE: u8 = 1;
+const ZONE_LIVING: u8 = 2;
+const ZONE_BEDROOM: u8 = 3;
+
+// Depth layer tags (0 = foreground depthWrite, 1 = enclosure no-depthWrite, 2 = sky).
+const LAYER_FG: u8 = 0;
+const LAYER_ENCLOSURE: u8 = 1;
+const LAYER_SKY: u8 = 2;
+
+fn uses_baked_atlas(kind: u8) -> bool {
+    kind <= KIND_BAKED_DECK_FLOOR
+}
+
+fn sub3(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+
+fn dist3(a: [f32; 3], b: [f32; 3]) -> f32 {
+    let d = sub3(a, b);
+    (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt()
+}
+
+fn norm3(v: [f32; 3]) -> [f32; 3] {
+    let l = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+    if l > 1e-8 {
+        [v[0] / l, v[1] / l, v[2] / l]
+    } else {
+        [0., 1., 0.]
+    }
+}
+
+fn screen_basis(angles: [f32; 3]) -> [[f32; 3]; 3] {
+    let (sx, cx) = angles[0].sin_cos();
+    let (sy, cy) = angles[1].sin_cos();
+    let (sz, cz) = angles[2].sin_cos();
+    let x = [cx, 0., sx];
+    let y = [-sx * sy, cy, cx * sy];
+    let z = crate::geom::cross(x, y);
+    [
+        [
+            cz * x[0] + sz * y[0],
+            cz * x[1] + sz * y[1],
+            cz * x[2] + sz * y[2],
+        ],
+        [
+            cz * y[0] - sz * x[0],
+            cz * y[1] - sz * x[1],
+            cz * y[2] - sz * x[2],
+        ],
+        z,
+    ]
+}
+
+fn compute_film_uv(
+    pos: [f32; 3],
+    screen: Screen,
+    basis: [[f32; 3]; 3],
+    penthouse: bool,
+) -> [f32; 2] {
+    let d = sub3(pos, screen.center);
+    let rel = [
+        crate::geom::dot(d, basis[0]),
+        crate::geom::dot(d, basis[1]),
+        crate::geom::dot(d, basis[2]),
+    ];
+    let hw = screen.half[0];
+    let hh = screen.half[1];
+    let lx = (rel[0] / hw).clamp(-1., 1.);
+    let ly = (rel[1] / hh).clamp(-1., 1.);
+    let (scale, k, ux, uy) = if penthouse {
+        (0.85, 0.056, 0.41, -0.39)
+    } else {
+        (0.83, 0.075, 0.36, -0.34)
+    };
+    let dx = scale * hw * lx - rel[0];
+    let dy = scale * hh * ly - rel[1];
+    let dz = -rel[2];
+    let falloff = 1. / (1. + k * (dx * dx + dy * dy + dz * dz));
+    let sf = falloff.sqrt();
+    [
+        (0.5 + ux * lx * sf).clamp(0., 1.),
+        (0.5 + uy * ly * sf).clamp(0., 1.),
+    ]
+}
+
+fn is_dead_face(world: World, mat: u8, min: [f32; 3], max: [f32; 3], avg_n: [f32; 3]) -> bool {
+    if mat == Material::SkyDome as u8 {
+        return false;
+    }
+    if !world.in_penthouse() {
+        // Strictly outer shell of The Marquee facing outward.
+        if min[0] >= 5.28 && avg_n[0] > 0.99 {
+            return true;
+        }
+        if max[0] <= -5.28 && avg_n[0] < -0.99 {
+            return true;
+        }
+        if max[2] <= -4.25 && avg_n[2] < -0.99 {
+            return true;
+        }
+        if min[2] >= 6.34 && avg_n[2] > 0.99 {
+            return true;
+        }
+        if max[1] <= -2.55 && avg_n[1] < -0.99 {
+            return true;
+        }
+        if min[1] >= 3.33 && avg_n[1] > 0.99 {
+            return true;
+        }
+        // Buried rear face of chair Quilt backrest (enclosed inside Leather shell).
+        if mat == Material::Quilt as u8
+            && avg_n[2] > 0.9
+            && max[1] < 2.0
+            && min[2] > -2.5
+            && max[2] < 5.5
+        {
+            return true;
+        }
+        // Buried bottoms of floor-resting chair pedestals/cushions/headrests.
+        if (mat == Material::Leather as u8 || mat == Material::Velvet as u8)
+            && avg_n[1] < -0.95
+            && max[1] < 1.6
+            && min[2] > -2.5
+            && max[2] < 5.5
+            && (max[0] - min[0]) > 0.35
+        {
+            return true;
+        }
+        return false;
+    }
+    // Underground bottoms of skyline towers & streets.
+    if max[1] <= -104.5 && avg_n[1] < -0.99 {
+        return true;
+    }
+    // Skyline towers, beacons and antennas (r >= 50 m): cull faces that point
+    // strictly away from the penthouse footprint [-7..7, -5..11] or hidden caps.
+    let mid_x = 0.5 * (min[0] + max[0]);
+    let mid_z = 0.5 * (min[2] + max[2]);
+    let r = mid_x.hypot(mid_z);
+    if r >= 50.
+        && (mat == Material::Tower as u8
+            || mat == Material::Beacon as u8
+            || mat == Material::Metal as u8)
+    {
+        let out_dot = (avg_n[0] * mid_x + avg_n[2] * mid_z) / r;
+        if out_dot > 0.28 {
+            return true;
+        }
+        if avg_n[1] < -0.95 && max[1] < 2.4 {
+            return true;
+        }
+        if avg_n[1] > 0.95 && min[1] > 2.6 {
+            return true;
+        }
+    }
+    // Underside of building floor slabs & top of roof slab.
+    let in_bldg_xz = min[0] >= -7.6 && max[0] <= 7.6 && min[2] >= -5.2 && max[2] <= 11.6;
+    if in_bldg_xz && max[1] <= -1.18 && avg_n[1] < -0.99 {
+        return true;
+    }
+    if in_bldg_xz && min[1] >= 2.88 && avg_n[1] > 0.99 {
+        return true;
+    }
+    // Floor-resting undersides of furniture, rugs, planters and cabinets.
+    if in_bldg_xz && max[1] <= -0.92 && avg_n[1] < -0.95 && mat != Material::Teak as u8 {
+        return true;
+    }
+    // Outer back wall at z=11 and side exterior walls of the interior suites.
+    if min[2] >= 11.08 && max[2] <= 11.2 && avg_n[2] > 0.99 {
+        return true;
+    }
+    if min[2] >= 3.9 && max[2] <= 11.2 {
+        if min[0] >= 7.08 && max[0] <= 7.2 && avg_n[0] > 0.99 {
+            return true;
+        }
+        if max[0] <= -7.08 && min[0] >= -7.2 && avg_n[0] < -0.99 {
+            return true;
+        }
+    }
+    false
+}
+
+fn classify_patch(
+    world: World,
+    mat: u8,
+    min: [f32; 3],
+    max: [f32; 3],
+    avg_n: [f32; 3],
+) -> (u8, u8, u8, u16) {
+    let mid = [
+        0.5 * (min[0] + max[0]),
+        0.5 * (min[1] + max[1]),
+        0.5 * (min[2] + max[2]),
+    ];
+
+    if !world.in_penthouse() {
+        let kind = match mat {
+            5 | 9 => KIND_EMISSIVE_CINEMA,         // Lamp, Cove
+            12 => KIND_CINEMA_LENS,                // Lens
+            8 if mid[2] > 5.8 => KIND_CINEMA_LENS, // Rear projection booth fascia with lens spill
+            0 | 1 | 11 => KIND_BAKED_RIM,          // Velvet, Leather, Quilt
+            _ => KIND_BAKED_SOLID,
+        };
+        // Only Cinema's outer room walls, ceiling and front masking never occlude each other.
+        let layer = if (mat == Material::Panel as u8)
+            || (mat == Material::Plaster as u8)
+            || (mat == Material::Black as u8 && max[2] < -4.0)
+            || (mat == Material::Carpet as u8 && max[1] < -2.3)
+        {
+            LAYER_ENCLOSURE
+        } else {
+            LAYER_FG
+        };
+        // Spatial cell for frustum culling (chairs by row/col blocks, walls/stage/ceiling).
+        let cell: u16 = if mid[2] < -3.0 {
+            100 // stage, masking, curtains
+        } else if mid[1] > 2.65 {
+            101 // ceiling & rose
+        } else if mid[0] < -4.6 {
+            102 // left wall & pilasters & sconces
+        } else if mid[0] > 4.6 {
+            103 // right wall & pilasters & sconces
+        } else if mid[2] > 5.7 {
+            104 // rear wall & projection booth
+        } else {
+            // Per-row (8 rows A..H) x 3 X-bands for strict front-to-back HiZ chair occlusion.
+            let zb = ((mid[2] + 2.6) / 1.0).clamp(0., 7.) as u16;
+            let xb = if mid[0] < -1.6 {
+                0
+            } else if mid[0] > 1.6 {
+                2
+            } else {
+                1
+            };
+            zb * 3 + xb
+        };
+        return (kind, ZONE_SHARED, layer, cell);
+    }
+
+    // Penthouse materials (14..=37).
+    let inside = mid[2] > 4.02;
+    let kind = match mat {
+        14 => KIND_PENTHOUSE_DOME,
+        15 => KIND_PENTHOUSE_TOWER,
+        16 => KIND_PENTHOUSE_BEACON,
+        27 => KIND_PENTHOUSE_STREETS,
+        23 => KIND_PENTHOUSE_LED,
+        26 => KIND_PENTHOUSE_BEZEL,
+        17 if max[1] < -0.98 && avg_n[1] > 0.9 => KIND_BAKED_DECK_FLOOR, // Deck teak top surface
+        18 => KIND_BAKED_METAL,
+        29 | 31 if inside => KIND_BAKED_GLOSS, // Clay, Bronze inside
+        20 | 21 | 30 | 33..=37 if inside => KIND_BAKED_TEXTILE,
+        _ => KIND_BAKED_SOLID,
+    };
+
+    let zone = if mat == Material::SkyDome as u8 {
+        ZONE_SHARED
+    } else if max[2] <= 4.02 {
+        ZONE_OUTSIDE
+    } else if min[2] >= 3.92 && max[0] <= 2.12 {
+        ZONE_LIVING
+    } else if min[2] >= 3.92 && min[0] >= 1.88 {
+        ZONE_BEDROOM
+    } else {
+        ZONE_SHARED
+    };
+
+    // Keep interior Chalk walls/divider in LAYER_FG so walls write depth first
+    // and HiZ rejects occluded furniture & skyline behind them.
+    let layer = if mat == Material::SkyDome as u8 {
+        LAYER_SKY
+    } else if mat == Material::Streets as u8 {
+        LAYER_ENCLOSURE
+    } else {
+        LAYER_FG
+    };
+
+    let cell: u16 = match mat {
+        14 => 0,
+        27 => 1,
+        15 | 16 => {
+            // 8 compass octants x 2 radial rings (near vs far) for skyline culling & front-to-back.
+            let ang = mid[0].atan2(-mid[2]) + std::f32::consts::PI;
+            let oct = ((ang / std::f32::consts::TAU * 8.).floor() as u16).min(7);
+            let r = mid[0].hypot(mid[2]);
+            let ring = if r < 210. { 0 } else { 1 };
+            10 + ring * 8 + oct
+        }
+        _ => match zone {
+            ZONE_OUTSIDE => {
+                let xb = if mid[0] < -2.2 {
+                    0
+                } else if mid[0] > 2.2 {
+                    2
+                } else {
+                    1
+                };
+                30 + xb
+            }
+            ZONE_LIVING => {
+                if mid[0] < -5.8 {
+                    40 // media wall
+                } else if mid[0] < -2.2 {
+                    41 // sofa & coffee tables
+                } else {
+                    42 // kitchen & entry
+                }
+            }
+            ZONE_BEDROOM => {
+                if mid[2] >= 7.6 {
+                    50 // bed, pillows, headboard
+                } else {
+                    51 // front console, drapes, plant
+                }
+            }
+            _ => 60, // shared facade / glazing / divider
+        },
+    };
+    (kind, zone, layer, cell)
+}
+
+fn detail_weight(mat: u8, inside: bool, world: World, zone: u8, min: [f32; 3], max: [f32; 3]) -> f32 {
+    // Distant skyline antennas need minimal atlas area (uniform ambient + rim).
+    if world.in_penthouse() {
+        let r = (0.5 * (min[0] + max[0])).hypot(0.5 * (min[2] + max[2]));
+        if r >= 45. {
+            return 1.5;
+        }
+    }
+    let base = match mat {
+        // High-frequency crisp seams, stitches & weaves (2-9 mm features).
+        34..=37 => 440.,                    // Pad, Throw, Cuff, Pillow
+        30 | 32 => 340.,                    // Wool rug lattice, Print landscape
+        2 | 11 => 250.,                     // Cinema Carpet, Quilt
+        6 => 210.,                          // Cinema Curtain pleats (crisp spill)
+        19 if inside => 240.,               // Interior Stone marble veins
+        17 if world == World::Deck => 190., // Deck Teak planks
+        24 => 175.,                         // Oak walnut grain
+        20 | 21 | 33 if inside => 185.,     // Interior textile weave & drapes
+        20 | 21 => 155.,                    // Exterior linen selvedge / jade
+        17 | 25 | 19 => 125.,               // Teak / Slats / exterior stone
+        7 => 120.,                          // Cinema Plaster starfield
+        0 | 1 => 68.,                       // Cinema chair Velvet / Leather (prevent edge bleed)
+        3 | 13 => 55.,                      // Cinema Panel / Fluting (wall sconce cones)
+        _ => 22.,                           // Smooth solid materials (lighting only)
+    };
+    if !world.in_penthouse() {
+        return base;
+    }
+    let home_zone = match world {
+        World::Deck => ZONE_OUTSIDE,
+        World::Living => ZONE_LIVING,
+        World::Bedroom => ZONE_BEDROOM,
+        World::Cinema => ZONE_SHARED,
+    };
+    if zone == home_zone {
+        base * 3.5
+    } else if zone == ZONE_SHARED {
+        base * 1.0
+    } else {
+        base * 0.25
+    }
+}
+
+fn nearest_seat_dist(world: World, min: [f32; 3], max: [f32; 3]) -> f32 {
+    let mut best = f32::INFINITY;
+    for seat in &world.plan().seats {
+        let p = [
+            seat.eye[0].clamp(min[0], max[0]),
+            seat.eye[1].clamp(min[1], max[1]),
+            seat.eye[2].clamp(min[2], max[2]),
+        ];
+        best = best.min(dist3(seat.eye, p));
+    }
+    best.max(0.45)
+}
+
+struct PreparedPatch {
+    material: u8,
+    kind: u8,
+    zone: u8,
+    layer: u8,
+    cell: u16,
+    double_sided: bool,
+    cols: usize,
+    rows: usize,
+    /// Sampled grid vertices of size `(cols + 1) * (rows + 1)`.
+    grid: Vec<Vertex>,
+    min: [f32; 3],
+    max: [f32; 3],
+    /// Desired unscaled atlas dimensions in pixels (0 if not baked).
+    want_w: f32,
+    want_h: f32,
+    min_px: u32,
+    /// Assigned pixel rect in atlas `[x, y, w, h]`.
+    rect: [u32; 4],
+}
+
+fn sample_indices(
+    n: usize,
+    mat: u8,
+    min: [f32; 3],
+    max: [f32; 3],
+    is_cols: bool,
+    cols: usize,
+    rows: usize,
+) -> Vec<usize> {
+    if n == 17 {
+        // rounded_mesh::<8> (Bedroom bedding)
+        if mat == Material::Mist as u8 && (max[1] - min[1]) < 0.03 {
+            return vec![0, 4, 8, 9, 13, 17];
+        }
+        return vec![0, 2, 4, 6, 8, 9, 11, 13, 15, 17];
+    }
+    if n == 13 {
+        // rounded_mesh::<6> (Living sofa cushions)
+        return vec![0, 2, 4, 6, 7, 9, 11, 13];
+    }
+    // Keep full horizontal pleat resolution on pleated curtains & drapes (avoid Nyquist aliasing).
+    if mat == Material::Curtain as u8 {
+        if !is_cols && n == 12 {
+            return vec![0, 3, 6, 9, 12];
+        }
+        if !is_cols && n == 6 {
+            return vec![0, 3, 6];
+        }
+        return (0..=n).collect();
+    }
+    if mat == Material::Linen as u8 && n == 36 && !is_cols {
+        return (0..=36).step_by(3).collect();
+    }
+    // Cinema chair sewn piping [36, 1] -> 12 smooth segments.
+    if mat == Material::Piping as u8 && is_cols && n == 36 {
+        return (0..=36).step_by(3).collect();
+    }
+    // Cinema cupholders & small drums [16, 1] -> 8 segments.
+    if is_cols && rows == 1 && n == 16 && (max[0] - min[0]) < 0.25 {
+        return (0..=16).step_by(2).collect();
+    }
+    // Cinema ceiling rose & Penthouse large rings.
+    if is_cols && rows == 1 && n == 144 {
+        return (0..=144).step_by(3).collect();
+    }
+    if is_cols && rows == 1 && (n == 96 || n == 90 || n == 80 || n == 48) {
+        return (0..=n).step_by(2).collect();
+    }
+    if is_cols && rows == 1 && (n == 24 || n == 20) && (max[0] - min[0]) < 0.45 {
+        return (0..=n).step_by(2).collect();
+    }
+    // Penthouse planter pots [32, 3].
+    if cols == 32 && rows == 3 {
+        return if is_cols {
+            (0..=32).step_by(2).collect()
+        } else {
+            vec![0, 1, 3]
+        };
+    }
+    // Penthouse Clay vases [24, 10].
+    if mat == Material::Clay as u8 && cols == 24 && rows == 10 {
+        return if is_cols {
+            (0..=24).step_by(2).collect()
+        } else {
+            (0..=10).step_by(2).collect()
+        };
+    }
+    // Penthouse plant leaves [2, 7] -> [2, 4].
+    if mat == Material::Leaf as u8 && !is_cols && n == 7 {
+        return vec![0, 2, 4, 5, 7];
+    }
+    (0..=n).collect()
+}
+
+/// Shelf-packs rectangles with `GUTTER` padding into `ATLAS_W x ATLAS_H`.
+fn try_pack(patches: &mut [PreparedPatch], scale: f32) -> bool {
+    let mut order: Vec<(usize, u32, u32)> = patches
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| uses_baked_atlas(p.kind))
+        .map(|(i, p)| {
+            let max_w: f32 = if p.material == Material::Teak as u8
+                || p.material == Material::Oak as u8
+                || p.material == Material::Wool as u8
+                || p.material == Material::Carpet as u8
+            {
+                1800.
+            } else {
+                1280.
+            };
+            let max_h: f32 = 1600.;
+            let pw = (p.want_w * scale)
+                .round()
+                .clamp(p.min_px as f32, max_w) as u32;
+            let ph = (p.want_h * scale)
+                .round()
+                .clamp(p.min_px as f32, max_h) as u32;
+            (i, pw, ph)
+        })
+        .collect();
+    // Sort by height descending for tight shelf packing.
+    order.sort_by(|a, b| b.2.cmp(&a.2).then(b.1.cmp(&a.1)));
+
+    let mut x = GUTTER;
+    let mut y = GUTTER;
+    let mut shelf_h = 0u32;
+    for (idx, pw, ph) in order {
+        if x + pw + GUTTER > ATLAS_W {
+            x = GUTTER;
+            y += shelf_h + GUTTER;
+            shelf_h = 0;
+        }
+        if y + ph + GUTTER > ATLAS_H {
+            return false;
+        }
+        patches[idx].rect = [x, y, pw, ph];
+        x += pw + GUTTER;
+        shelf_h = shelf_h.max(ph);
+    }
+    true
+}
+
+fn quant_snorm16(v: f32) -> i16 {
+    (v.clamp(-1., 1.) * 32767.).round() as i16
+}
+
+fn quant_unorm16(v: f32) -> u16 {
+    (v.clamp(0., 1.) * 65535.).round() as u16
+}
+
+struct PackedVertex {
+    pos: [f32; 3],
+    norm_aux: [i16; 4], // nx, ny, nz snorm16; aux = ao/2 (or seed/2 for Tower) as snorm16
+    atlas_uv: [u16; 2],
+    film_uv: [u16; 2],
+    meta: [u8; 4], // [material, inside_flag, 0, 0]
+}
+
+struct ClusterMeta {
+    index_offset: u32,
+    index_count: u32,
+    kind: u8,
+    zone: u8,
+    layer: u8,
+    flags: u8,
+    aabb: [f32; 6],
+}
+
+fn encode_vrm2(world: World, mesh: &Builder) -> (Vec<u8>, usize, usize, usize, f32) {
+    let screen = world.screen();
+    let basis = screen_basis(screen.angles);
+    let penthouse = world.in_penthouse();
+
+    let mut patches: Vec<PreparedPatch> = Vec::with_capacity(mesh.patches.len());
+    for p in &mesh.patches {
+        let stride = p.cols + 1;
+        let v_at = |i: usize, j: usize| mesh.vertices[p.base_vertex as usize + j * stride + i];
+
+        let mut min = [f32::INFINITY; 3];
+        let mut max = [f32::NEG_INFINITY; 3];
+        let mut sum_n = [0f32; 3];
+        let mut flat = true;
+        let n0 = norm3([v_at(0, 0)[3], v_at(0, 0)[4], v_at(0, 0)[5]]);
+        for j in 0..=p.rows {
+            for i in 0..=p.cols {
+                let v = v_at(i, j);
+                for a in 0..3 {
+                    min[a] = min[a].min(v[a]);
+                    max[a] = max[a].max(v[a]);
+                    sum_n[a] += v[a + 3];
+                }
+                let nv = norm3([v[3], v[4], v[5]]);
+                if crate::geom::dot(n0, nv) < 0.999 {
+                    flat = false;
+                }
+            }
+        }
+        let avg_n = norm3(sum_n);
+        if is_dead_face(world, p.material, min, max, avg_n) {
+            continue;
+        }
+
+        // Measure physical arc lengths along cols (i) and rows (j).
+        let mut wm = 0f32;
+        let mid_j = p.rows / 2;
+        for i in 0..p.cols {
+            let a = v_at(i, mid_j);
+            let b = v_at(i + 1, mid_j);
+            wm += dist3([a[0], a[1], a[2]], [b[0], b[1], b[2]]);
+        }
+        let mut hm = 0f32;
+        let mid_i = p.cols / 2;
+        for j in 0..p.rows {
+            let a = v_at(mid_i, j);
+            let b = v_at(mid_i, j + 1);
+            hm += dist3([a[0], a[1], a[2]], [b[0], b[1], b[2]]);
+        }
+        wm = wm.max(0.01);
+        hm = hm.max(0.01);
+
+        let (kind, zone, layer, cell) = classify_patch(world, p.material, min, max, avg_n);
+
+        // Subdivide large flat baked quads near the screen so vertex filmUv stays accurate.
+        let near_scr = dist3(
+            [
+                screen.center[0].clamp(min[0], max[0]),
+                screen.center[1].clamp(min[1], max[1]),
+                screen.center[2].clamp(min[2], max[2]),
+            ],
+            screen.center,
+        );
+        let (grid, cols, rows) = if flat
+            && p.cols == 1
+            && p.rows == 1
+            && uses_baked_atlas(kind)
+            && near_scr < 11.0
+            && (wm > 1.8 || hm > 1.8)
+        {
+            let sc = (wm / 1.9).ceil().clamp(1., 6.) as usize;
+            let sr = (hm / 1.9).ceil().clamp(1., 6.) as usize;
+            let v00 = v_at(0, 0);
+            let v10 = v_at(1, 0);
+            let v01 = v_at(0, 1);
+            let v11 = v_at(1, 1);
+            let mut g = Vec::with_capacity((sc + 1) * (sr + 1));
+            for j in 0..=sr {
+                let fy = j as f32 / sr as f32;
+                for i in 0..=sc {
+                    let fx = i as f32 / sc as f32;
+                    let mut out = [0f32; 8];
+                    for k in 0..8 {
+                        let top = v00[k] + (v10[k] - v00[k]) * fx;
+                        let bot = v01[k] + (v11[k] - v01[k]) * fx;
+                        out[k] = top + (bot - top) * fy;
+                    }
+                    g.push(out);
+                }
+            }
+            (g, sc, sr)
+        } else {
+            let cs = sample_indices(p.cols, p.material, min, max, true, p.cols, p.rows);
+            let rs = sample_indices(p.rows, p.material, min, max, false, p.cols, p.rows);
+            let mut g = Vec::with_capacity(cs.len() * rs.len());
+            for &j in &rs {
+                for &i in &cs {
+                    g.push(v_at(i, j));
+                }
+            }
+            (g, cs.len() - 1, rs.len() - 1)
+        };
+
+        let double_sided = p.material == Material::Leaf as u8
+            || (p.material == Material::Mist as u8 && min[2] < 4.5 && max[2] > 4.1);
+
+        let inside = 0.5 * (min[2] + max[2]) > 4.02;
+        let (want_w, want_h, min_px) = if uses_baked_atlas(kind) {
+            let d = nearest_seat_dist(world, min, max);
+            let w = detail_weight(p.material, inside, world, zone, min, max);
+            let ppm = w / d.powf(0.75);
+            let mpx = if w < 5. { 2 } else if w > 120. { 6 } else { 4 };
+            ((wm * ppm).max(mpx as f32), (hm * ppm).max(mpx as f32), mpx)
+        } else {
+            (0., 0., 0)
+        };
+
+        patches.push(PreparedPatch {
+            material: p.material,
+            kind,
+            zone,
+            layer,
+            cell,
+            double_sided,
+            cols,
+            rows,
+            grid,
+            min,
+            max,
+            want_w,
+            want_h,
+            min_px,
+            rect: [0; 4],
+        });
+    }
+
+    // Binary search optimal scale factor so all baked charts fit in ATLAS_W x ATLAS_H.
+    let mut lo = 0.05f32;
+    let mut hi = 4.0f32;
+    while !try_pack(&mut patches, lo) {
+        lo *= 0.5;
+        assert!(lo > 1e-4, "atlas overflow for {world:?}");
+    }
+    for _ in 0..14 {
+        let mid = 0.5 * (lo + hi);
+        if try_pack(&mut patches, mid) {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    assert!(try_pack(&mut patches, lo), "final pack failed");
+
+    // Compute atlas fill ratio.
+    let used_area: u64 = patches
+        .iter()
+        .filter(|p| uses_baked_atlas(p.kind))
+        .map(|p| u64::from(p.rect[2]) * u64::from(p.rect[3]))
+        .sum();
+    let fill_pct = used_area as f32 * 100. / (ATLAS_W as f32 * ATLAS_H as f32);
+
+    // Group patches into clusters keyed by (layer, kind, zone, cell).
+    let mut groups: BTreeMap<(u8, u8, u8, u16), Vec<usize>> = BTreeMap::new();
+    for (idx, p) in patches.iter().enumerate() {
+        groups
+            .entry((p.layer, p.kind, p.zone, p.cell))
+            .or_default()
+            .push(idx);
+    }
+
+    let mut vertices: Vec<PackedVertex> = Vec::new();
+    let mut indices: Vec<u32> = Vec::new();
+    let mut clusters: Vec<ClusterMeta> = Vec::new();
+
+    for ((layer, kind, zone, _cell), patch_ids) in groups {
+        let index_offset = indices.len() as u32;
+        let mut aabb = [
+            f32::INFINITY,
+            f32::INFINITY,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            f32::NEG_INFINITY,
+            f32::NEG_INFINITY,
+        ];
+
+        for pid in patch_ids {
+            let p = &patches[pid];
+            for a in 0..3 {
+                aabb[a] = aabb[a].min(p.min[a]);
+                aabb[a + 3] = aabb[a + 3].max(p.max[a]);
+            }
+            let base = vertices.len() as u32;
+            let stride = (p.cols + 1) as u32;
+            let [rx, ry, rw, rh] = p.rect;
+            let u0 = if rw > 0 {
+                (rx as f32 + 0.5) / ATLAS_W as f32
+            } else {
+                0.
+            };
+            let u1 = if rw > 0 {
+                ((rx + rw) as f32 - 0.5) / ATLAS_W as f32
+            } else {
+                0.
+            };
+            let v0 = if rh > 0 {
+                (ry as f32 + 0.5) / ATLAS_H as f32
+            } else {
+                0.
+            };
+            let v1 = if rh > 0 {
+                ((ry + rh) as f32 - 0.5) / ATLAS_H as f32
+            } else {
+                0.
+            };
+
+            for j in 0..=p.rows {
+                let fy = j as f32 / p.rows as f32;
+                let av = v0 + (v1 - v0) * fy;
+                for i in 0..=p.cols {
+                    let fx = i as f32 / p.cols as f32;
+                    let au = u0 + (u1 - u0) * fx;
+                    let v = p.grid[j * (p.cols + 1) + i];
+                    let pos = [v[0], v[1], v[2]];
+                    let n = norm3([v[3], v[4], v[5]]);
+                    let film_uv = compute_film_uv(pos, screen, basis, penthouse);
+                    // Pack ao (0..2) or tower seed (0..1) into snorm16 as val * 0.5.
+                    let aux = (v[7] * 0.5).clamp(-1., 1.);
+                    let inside_flag = u8::from(pos[2] > 4.02);
+                    vertices.push(PackedVertex {
+                        pos,
+                        norm_aux: [
+                            quant_snorm16(n[0]),
+                            quant_snorm16(n[1]),
+                            quant_snorm16(n[2]),
+                            quant_snorm16(aux),
+                        ],
+                        atlas_uv: [quant_unorm16(au), quant_unorm16(av)],
+                        film_uv: [quant_unorm16(film_uv[0]), quant_unorm16(film_uv[1])],
+                        meta: [p.material, inside_flag, 0, 0],
+                    });
+                }
+            }
+
+            // Emit triangles with guaranteed CCW outward winding (inward for SkyDome).
+            let mut emit_tri = |a: u32, b: u32, c: u32| {
+                let pa = vertices[a as usize].pos;
+                let pb = vertices[b as usize].pos;
+                let pc = vertices[c as usize].pos;
+                let g = crate::geom::cross(sub3(pb, pa), sub3(pc, pa));
+                let area2 = crate::geom::dot(g, g);
+                if area2 < 1e-16 {
+                    return;
+                }
+                let flip = if p.material == Material::SkyDome as u8 {
+                    // SkyDome faces inward toward origin.
+                    let center = [
+                        (pa[0] + pb[0] + pc[0]) / 3.,
+                        (pa[1] + pb[1] + pc[1]) / 3.,
+                        (pa[2] + pb[2] + pc[2]) / 3.,
+                    ];
+                    crate::geom::dot(g, center) > 0.
+                } else {
+                    let na = vertices[a as usize].norm_aux;
+                    let nb = vertices[b as usize].norm_aux;
+                    let nc = vertices[c as usize].norm_aux;
+                    let avg = [
+                        (na[0] as f32 + nb[0] as f32 + nc[0] as f32),
+                        (na[1] as f32 + nb[1] as f32 + nc[1] as f32),
+                        (na[2] as f32 + nb[2] as f32 + nc[2] as f32),
+                    ];
+                    crate::geom::dot(g, avg) < 0.
+                };
+                if flip {
+                    indices.extend([a, c, b]);
+                } else {
+                    indices.extend([a, b, c]);
+                }
+                if p.double_sided {
+                    if flip {
+                        indices.extend([a, b, c]);
+                    } else {
+                        indices.extend([a, c, b]);
+                    }
+                }
+            };
+
+            for j in 0..p.rows {
+                for i in 0..p.cols {
+                    let k = base + j as u32 * stride + i as u32;
+                    emit_tri(k, k + 1, k + stride);
+                    emit_tri(k + stride, k + 1, k + stride + 1);
+                }
+            }
+        }
+
+        let index_count = indices.len() as u32 - index_offset;
+        if index_count > 0 {
+            clusters.push(ClusterMeta {
+                index_offset,
+                index_count,
+                kind,
+                zone,
+                layer,
+                flags: u8::from(uses_baked_atlas(kind)),
+                aabb,
+            });
+        }
+    }
+
+    let use_u16 = vertices.len() <= u16::MAX as usize;
+    let flags: u32 = u32::from(use_u16);
+    let idx_bytes = if use_u16 {
+        indices.len() * 2
+    } else {
+        indices.len() * 4
+    };
+    let v_count = vertices.len();
+    let mat_padded = (v_count + 3) & !3;
+    // VRM3: Header (32B) + clusters (36B each) + SoA vertex streams (29B/vert + pad) + indices.
+    let mut out =
+        Vec::with_capacity(32 + clusters.len() * 36 + v_count * 28 + mat_padded + idx_bytes);
+    out.extend_from_slice(b"VRM3");
+    out.extend_from_slice(&(v_count as u32).to_le_bytes());
+    out.extend_from_slice(&(indices.len() as u32).to_le_bytes());
+    out.extend_from_slice(&(clusters.len() as u32).to_le_bytes());
+    out.extend_from_slice(&ATLAS_W.to_le_bytes());
+    out.extend_from_slice(&ATLAS_H.to_le_bytes());
+    out.extend_from_slice(&flags.to_le_bytes());
     out.extend_from_slice(&0u32.to_le_bytes());
-    for v in &mesh.vertices {
-        for f in v {
+
+    for c in &clusters {
+        out.extend_from_slice(&c.index_offset.to_le_bytes());
+        out.extend_from_slice(&c.index_count.to_le_bytes());
+        out.extend_from_slice(&[c.kind, c.zone, c.layer, c.flags]);
+        for f in c.aabb {
             out.extend_from_slice(&f.to_le_bytes());
         }
     }
-    for i in &mesh.indices {
-        out.extend_from_slice(&i.to_le_bytes());
+    // Structure-of-Arrays vertex streams (gzip/brotli compresses SoA ~3x tighter than AoS).
+    for axis in 0..3 {
+        for v in &vertices {
+            out.extend_from_slice(&v.pos[axis].to_le_bytes());
+        }
     }
-    out
+    for comp in 0..4 {
+        for v in &vertices {
+            out.extend_from_slice(&v.norm_aux[comp].to_le_bytes());
+        }
+    }
+    for comp in 0..2 {
+        for v in &vertices {
+            out.extend_from_slice(&v.atlas_uv[comp].to_le_bytes());
+        }
+    }
+    for comp in 0..2 {
+        for v in &vertices {
+            out.extend_from_slice(&v.film_uv[comp].to_le_bytes());
+        }
+    }
+    for v in &vertices {
+        out.push(v.meta[0]);
+    }
+    out.resize(out.len() + (mat_padded - v_count), 0);
+    if use_u16 {
+        for &i in &indices {
+            out.extend_from_slice(&(i as u16).to_le_bytes());
+        }
+    } else {
+        for &i in &indices {
+            out.extend_from_slice(&i.to_le_bytes());
+        }
+    }
+    (
+        out,
+        vertices.len(),
+        indices.len() / 3,
+        clusters.len(),
+        fill_pct,
+    )
 }
 
 fn filename(world: World) -> &'static str {
@@ -124,9 +1064,9 @@ fn export_web_rooms() -> Result<()> {
     for world in World::ALL {
         let mesh = world.mesh();
         assert!(!mesh.vertices.is_empty() && !mesh.indices.is_empty());
-        let bytes = encode_mesh(&mesh);
+        let (bytes, vc, tris, clusters, fill) = encode_vrm2(world, &mesh);
         eprintln!(
-            "{world:?}: {} vertices, {} triangles, {} bytes raw",
+            "{world:?}: {vc} verts (was {}), {tris} tris (was {}), {clusters} clusters, atlas fill {fill:.1}%, {} bytes raw",
             mesh.vertices.len(),
             mesh.indices.len() / 3,
             bytes.len()
@@ -137,6 +1077,8 @@ fn export_web_rooms() -> Result<()> {
     }
     Ok(())
 }
+
+// --- Vulkan Parity Reference Renderer ---
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -231,8 +1173,6 @@ fn parse_env(name: &str) -> Result<crate::environment::Environment> {
     }
 }
 
-/// Deterministic premultiplied ink pattern for glass parity: clear border,
-/// translucent smoked glass card, and an opaque white header bar.
 fn parity_glass_ink([w, h]: [u32; 2]) -> Vec<u8> {
     let mut out = vec![0u8; (w * h * 4) as usize];
     for y in 0..h {
@@ -246,7 +1186,6 @@ fn parity_glass_ink([w, h]: [u32; 2]) -> Vec<u8> {
             if y < margin_y + h / 6 && x >= margin_x + w / 12 && x < w - margin_x - w / 12 {
                 out[idx..idx + 4].copy_from_slice(&[240, 244, 250, 255]);
             } else {
-                // Premultiplied rgba(26, 28, 38, 136/255)
                 out[idx..idx + 4].copy_from_slice(&[14, 15, 20, 136]);
             }
         }
@@ -270,7 +1209,6 @@ fn render_web_parity() -> Result<()> {
         std::env::var_os("VERON_PARITY_SPEC"),
         std::env::var_os("VERON_PARITY_OUT"),
     ) else {
-        // When invoked via `cargo test -- --include-ignored`, succeed cleanly.
         return Ok(());
     };
 
@@ -367,7 +1305,6 @@ fn render_web_parity() -> Result<()> {
             });
         }
 
-        // Keep glass Texture alive until after `draw`.
         let mut glass_tex_holder: Option<Texture> = None;
         if let Some(glass) = &v.glass {
             let mut lighting = Lighting::new(&gpu, [1024, 512])?;

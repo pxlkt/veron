@@ -4,7 +4,7 @@
 import type { Matrix } from "../contract.ts";
 
 export const PIXELS_PER_METER = 1200;
-export const NEAR = 0.02;
+export const NEAR = 0.08;
 export const STEP = 2e-4;
 export const PROP_FLOOR = 0.45;
 export const BEAM_WIDTH = 1 / 160;

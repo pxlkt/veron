@@ -11,10 +11,10 @@ import {
   linkProgram,
 } from "./gl.ts";
 import {
+  PIXELS_PER_METER,
   copyMatrix,
   identityMatrix,
   matrixEquals,
-  pixels,
   within,
 } from "./math.ts";
 import type { BackdropPipeline } from "./backdrop.ts";
@@ -131,7 +131,8 @@ export class SurfaceManager {
 
     for (let i = 0; i < surfaces.length; i++) {
       const s = surfaces[i]!;
-      const [w, h] = pixels(s.place.size);
+      const w = Math.max(1, Math.round(s.place.size[0] * PIXELS_PER_METER));
+      const h = Math.max(1, Math.round(s.place.size[1] * PIXELS_PER_METER));
       let entry = this.entries.get(s.key);
       let resized = false;
       if (!entry || entry.width !== w || entry.height !== h) {

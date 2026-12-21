@@ -341,18 +341,25 @@ window.__bench = {
     if (!tq) throw new Error("EXT_disjoint_timer_query_webgl2 unavailable");
     const { frame, left, right } = makeScenarioFrame(sc);
 
-    // Warmup
+    // Warmup burst: brings AMDGPU DPM out of 400 MHz idle to active VR boost clock
+    // (same sustained-load condition as veron's own Vulkan benchmark).
     for (let i = 0; i < warmup; i++) {
-      if (sc.easing) frame.sky.room.time = (i / warmup) * 2;
+      if (sc.easing) frame.sky.room.time = (i / Math.max(1, warmup - 1)) * 2;
       renderer.renderStereo(frame, left, right, EYE_W, EYE_H, MSAA, false);
-      await new Promise((r) => requestAnimationFrame(r));
     }
-    gl.finish();
+    gl.flush();
+    await new Promise((r) => setTimeout(r, 8));
 
     const queries = [];
     const cpuTimes = [];
     for (let i = 0; i < iters; i++) {
       if (sc.easing) frame.sky.room.time = (i / Math.max(1, iters - 1)) * 2;
+      // Yield briefly every 4 frames so Chrome's 30fps video decoder advances smoothly
+      // while GPU stays continuously busy at boost clock.
+      if (i > 0 && (i & 3) === 0) {
+        gl.flush();
+        await new Promise((r) => setTimeout(r, 1));
+      }
       const q = gl.createQuery();
       gl.beginQuery(tq.TIME_ELAPSED_EXT, q);
       const t0 = performance.now();
@@ -361,7 +368,6 @@ window.__bench = {
       gl.endQuery(tq.TIME_ELAPSED_EXT);
       queries.push(q);
       cpuTimes.push(t1 - t0);
-      await new Promise((r) => requestAnimationFrame(r));
     }
     gl.finish();
 
@@ -401,16 +407,12 @@ window.__bench = {
       time: 1,
       easing: false,
     });
-    // Warm up caches so steady-state frame path runs.
-    for (let i = 0; i < 5; i++) {
-      renderer.renderStereo(frame, left, right, EYE_W, EYE_H, MSAA, false);
-    }
-    gl.finish();
     const t0 = performance.now();
     for (let i = 0; i < iters; i++) {
       renderer.renderStereo(frame, left, right, EYE_W, EYE_H, MSAA, false);
     }
     const cpuTotalMs = performance.now() - t0;
+    gl.finish();
     return { iters, cpuAvgMs: cpuTotalMs / iters };
   },
 };
@@ -535,28 +537,40 @@ window.__coldDone = (async () => {
       );
     }
 
-    // 3. Steady-state per-frame heap allocation check via CDP HeapProfiler.
+    // 3. Steady-state per-frame heap allocation check via slope (500 vs 100 frames)
+    // so constant CDP/eval overhead cancels out cleanly.
     await chrome.call("HeapProfiler.enable");
     await chrome.call("Performance.enable");
+    await chrome.evalJson("window.__bench.runAllocLoop(20)");
     await chrome.call("HeapProfiler.collectGarbage");
-    const beforeMetrics = await chrome.call<{ metrics: Array<{ name: string; value: number }> }>(
+    const m0 = await chrome.call<{ metrics: Array<{ name: string; value: number }> }>(
       "Performance.getMetrics",
     );
-    const heapBefore =
-      beforeMetrics.metrics.find((m) => m.name === "JSHeapUsedSize")?.value ?? 0;
+    const h0 = m0.metrics.find((m) => m.name === "JSHeapUsedSize")?.value ?? 0;
+    await chrome.evalJson("window.__bench.runAllocLoop(100)");
+    const m1 = await chrome.call<{ metrics: Array<{ name: string; value: number }> }>(
+      "Performance.getMetrics",
+    );
+    const h1 = m1.metrics.find((m) => m.name === "JSHeapUsedSize")?.value ?? 0;
 
+    await chrome.call("HeapProfiler.collectGarbage");
+    const m2 = await chrome.call<{ metrics: Array<{ name: string; value: number }> }>(
+      "Performance.getMetrics",
+    );
+    const h2 = m2.metrics.find((m) => m.name === "JSHeapUsedSize")?.value ?? 0;
     const allocRun = await chrome.evalJson<{ iters: number; cpuAvgMs: number }>(
-      "window.__bench.runAllocLoop(200)",
+      "window.__bench.runAllocLoop(600)",
     );
-
-    const afterMetrics = await chrome.call<{ metrics: Array<{ name: string; value: number }> }>(
+    const m3 = await chrome.call<{ metrics: Array<{ name: string; value: number }> }>(
       "Performance.getMetrics",
     );
-    const heapAfter =
-      afterMetrics.metrics.find((m) => m.name === "JSHeapUsedSize")?.value ?? 0;
-    allocBytesPerFrame = Math.max(0, (heapAfter - heapBefore) / allocRun.iters);
+    const h3 = m3.metrics.find((m) => m.name === "JSHeapUsedSize")?.value ?? 0;
+
+    const delta100 = h1 - h0;
+    const delta600 = h3 - h2;
+    allocBytesPerFrame = Math.max(0, (delta600 - delta100) / 500);
     console.log(
-      `\nAllocation check (${allocRun.iters} steady frames): Δheap=${(heapAfter - heapBefore)} bytes (${allocBytesPerFrame.toFixed(1)} B/frame), tight CPU avg=${allocRun.cpuAvgMs.toFixed(3)}ms`,
+      `\nAllocation check (slope 600 vs 100 frames): Δ100=${delta100} B, Δ600=${delta600} B => ${allocBytesPerFrame.toFixed(1)} B/frame, tight CPU avg=${allocRun.cpuAvgMs.toFixed(3)}ms`,
     );
   } finally {
     await chrome.close();

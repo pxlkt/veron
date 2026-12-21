@@ -194,6 +194,8 @@ struct Builder {
     indices: Vec<u32>,
     /// Where each seat's chair is among the indices.
     chairs: Vec<Range<u32>>,
+    #[cfg(test)]
+    patches: Vec<export::Patch>,
 }
 impl Builder {
     fn grid(
@@ -203,6 +205,13 @@ impl Builder {
         point: impl Fn(usize, usize) -> (Point, Point, f32),
     ) {
         let base = self.vertices.len() as u32;
+        #[cfg(test)]
+        self.patches.push(export::Patch {
+            material: material as u8,
+            cols,
+            rows,
+            base_vertex: base,
+        });
         let stride = cols as u32 + 1;
         for j in 0..=rows {
             for i in 0..=cols {
