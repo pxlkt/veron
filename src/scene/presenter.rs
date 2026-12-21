@@ -5,6 +5,7 @@ use super::{Scene, View, draw, models::Models};
 use crate::{
     capture::{self, Image, Shot},
     geom::Pose,
+    pace::{self, Beat},
     vr::scene::SceneApp,
     vulkan::{Gpu, Raster, Viewport},
 };
@@ -16,7 +17,7 @@ use std::{
         mpsc,
     },
     thread::JoinHandle,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 /// Textures per eye. SteamVR is still reading the one just submitted while
@@ -36,6 +37,7 @@ pub enum Event {
 }
 pub struct Presenter {
     latest: Arc<Mutex<Option<Arc<Scene>>>>,
+    beat: Arc<Mutex<Option<Beat>>>,
     orders: mpsc::Sender<Order>,
     events: mpsc::Receiver<Event>,
     stop: Arc<AtomicBool>,
@@ -53,6 +55,7 @@ impl Presenter {
     /// `aims` are the pose actions of the left and right hand.
     pub fn start(vr: SceneApp, gpu: Arc<Gpu>, aims: [u64; 2]) -> Result<Self> {
         let latest = Arc::new(Mutex::new(None));
+        let beat = Arc::new(Mutex::new(None));
         let (orders, ordered) = mpsc::channel();
         let (tell, events) = mpsc::channel();
         let stop = Arc::new(AtomicBool::new(false));
@@ -61,6 +64,7 @@ impl Presenter {
             gpu,
             aims,
             latest: latest.clone(),
+            beat: beat.clone(),
             ordered,
             tell: tell.clone(),
             stop: stop.clone(),
@@ -74,6 +78,7 @@ impl Presenter {
             })?;
         Ok(Self {
             latest,
+            beat,
             orders,
             events,
             stop,
@@ -83,6 +88,10 @@ impl Presenter {
     /// The scene to draw from now on.
     pub fn show(&self, scene: Arc<Scene>) {
         *self.latest.lock().unwrap_or_else(PoisonError::into_inner) = Some(scene)
+    }
+    /// The headset's clock, once it has asked for a picture.
+    pub fn beat(&self) -> Option<Beat> {
+        *self.beat.lock().unwrap_or_else(PoisonError::into_inner)
     }
     /// Photograph `scene` through the left eye, cropped to the frame with
     /// these corners. The picture comes back as an `Event`.
@@ -131,6 +140,7 @@ struct Stage {
     gpu: Arc<Gpu>,
     aims: [u64; 2],
     latest: Arc<Mutex<Option<Arc<Scene>>>>,
+    beat: Arc<Mutex<Option<Beat>>>,
     ordered: mpsc::Receiver<Order>,
     tell: mpsc::Sender<Event>,
     stop: Arc<AtomicBool>,
@@ -145,10 +155,19 @@ impl Stage {
         let mut developing: Vec<Shot> = vec![];
         eprintln!("scene: drawing {}×{} per eye", size[0], size[1]);
         while !self.stop.load(Ordering::Relaxed) {
+            let frame = vr.wait()?;
+            if frame.is_some() {
+                let beat = Beat {
+                    at: Instant::now(),
+                    period: vr.period().unwrap_or(pace::FRAME),
+                };
+                *self.beat.lock().unwrap_or_else(PoisonError::into_inner) = Some(beat)
+            }
+            // Taken only now: the compositor times it for this moment.
             let scene = (self.latest.lock())
                 .unwrap_or_else(PoisonError::into_inner)
                 .clone();
-            let (Some(frame), Some(scene)) = (vr.wait()?, scene) else {
+            let (Some(frame), Some(scene)) = (frame, scene) else {
                 std::thread::sleep(IDLE);
                 continue;
             };

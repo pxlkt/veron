@@ -13,7 +13,7 @@ its apps stay when SteamVR, Steam or the headset go.
         | buffers                 ^ input
         v                         |
 +- veron -------------------------+------------+
-| Compositor thread, up to 60 Hz               |
+| Compositor thread, at the headset's rate     |
 |   hands -> layout -> shell -> GPU            |
 |        | a Scene                             |
 |        v                                     |
@@ -442,9 +442,9 @@ desktop stays where it is.
   CPU. `VERON_SPEECH_MODEL` and `VERON_SPEECH_VAD` name other files.
   Words are typed as the model commits them and a pause ends the sentence;
   a caption above the taskbar shows what is being heard, with round
-  Backspace and Enter buttons at its end. Backspace held repeats at the
-  rate clients are told (`REPEAT_DELAY`, `REPEAT_RATE` in
-  src/compositor.rs). The caption stays while a laser is on it, so the
+  Backspace and Enter buttons at its end. Backspace deletes a word, with
+  Ctrl+Backspace, or with Ctrl+W in an app whose desktop entry says it is a
+  terminal; held, it deletes more. The caption stays while a laser is on it, so the
   buttons can be reached after dictation stops. While it listens, other
   apps' microphones are muted (services/microphones.py), so a call does not
   hear what is typed. A turns dictation on and off, and its failures are
@@ -498,8 +498,12 @@ brings it in and out.
 
 ## Integration
 
-- src/main.rs dispatches Wayland and calloop, polls input and renders at up
-  to 60 Hz. src/layout.rs owns group transitions and src/ui builds one frame of
+- src/main.rs dispatches Wayland and calloop, polls input and renders.
+  src/pace.rs starts each of these frames so that it ends just before the
+  headset asks for its next picture, and apps see a display with the
+  headset's refresh rate; without a headset it is 60 Hz. The presenter takes
+  the scene only once the headset has asked. What an app draws then waits
+  for about 7 ms on average at 90 Hz. src/layout.rs owns group transitions and src/ui builds one frame of
   surface descriptions for rendering and picking. src/chrome.rs declares
   the window controls and their local hit regions.
 - src/ui/shell has one module per shell surface. Each draws a `Canvas`
@@ -508,13 +512,16 @@ brings it in and out.
   which keeps that channel out of reach of the apps it launches: their output
   goes to veron's log.
 - services/capture.py finds capture cards, which are whatever the kernel
-  captures video from, webcams too, and **Capture cards** in the control panel
+  captures video from, webcams too, and **Captures** in the control panel
   opens one in a window. mpv shows it: 60 frames a second come before a larger
   picture, and the sound is that of the PipeWire source on the same hardware,
   about 0.1 s behind. Dictation does not mute it as it does microphones.
 - src/gamepad holds game mode's mapping table, knock detector and rumble
   bookkeeping, and the uinput device; src/ui/shell/game.rs is the mode and
-  the dialog.
+  the dialog. The pad has a thread of its own (src/gamepad/player.rs), which
+  reads the controllers every 4 ms and answers the game's rumble requests at
+  once, so neither waits for a frame. `Controllers` in src/input.rs lets it
+  and the desktop read one at a time.
 - src/dictation runs speech recognition in a second process of the same
   binary (`veron --dictation-worker`), so model loading and inference stay
   off the frame thread and a fault in the native engine cannot take the

@@ -58,6 +58,7 @@ class ServicesTest(unittest.TestCase):
         for item in emit.call_args.kwargs["items"]:
             self.assertIsInstance(item["wm_class"], str)
             self.assertIsInstance(item["exec"], str)
+            self.assertIsInstance(item["terminal"], bool)
 
     def test_mono_sounds_are_panned(self):
         sounds = Sounds(Path(audio_module.__file__).parent)

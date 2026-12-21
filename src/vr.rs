@@ -95,7 +95,7 @@ fn refusal(code: EVRInitError) -> Refusal {
         _ => Refusal::Later(format!("SteamVR is not ready (error {code})")),
     }
 }
-/// This process's connection to SteamVR.
+/// This process's connection to SteamVR, as a scene application, like a game.
 pub struct Session {
     library: Library,
     compositor: &'static VR_IVRCompositor_FnTable,
@@ -105,11 +105,6 @@ impl Drop for Session {
     fn drop(&mut self) {
         unsafe { (self.library.shutdown)() }
     }
-}
-/// veron in SteamVR: a scene application, like a game.
-pub struct Runtime {
-    pub actions: crate::input::Actions,
-    pub session: Session,
 }
 fn extensions(query: impl Fn(*mut c_char, u32) -> u32) -> Result<Vec<CString>> {
     let n = query(std::ptr::null_mut(), 0);
@@ -200,6 +195,12 @@ impl Session {
             eprintln!("SteamVR does not know veron: {e:#}")
         }
     }
+    /// What reads the controllers, good while the session lasts.
+    pub fn actions(&self) -> Result<crate::input::Actions, Refusal> {
+        unsafe { self.library.table(IVRInput_Version) }
+            .and_then(crate::input::Actions::new)
+            .map_err(|e| Refusal::Later(format!("{e:#}")))
+    }
     pub fn head(&self) -> Option<Matrix> {
         let mut p = TrackedDevicePose_t::default();
         unsafe {
@@ -264,14 +265,5 @@ impl Session {
         };
         ensure!(gpu != 0, "SteamVR returned no Vulkan output device");
         Ok(gpu)
-    }
-}
-impl Runtime {
-    pub fn new(library: Library) -> Result<Self, Refusal> {
-        let session = Session::new(library)?;
-        let actions = unsafe { library.table(IVRInput_Version) }
-            .and_then(crate::input::Actions::new)
-            .map_err(|e| Refusal::Later(format!("{e:#}")))?;
-        Ok(Self { actions, session })
     }
 }

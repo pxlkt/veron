@@ -1,18 +1,26 @@
 //! Game mode's virtual Xbox pad: which Quest input drives which pad input,
 //! how a knock of the two controllers is told apart from other motion, and
-//! the game's rumble coming back. The Linux device is in `uinput`.
+//! the game's rumble coming back. `player` keeps the pad up to date, and the
+//! Linux device is in `uinput`.
+pub mod player;
 pub mod rumble;
 pub mod tap;
 pub mod uinput;
 use anyhow::Result;
+use std::time::Duration;
 
 /// The virtual pad a game reads. `uinput::Device` is the real one.
-pub trait Device {
+pub trait Device: Send {
     /// Show the game this state.
     fn send(&mut self, pad: &Pad) -> Result<()>;
     /// Serve the game's rumble requests and give each motor's strength at
     /// `now`, in seconds: left (strong) and right (weak), 0 to 1.
     fn rumble(&mut self, now: f32) -> Result<[f32; 2]>;
+    /// Sleep this long, or until the game has a request for `rumble`.
+    fn wait(&mut self, longest: Duration) -> Result<()> {
+        std::thread::sleep(longest);
+        Ok(())
+    }
 }
 
 /// A controller input game mode reads, named by where it is on the Quest

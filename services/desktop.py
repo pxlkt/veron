@@ -73,7 +73,8 @@ def applications():
         # The program it runs, so veron can tell when it is already open
         # on the host desktop.
         items.append(dict(id=key, name=app.get_display_name(), icon=name, wm_class=wm_class or "",
-                          exec=app.get_executable() or "", game=game))
+                          exec=app.get_executable() or "", game=game,
+                          terminal="TerminalEmulator" in (app.get_categories() or "").split(";")))
     emit("apps", items=sorted(items, key=lambda v: v["name"].casefold()))
     return entries
 

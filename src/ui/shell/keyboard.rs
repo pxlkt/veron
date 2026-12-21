@@ -9,7 +9,8 @@ const SYMBOLS: [&str; 4] = ["!@#$%^&*()", "[]{}<>+=-_", ";:\"'|`~\\/?", "1234567
 pub const BACKSPACE: u16 = 14;
 pub const SPACE: u16 = 57;
 pub const ENTER: u16 = 28;
-const SHIFT: u16 = 42;
+pub const SHIFT: u16 = 42;
+pub const CTRL: u16 = 29;
 const LEFT: u16 = 105;
 const RIGHT: u16 = 106;
 const WIDTH: f32 = 660.;
@@ -255,7 +256,7 @@ pub fn type_key(r: &mut Registry, b: Btn) {
         return;
     };
     r.desktop.shell.keyboard.shift = false;
-    tap(r, key, shift)
+    tap(r, key, shift.then_some(SHIFT))
 }
 /// Type a character of text, if the layout has a key for it.
 pub fn type_char(r: &mut Registry, ch: char) {
@@ -265,16 +266,16 @@ pub fn type_char(r: &mut Registry, ch: char) {
         code(ch)
     };
     if let Some((key, shift)) = key {
-        tap(r, key, shift)
+        tap(r, key, shift.then_some(SHIFT))
     }
 }
-/// Press and let go of `key`, with shift held around it if `shift`.
-pub fn tap(r: &mut Registry, key: u16, shift: bool) {
+/// Press and let go of `key`, with the key `held` down around it.
+pub fn tap(r: &mut Registry, key: u16, held: Option<u16>) {
     let time = (r.desktop.now * 1000.) as u32;
-    for (k, down) in [(SHIFT, true), (key, true), (key, false), (SHIFT, false)] {
-        if k != SHIFT || shift {
-            r.command(Command::Key(k, down, time))
-        }
+    let down = held.into_iter().chain([key]).map(|k| (k, true));
+    let up = [key].into_iter().chain(held).map(|k| (k, false));
+    for (k, down) in down.chain(up) {
+        r.command(Command::Key(k, down, time))
     }
 }
 #[test]

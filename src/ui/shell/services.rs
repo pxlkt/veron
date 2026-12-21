@@ -1,7 +1,7 @@
 //! The companion process owns blocking desktop I/O: app catalog, D-Bus,
 //! PipeWire. Only typed messages on two queues cross the frame boundary.
 use super::*;
-use crate::{files, link::Link, vr::Runtime};
+use crate::{files, input::Controllers, link::Link};
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use std::process::Command;
@@ -155,6 +155,8 @@ pub struct App {
     pub exec: String,
     /// Steam's app ID, when it is Steam's entry for a game.
     pub game: Option<u32>,
+    /// Whether it is a terminal, where shells have keys of their own.
+    pub terminal: bool,
 }
 /// One of Steam's games.
 #[derive(Debug, Default, Clone, Deserialize)]
@@ -401,13 +403,13 @@ impl Services {
 }
 /// Play this frame's cues and the game's rumble, and keep each client's
 /// audio where its window is.
-pub fn feedback(r: &mut Registry, runtime: Option<&Runtime>) {
+pub fn feedback(r: &mut Registry, controllers: Option<&Controllers>) {
     let d = &mut r.desktop;
     let cues = std::mem::take(&mut d.cues);
-    if let Some(rt) = runtime {
+    if let Some(c) = controllers {
         let pulses = crate::gamepad::rumble::pulses(d.rumble);
         for (hand, pulse) in pulses.into_iter().enumerate() {
-            if let Some(Err(e)) = pulse.map(|p| rt.actions.pulse(hand, p)) {
+            if let Some(Err(e)) = pulse.map(|p| c.pulse(hand, p)) {
                 eprintln!("rumble: {e}")
             }
         }
@@ -433,9 +435,9 @@ pub fn feedback(r: &mut Registry, runtime: Option<&Runtime>) {
                 pan: (sound == Sound::Placed).then(|| pan(head, at, center)),
             })
         }
-        let Some(rt) = runtime else { continue };
+        let Some(c) = controllers else { continue };
         for &pulse in &service.pulses[cue.haptic()] {
-            if let Err(e) = rt.actions.pulse(hand, pulse) {
+            if let Err(e) = c.pulse(hand, pulse) {
                 eprintln!("haptic: {e}")
             }
         }

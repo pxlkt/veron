@@ -1,6 +1,6 @@
 use crate::{
     compositor::Server,
-    gamepad::{Controls, Kind, Quest},
+    gamepad::{Controls, Kind, Quest, player},
     registry::{Action, Event, Id, Matrix},
 };
 use anyhow::{Context, Result, ensure};
@@ -12,7 +12,10 @@ use smithay::{
     reexports::wayland_server::Resource,
     utils::SERIAL_COUNTER,
 };
-use std::ffi::CString;
+use std::{
+    ffi::CString,
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
+};
 
 #[derive(Default, Clone, Copy)]
 pub struct Sample {
@@ -32,8 +35,6 @@ pub struct Sample {
     /// By `Action`. Click is either trigger, Grab either grip, Radial either
     /// hand's button.
     pub buttons: [bool; Action::ALL.len()],
-    /// Game mode's controls, read only while its action set is active.
-    pub pad: Controls,
 }
 /// The desktop's inputs, in `/actions/desktop/in/`: two poses and the stick
 /// come first, then one boolean action per `Action`.
@@ -49,6 +50,36 @@ const DESKTOP: [&str; BUTTONS + Action::ALL.len()] = [
     "face",
 ];
 const BUTTONS: usize = 3;
+/// The way to the controllers while veron is in the headset. The desktop
+/// reads them each frame and game mode's pad far more often, each with an
+/// update of its own, so only one at a time is let in.
+#[derive(Clone, Default)]
+pub struct Controllers(Arc<Mutex<Option<Actions>>>);
+impl Controllers {
+    /// What reads them, or nothing before SteamVR's function tables go.
+    pub fn set(&self, actions: Option<Actions>) {
+        *self.lock() = actions
+    }
+    fn lock(&self) -> MutexGuard<'_, Option<Actions>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+    /// This frame's input, and whether the game gets the controllers from
+    /// here on. `None` out of the headset.
+    pub fn poll(&self, game: bool) -> Option<Result<Sample>> {
+        self.lock().as_mut().map(|a| a.poll(game))
+    }
+    pub fn pulse(&self, hand: usize, pulse: [f32; 4]) -> Result<()> {
+        self.lock()
+            .as_ref()
+            .map_or(Ok(()), |a| a.pulse(hand, pulse))
+    }
+    /// For game mode's pad. A read that fails is a pad at rest: `poll` finds
+    /// the same trouble, and leaves the headset over it.
+    pub fn pad(&self) -> player::Controllers {
+        let controllers = self.clone();
+        Arc::new(move || controllers.lock().as_ref()?.controls().ok()?)
+    }
+}
 pub struct Actions {
     api: &'static VR_IVRInput_FnTable,
     set: u64,
@@ -56,6 +87,8 @@ pub struct Actions {
     /// Game mode's set, and its inputs in `Quest::ALL` order.
     game: u64,
     pad: [u64; Quest::ALL.len()],
+    /// Whether game mode's set is active too.
+    playing: bool,
     hands: [u64; 2],
     haptic: u64,
 }
@@ -141,11 +174,12 @@ impl Actions {
             handles,
             game: set_handle("/actions/game")?,
             pad,
+            playing: false,
             hands,
             haptic: action("/actions/desktop/out/haptic")?,
         })
     }
-    pub fn pulse(&self, hand: usize, [delay, duration, hz, amp]: [f32; 4]) -> Result<()> {
+    fn pulse(&self, hand: usize, [delay, duration, hz, amp]: [f32; 4]) -> Result<()> {
         unsafe {
             check(
                 self.api.TriggerHapticVibrationAction.context("haptics")?(
@@ -201,10 +235,9 @@ impl Actions {
     pub fn aims(&self) -> [u64; 2] {
         [self.handles[0], self.handles[1]]
     }
-    /// Read this frame's input. Game mode's set is read only when `game`
-    /// is on; the desktop's stays active for the poses.
-    pub fn poll(&self, game: bool) -> Result<Sample> {
-        let mut sample = Sample::default();
+    /// Take in what the controllers do now. The desktop's set stays active
+    /// in game mode, for the poses.
+    fn update(&self) -> Result<()> {
         unsafe {
             let mut sets: [VRActiveActionSet_t; 2] = std::mem::zeroed();
             sets[0].ulActionSet = self.set;
@@ -215,10 +248,35 @@ impl Actions {
                     .context("missing UpdateActionState")?(
                     sets.as_mut_ptr(),
                     size_of::<VRActiveActionSet_t>() as _,
-                    1 + game as u32,
+                    1 + self.playing as u32,
                 ),
                 "update",
-            )?;
+            )
+        }
+    }
+    /// The game's controls now, while it has them.
+    fn controls(&self) -> Result<Option<Controls>> {
+        if !self.playing {
+            return Ok(None);
+        }
+        self.update()?;
+        let mut controls = Controls::default();
+        for (q, &h) in Quest::ALL.into_iter().zip(&self.pad) {
+            let value = match q.kind() {
+                Kind::Button => [f32::from(u8::from(self.digital(h, None)?)), 0.],
+                Kind::Trigger => [self.analog(h, None)?[0], 0.],
+                Kind::Stick => self.analog(h, None)?,
+            };
+            controls.set(q, value)
+        }
+        Ok(Some(controls))
+    }
+    /// Read this frame's input, with the game's set active too if `game`.
+    fn poll(&mut self, game: bool) -> Result<Sample> {
+        self.playing = game;
+        self.update()?;
+        let mut sample = Sample::default();
+        unsafe {
             for (i, pose) in sample.poses.iter_mut().enumerate() {
                 let mut p: InputPoseActionData_t = std::mem::zeroed();
                 sample_status(
@@ -265,16 +323,6 @@ impl Actions {
         sample.buttons[click] = sample.clicks.contains(&true);
         sample.buttons[grab] = sample.grips.contains(&true);
         sample.buttons[radial] = sample.radial.contains(&true);
-        if game {
-            for (q, &h) in Quest::ALL.into_iter().zip(&self.pad) {
-                let value = match q.kind() {
-                    Kind::Button => [f32::from(u8::from(self.digital(h, None)?)), 0.],
-                    Kind::Trigger => [self.analog(h, None)?[0], 0.],
-                    Kind::Stick => self.analog(h, None)?,
-                };
-                sample.pad.set(q, value)
-            }
-        }
         Ok(sample)
     }
 }

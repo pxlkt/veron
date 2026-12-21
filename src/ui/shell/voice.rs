@@ -3,7 +3,7 @@
 //! and a notice when it fails.
 use super::*;
 use crate::{
-    compositor::{REPEAT_DELAY, REPEAT_RATE},
+    compositor::REPEAT_DELAY,
     dictation::{Effect, Phase, Session},
 };
 const KEY: &str = "caption";
@@ -25,18 +25,22 @@ const BAR: f32 = 7.;
 /// While the microphone is not open yet the bars roll slowly.
 const WAITING: f32 = 0.35;
 const WAITING_SPEED: f32 = 5.;
+/// Words that Backspace deletes in a second while it is held.
+const ERASE: f32 = 8.;
 /// The caption's buttons, which type into the focused window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Key {
+    /// Deletes the word before the cursor.
     Backspace,
     Enter,
 }
 impl Key {
     const ALL: [Self; 2] = [Self::Backspace, Self::Enter];
-    fn code(self) -> u16 {
+    fn tap(self, r: &mut Registry) {
         match self {
-            Self::Backspace => keyboard::BACKSPACE,
-            Self::Enter => keyboard::ENTER,
+            Self::Backspace if terminal(r) => keyboard::tap(r, W, Some(keyboard::CTRL)),
+            Self::Backspace => keyboard::tap(r, keyboard::BACKSPACE, Some(keyboard::CTRL)),
+            Self::Enter => keyboard::tap(r, keyboard::ENTER, None),
         }
     }
     fn glyph(self) -> Glyph {
@@ -45,7 +49,7 @@ impl Key {
             Self::Enter => Glyph::Enter,
         }
     }
-    /// Held, it types again and again, as a keyboard's key does.
+    /// Held, it acts again and again, as a keyboard's key does.
     fn repeats(self) -> bool {
         self == Self::Backspace
     }
@@ -56,14 +60,25 @@ impl Key {
         [x, INSET, BUTTON, BUTTON]
     }
 }
+const W: u16 = 17;
+/// Whether the focused window is a terminal. Shells take Ctrl+Backspace for
+/// a plain Backspace, and delete a word with Ctrl+W.
+fn terminal(r: &Registry) -> bool {
+    let Some(w) = r.focused().and_then(|id| r.windows.get(&id)) else {
+        return false;
+    };
+    let (class, _) = chrome::label(w);
+    let mut apps = r.desktop.shell.launcher.apps.iter();
+    apps.any(|a| a.terminal && a.owns(&class))
+}
 #[derive(Default)]
 pub struct State {
     pub show: Tween,
     caption: Tween,
     /// Whether the services were told that dictation listens.
     listening: bool,
-    /// While a held key repeats: what it types, and when it next does.
-    repeat: Option<(u16, f32)>,
+    /// While a held key repeats: which, and when it next does.
+    repeat: Option<(Key, f32)>,
 }
 pub fn toggle(d: &mut Desktop) {
     if let Some(effect) = d.shell.dictation.toggle() {
@@ -127,19 +142,19 @@ pub fn update(r: &mut Registry) {
         keyboard::type_char(r, c)
     }
 }
-/// A caption button was pressed: type its key, and start repeating it.
+/// A caption button was pressed: do what it does, and start repeating it.
 pub fn press(r: &mut Registry, key: Key) {
-    keyboard::tap(r, key.code(), false);
+    key.tap(r);
     let v = &mut r.desktop.shell.voice;
     let delay = REPEAT_DELAY as f32 / 1000.;
-    v.repeat = key.repeats().then_some((key.code(), r.desktop.now + delay))
+    v.repeat = key.repeats().then_some((key, r.desktop.now + delay))
 }
-/// Each frame the trigger that pressed a caption button is `down`, its key
-/// types again at the keyboard's repeat rate; letting go stops it.
+/// Each frame the trigger that pressed a caption button is `down`, it acts
+/// again as often as `ERASE` says; letting go stops it.
 pub fn hold(r: &mut Registry, down: bool) {
     let now = r.desktop.now;
     let v = &mut r.desktop.shell.voice;
-    let Some((code, next)) = v.repeat else {
+    let Some((key, next)) = v.repeat else {
         return;
     };
     if !down {
@@ -151,10 +166,10 @@ pub fn hold(r: &mut Registry, down: bool) {
     }
     // On time, it keeps the rate; after a stall it starts again from now
     // rather than catching up in a burst.
-    let interval = 1. / REPEAT_RATE as f32;
+    let interval = 1. / ERASE;
     let after = next + interval;
-    v.repeat = Some((code, if after > now { after } else { now + interval }));
-    keyboard::tap(r, code, false)
+    v.repeat = Some((key, if after > now { after } else { now + interval }));
+    key.tap(r)
 }
 /// What the caption says about dictation when it is not hearing words.
 pub fn status(session: &Session) -> &str {
@@ -229,7 +244,7 @@ mod tests {
         std::mem::take(&mut r.commands)
             .into_iter()
             .filter_map(|c| match c {
-                Command::Key(k, true, _) => Some(k),
+                Command::Key(k, true, _) if k != keyboard::CTRL => Some(k),
                 _ => None,
             })
             .collect()
@@ -239,6 +254,18 @@ mod tests {
         let mut r = Registry::default();
         r.desktop.now = 1.;
         press(&mut r, Key::Backspace);
+        // With Ctrl round it, which deletes a word.
+        let keys: Vec<_> = (r.commands.iter())
+            .filter_map(|c| match c {
+                Command::Key(k, down, _) => Some((*k, *down)),
+                _ => None,
+            })
+            .collect();
+        let (ctrl, back) = (keyboard::CTRL, keyboard::BACKSPACE);
+        assert_eq!(
+            keys,
+            [(ctrl, true), (back, true), (back, false), (ctrl, false)]
+        );
         assert_eq!(downs(&mut r), [keyboard::BACKSPACE]);
         let delay = REPEAT_DELAY as f32 / 1000.;
         // Held at 60 frames a second: nothing more until the delay.
@@ -254,7 +281,7 @@ mod tests {
         }
         assert!(times[0] >= delay && times[0] < delay + 0.02, "{times:?}");
         // Then the keyboard's rate for the second after it.
-        let rate = REPEAT_RATE as usize;
+        let rate = ERASE as usize;
         assert!((rate..=rate + 1).contains(&times.len()), "{times:?}");
         // Letting go stops it at once.
         r.desktop.now += 0.5;
@@ -271,7 +298,7 @@ mod tests {
         hold(&mut r, true);
         hold(&mut r, true);
         assert_eq!(downs(&mut r).len(), 2, "the press and one repeat");
-        r.desktop.now = 3. + 1. / REPEAT_RATE as f32;
+        r.desktop.now = 3. + 1. / ERASE;
         hold(&mut r, true);
         assert_eq!(downs(&mut r).len(), 1);
     }
@@ -331,7 +358,7 @@ mod tests {
         frame(&mut r, &sample, 1008);
         let erased = downs(&mut r);
         assert!(erased.iter().all(|k| *k == keyboard::BACKSPACE));
-        let repeats = (1. - REPEAT_DELAY as f32 / 1000.) * REPEAT_RATE as f32;
+        let repeats = (1. - REPEAT_DELAY as f32 / 1000.) * ERASE;
         assert!(
             (erased.len() as f32 - 1. - repeats).abs() <= 1.,
             "{}",

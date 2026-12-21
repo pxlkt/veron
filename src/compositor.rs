@@ -31,11 +31,10 @@ use smithay::{
     wayland::{buffer::BufferHandler, compositor::*, output::OutputHandler, shell::xdg::*, shm::*},
 };
 use smithay::{delegate_data_device, wayland::selection::data_device::*};
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
 /// Key repeat, as clients are told it: the delay in milliseconds before a
-/// held key repeats, then repeats per second. The shell's own held keys
-/// repeat the same way.
+/// held key repeats, then repeats per second.
 pub const REPEAT_DELAY: i32 = 400;
 pub const REPEAT_RATE: i32 = 25;
 #[derive(Default)]
@@ -74,6 +73,15 @@ pub struct Server {
     output: Output,
     callbacks: Vec<WlCallback>,
 }
+/// The one mode of the display that apps see. Its rate is in millihertz,
+/// rounded to a hundredth of a hertz so 60 is not told as 59.999.
+fn mode(period: Duration) -> Mode {
+    let rate = (100. / period.as_secs_f64()).round() as i32 * 10;
+    Mode {
+        size: (crate::geom::OUTPUT[0], crate::geom::OUTPUT[1]).into(),
+        refresh: rate,
+    }
+}
 impl Server {
     pub fn new(
         d: &DisplayHandle,
@@ -93,10 +101,7 @@ impl Server {
                 model: "virtual".into(),
             },
         );
-        let mode = Mode {
-            size: (crate::geom::OUTPUT[0], crate::geom::OUTPUT[1]).into(),
-            refresh: 60000,
-        };
+        let mode = mode(crate::pace::FRAME);
         output.change_current_state(
             Some(mode),
             None,
@@ -138,6 +143,15 @@ impl Server {
             seats,
             callbacks: vec![],
         })
+    }
+    /// Tell apps that a picture is shown for this long, if it is news.
+    pub fn follow(&mut self, period: Duration) {
+        let new = mode(period);
+        if let Some(old) = self.output.current_mode().filter(|old| *old != new) {
+            (self.output).change_current_state(Some(new), None, None, None);
+            self.output.set_preferred(new);
+            self.output.delete_mode(old)
+        }
     }
     pub fn finish_frame(&mut self, time: u32) {
         for cb in self.callbacks.drain(..) {

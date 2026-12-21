@@ -5,9 +5,10 @@
 //! Connecting takes SteamVR up to seconds, and letting go waits for the
 //! thread that draws the eyes, so both happen on a thread of their own and
 //! never hold the apps up.
-use super::{Library, Refusal, Runtime, free, passthrough::Passthrough, scene::SceneApp};
+use super::{Library, Refusal, Session, free, passthrough::Passthrough, scene::SceneApp};
 use crate::{
-    input::Sample,
+    input::{Actions, Controllers, Sample},
+    pace::Beat,
     registry::Matrix,
     scene::{
         Scene,
@@ -70,13 +71,13 @@ impl Wish {
 struct Attached {
     presenter: Presenter,
     passthrough: Passthrough,
-    runtime: Runtime,
+    session: Session,
     server: Option<u32>,
     since: Instant,
 }
 enum State {
     Out,
-    Coming(JoinHandle<Result<Box<Attached>, Refusal>>),
+    Coming(JoinHandle<Result<Connection, Refusal>>),
     In(Box<Attached>),
     Going(JoinHandle<()>),
 }
@@ -96,26 +97,31 @@ pub struct Headset {
     wish: Wish,
     looked: Option<Instant>,
     refused: Option<Refusal>,
+    /// Empty but while `In`: they read through the session's tables too.
+    pub controllers: Controllers,
 }
-fn attach(library: Library, gpu: Arc<Gpu>, asked: bool) -> Result<Box<Attached>, Refusal> {
+type Connection = (Box<Attached>, Actions);
+fn attach(library: Library, gpu: Arc<Gpu>, asked: bool) -> Result<Connection, Refusal> {
     if !asked && !free(library)? {
         return Err(Refusal::Occupied);
     }
     let server = (library.server)();
-    let runtime = Runtime::new(library)?;
-    gpu.suits(&runtime.session)
+    let session = Session::new(library)?;
+    let actions = session.actions()?;
+    gpu.suits(&session)
         .map_err(|e| Refusal::Never(format!("{e:#}")))?;
-    let presenter = SceneApp::new(&runtime.session)
-        .and_then(|vr| Presenter::start(vr, gpu, runtime.actions.aims()))
+    let presenter = SceneApp::new(&session)
+        .and_then(|vr| Presenter::start(vr, gpu, actions.aims()))
         .map_err(|e| Refusal::Later(format!("{e:#}")))?;
-    let passthrough = Passthrough::new(&runtime.session);
-    Ok(Box::new(Attached {
+    let passthrough = Passthrough::new(&session);
+    let attached = Attached {
         presenter,
         passthrough,
-        runtime,
+        session,
         server,
         since: Instant::now(),
-    }))
+    };
+    Ok((Box::new(attached), actions))
 }
 fn join<T>(thread: JoinHandle<T>) -> Option<T> {
     thread
@@ -134,6 +140,7 @@ impl Headset {
             wish: Wish::RETURN,
             looked: None,
             refused: None,
+            controllers: Controllers::default(),
         }
     }
     fn attached(&self) -> Option<&Attached> {
@@ -142,15 +149,12 @@ impl Headset {
             _ => None,
         }
     }
-    pub fn runtime(&self) -> Option<&Runtime> {
-        self.attached().map(|a| &a.runtime)
-    }
     pub fn head(&self) -> Option<Matrix> {
-        self.runtime()?.session.head()
+        self.attached()?.session.head()
     }
     /// How raw tracking stands in the room now. Recentering SteamVR changes it.
     pub fn floor(&self) -> Option<Matrix> {
-        self.runtime()?.session.floor()
+        self.attached()?.session.floor()
     }
     /// Show the real world where the scene has its color, or stop. Whether
     /// the headset can.
@@ -183,6 +187,10 @@ impl Headset {
             a.presenter.show(scene)
         }
     }
+    /// The headset's clock, while in.
+    pub fn beat(&self) -> Option<Beat> {
+        self.attached()?.presenter.beat()
+    }
     /// Photograph the scene. Whether anyone is there to do it.
     pub fn shoot(&self, scene: Arc<Scene>, corners: [[f32; 3]; 4]) -> bool {
         let Some(a) = self.attached() else {
@@ -209,13 +217,13 @@ impl Headset {
             self.look();
             return None;
         };
-        if a.runtime.session.told_to_quit() {
+        if a.session.told_to_quit() {
             eprintln!("SteamVR asked veron to leave the headset");
             let not = a.server;
             self.leave(Wish::Return { not, up: None });
             return None;
         }
-        match a.runtime.actions.poll(game) {
+        match self.controllers.poll(game)? {
             Ok(sample) => Some(sample),
             Err(e) => {
                 self.lost(&e);
@@ -235,8 +243,9 @@ impl Headset {
         }
         match std::mem::replace(&mut self.state, State::Out) {
             State::Coming(thread) => match join(thread) {
-                Some(Ok(a)) => {
+                Some(Ok((a, actions))) => {
                     eprintln!("in the headset");
+                    self.controllers.set(Some(actions));
                     (self.state, self.refused) = (State::In(a), None)
                 }
                 Some(Err(why)) => self.refuse(why),
@@ -323,6 +332,7 @@ impl Headset {
     fn leave(&mut self, wish: Wish) {
         self.wish = wish;
         self.looked = None;
+        self.controllers.set(None);
         if let State::In(a) = std::mem::replace(&mut self.state, State::Out) {
             self.state = State::Going(std::thread::spawn(move || drop(a)))
         }
@@ -331,6 +341,7 @@ impl Headset {
 impl Drop for Headset {
     fn drop(&mut self) {
         // Out of SteamVR in good order before the process ends.
+        self.controllers.set(None);
         match std::mem::replace(&mut self.state, State::Out) {
             State::Coming(thread) => drop(join(thread)),
             State::Going(thread) => drop(join(thread)),

@@ -6,6 +6,7 @@
 use super::*;
 use crate::gamepad::{
     self, Layer, Quest, Xbox,
+    player::Player,
     tap::{Tap, Taps},
 };
 use anyhow::Result;
@@ -27,13 +28,13 @@ const CONTROL: [f64; 4] = [0.09, 0.08, 0.12, 1.];
 const IDLE: f32 = 0.3;
 
 /// Makes the virtual pad.
-pub type Open = Box<dyn FnMut() -> Result<Box<dyn gamepad::Device>>>;
+pub type Open = Box<dyn FnMut() -> Result<Player>>;
 #[derive(Default)]
 pub struct Game {
     /// Unset, as in tests and headless runs, game mode cannot start.
     pub open: Option<Open>,
     /// The pad exists exactly while game mode is on.
-    device: Option<Box<dyn gamepad::Device>>,
+    pad: Option<Player>,
     taps: Taps,
     layer: Layer,
     /// 0 with the base layer's lines, 1 with the alternate's.
@@ -98,7 +99,7 @@ impl Held {
 }
 impl Game {
     pub fn on(&self) -> bool {
-        self.device.is_some()
+        self.pad.is_some()
     }
     /// Whether the game has the controllers now.
     pub fn playing(&self) -> bool {
@@ -165,7 +166,7 @@ fn enter(d: &mut Desktop) {
         return fail(d, "There is no virtual gamepad here.".into());
     };
     match open() {
-        Ok(device) => s.game.device = Some(device),
+        Ok(pad) => s.game.pad = Some(pad),
         Err(e) => return fail(d, format!("Couldn't create the gamepad: {e:#}")),
     }
     // X now belongs to the game, so the taskbar it called goes.
@@ -187,7 +188,7 @@ pub fn start(d: &mut Desktop) {
 }
 fn leave(d: &mut Desktop) {
     let g = &mut d.shell.game;
-    if g.device.take().is_none() {
+    if g.pad.take().is_none() {
         return;
     }
     d.rumble = [0.; 2];
@@ -226,42 +227,37 @@ pub fn input(r: &mut Registry, sample: Sample) -> Sample {
         _ => {}
     }
     let g = &mut d.shell.game;
-    let Some(device) = &mut g.device else {
+    let Some(pad) = &g.pad else {
         return g.held.mask(sample);
     };
     let click = crate::registry::Action::Click as usize;
     g.closing &= sample.buttons[click];
-    let (pad, seen) = if g.explaining || g.closing {
+    let rests = g.explaining || g.closing;
+    pad.set((!rests).then_some(g.layer));
+    if rests {
         // Only what it takes to close the dialog.
         let mut buttons = [false; crate::registry::Action::ALL.len()];
         buttons[click] = sample.buttons[click];
-        let pointing = Sample {
+        Sample {
             poses: sample.poses,
             hands: sample.hands,
             clicks: sample.clicks,
             buttons,
             ..Default::default()
-        };
-        (Default::default(), pointing)
+        }
     } else {
         g.held = Held::all();
-        (sample.pad, Sample::default())
-    };
-    if let Err(e) = device.send(&gamepad::map(g.layer, &pad)) {
-        leave(d);
-        fail(d, format!("The gamepad stopped: {e:#}"))
+        Sample::default()
     }
-    seen
 }
-/// Serve the game's rumble and end game mode with theater.
+/// Pass on the game's rumble and end game mode with theater.
 pub fn update(d: &mut Desktop) {
-    let now = d.now;
     if !d.shell.theater.active() {
         leave(d)
     }
     let g = &mut d.shell.game;
-    let Some(device) = &mut g.device else { return };
-    match device.rumble(now) {
+    let Some(pad) = &g.pad else { return };
+    match pad.motors() {
         Ok(motors) => d.rumble = motors,
         Err(e) => {
             leave(d);
@@ -660,8 +656,11 @@ pub fn draw(d: &Desktop) -> Option<Spec> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::gamepad::Pad;
-    use std::{cell::RefCell, rc::Rc};
+    use crate::gamepad::{Controls, Pad};
+    use std::{
+        sync::{Arc, Mutex, MutexGuard},
+        time::{Duration, Instant},
+    };
     #[derive(Default)]
     struct Log {
         made: usize,
@@ -669,39 +668,49 @@ mod tests {
         sent: Vec<Pad>,
         rumble: [f32; 2],
     }
-    struct Fake(Rc<RefCell<Log>>);
+    struct Fake(Arc<Mutex<Log>>);
     impl gamepad::Device for Fake {
         fn send(&mut self, pad: &Pad) -> Result<()> {
-            self.0.borrow_mut().sent.push(*pad);
+            self.0.lock().unwrap().sent.push(*pad);
             Ok(())
         }
         fn rumble(&mut self, _: f32) -> Result<[f32; 2]> {
-            Ok(self.0.borrow().rumble)
+            Ok(self.0.lock().unwrap().rumble)
         }
     }
     impl Drop for Fake {
         fn drop(&mut self) {
-            self.0.borrow_mut().dropped += 1
+            self.0.lock().unwrap().dropped += 1
         }
     }
     /// A desktop in theater with a fake pad, driven frame by frame.
     struct Rig {
         r: Registry,
-        log: Rc<RefCell<Log>>,
+        log: Arc<Mutex<Log>>,
+        /// What the hands do to the game's inputs.
+        hands: Arc<Mutex<Controls>>,
         time: u32,
     }
     impl Rig {
         fn new() -> Self {
             let mut r = Registry::default();
-            let log = Rc::new(RefCell::new(Log::default()));
-            let shared = log.clone();
+            let log = Arc::new(Mutex::new(Log::default()));
+            let hands = Arc::new(Mutex::new(Controls::default()));
+            let (shared, read) = (log.clone(), hands.clone());
             r.desktop.shell.game.open = Some(Box::new(move || {
-                shared.borrow_mut().made += 1;
-                Ok(Box::new(Fake(shared.clone())) as Box<dyn gamepad::Device>)
+                shared.lock().unwrap().made += 1;
+                let read = read.clone();
+                let controllers = Arc::new(move || Some(*read.lock().unwrap()));
+                Player::start(Box::new(Fake(shared.clone())), controllers)
             }));
             r.desktop.shell.theater.begin(0., 1);
             r.desktop.shell.game.known.explained = true;
-            Self { r, log, time: 0 }
+            Self {
+                r,
+                log,
+                hands,
+                time: 0,
+            }
         }
         /// One 90 Hz frame with the controllers `apart` and the sample `s`.
         fn frame(&mut self, apart: f32, mut s: Sample) -> Sample {
@@ -725,6 +734,21 @@ mod tests {
                 self.frame(d, s);
             }
         }
+        fn log(&self) -> MutexGuard<'_, Log> {
+            self.log.lock().unwrap()
+        }
+        /// Whether the game soon sees such a pad.
+        fn sees(&self, pad: impl Fn(&Pad) -> bool) -> bool {
+            let (start, from) = (Instant::now(), self.log().sent.len());
+            while start.elapsed() < Duration::from_secs(2) {
+                // The first may have been read before the last frame.
+                if self.log().sent.iter().skip(from + 1).any(&pad) {
+                    return true;
+                }
+                std::thread::sleep(Duration::from_millis(1))
+            }
+            false
+        }
         fn game(&self) -> &Game {
             &self.r.desktop.shell.game
         }
@@ -733,7 +757,7 @@ mod tests {
     fn knocks_enter_switch_layers_and_leave() {
         let mut rig = Rig::new();
         let mut s = Sample::default();
-        s.pad.set(Quest::Y, [1., 0.]);
+        rig.hands.lock().unwrap().set(Quest::Y, [1., 0.]);
         s.buttons[crate::registry::Action::Radial as usize] = true;
         // Y is the game's: held, it never brings the desktop round.
         s.buttons[crate::registry::Action::Face as usize] = true;
@@ -742,21 +766,19 @@ mod tests {
         rig.knock(s);
         rig.knock(s);
         assert!(rig.game().on());
-        assert_eq!(rig.log.borrow().made, 1);
+        assert_eq!(rig.log().made, 1);
         assert!(rig.r.desktop.cues.iter().any(|c| c.0 == Cue::GameOn));
         // The desktop sees nothing while the game has the controls.
         let seen = rig.hold(0.5, s);
         assert!(!seen.buttons.contains(&true));
         assert!(seen.poses.iter().all(Option::is_none));
-        let last = *rig.log.borrow().sent.last().unwrap();
-        assert!(last.pressed(Xbox::Y) && !last.pressed(Xbox::View));
+        assert!(rig.sees(|p| p.pressed(Xbox::Y) && !p.pressed(Xbox::View)));
         assert!(draw(&rig.r.desktop).is_none(), "it has been explained");
         // One knock: Y is View once the double window has passed.
         rig.r.desktop.cues.clear();
         rig.knock(s);
         rig.hold(gamepad::tap::DOUBLE + 0.05, s);
-        let last = *rig.log.borrow().sent.last().unwrap();
-        assert!(last.pressed(Xbox::View) && !last.pressed(Xbox::Y));
+        assert!(rig.sees(|p| p.pressed(Xbox::View) && !p.pressed(Xbox::Y)));
         assert_eq!(
             rig.r
                 .desktop
@@ -770,7 +792,7 @@ mod tests {
         rig.knock(s);
         rig.knock(s);
         assert!(!rig.game().on());
-        assert_eq!(rig.log.borrow().dropped, 1);
+        assert_eq!(rig.log().dropped, 1);
         assert!(rig.r.desktop.cues.iter().any(|c| c.0 == Cue::GameOff));
         let seen = rig.frame(0.4, s);
         assert!(!seen.buttons[crate::registry::Action::Radial as usize]);
@@ -781,7 +803,7 @@ mod tests {
         rig.knock(s);
         rig.knock(s);
         rig.hold(0.1, s);
-        assert!(rig.log.borrow().sent.last().unwrap().pressed(Xbox::Y));
+        assert!(rig.sees(|p| p.pressed(Xbox::Y)));
     }
     #[test]
     fn the_first_time_it_is_explained_before_the_game_gets_the_controls() {
@@ -791,7 +813,7 @@ mod tests {
         rig.r.desktop.shell.game.load(path.clone());
         let click = crate::registry::Action::Click as usize;
         let mut s = Sample::default();
-        s.pad.set(Quest::A, [1., 0.]);
+        rig.hands.lock().unwrap().set(Quest::A, [1., 0.]);
         s.buttons[click] = true;
         s.buttons[crate::registry::Action::Radial as usize] = true;
         rig.knock(s);
@@ -801,7 +823,8 @@ mod tests {
         assert!(rig.game().on() && !rig.game().playing());
         assert!(seen.poses[0].is_some() && seen.buttons[click]);
         assert!(!seen.buttons[crate::registry::Action::Radial as usize]);
-        assert!(!rig.log.borrow().sent.last().unwrap().pressed(Xbox::A));
+        assert!(rig.sees(|_| true));
+        assert!(!rig.log().sent.iter().any(|p| p.pressed(Xbox::A)));
         let dialog = draw(&rig.r.desktop).expect("it stays until closed");
         let close = |r: &Region| matches!(r.action, Action::Shell(Btn::Explained));
         assert!(dialog.solid && dialog.regions.iter().any(close));
@@ -812,7 +835,7 @@ mod tests {
         s.buttons[click] = false;
         assert!(rig.frame(0.4, s).poses[0].is_none());
         assert!(rig.game().playing());
-        assert!(rig.log.borrow().sent.last().unwrap().pressed(Xbox::A));
+        assert!(rig.sees(|p| p.pressed(Xbox::A)));
         // Never again, in this veron or the next.
         rig.knock(s);
         rig.knock(s);
@@ -863,14 +886,27 @@ mod tests {
         assert!(rig.game().on());
         // X now goes to the game, so the taskbar it called back goes away.
         assert!(!rig.r.desktop.shell.theater.menu);
-        rig.log.borrow_mut().rumble = [0.8, 0.2];
+        rig.log().rumble = [0.8, 0.2];
+        assert!(rig.sees(|_| true));
         rig.hold(0.1, s);
         assert_eq!(rig.r.desktop.rumble, [0.8, 0.2]);
         theater::exit(&mut rig.r);
         rig.hold(0.1, s);
         assert!(!rig.game().on());
         assert_eq!(rig.r.desktop.rumble, [0., 0.]);
-        assert_eq!(rig.log.borrow().dropped, 1)
+        assert_eq!(rig.log().dropped, 1)
+    }
+    /// The pad keeps up with the hands while the compositor does not.
+    #[test]
+    fn the_pad_does_not_wait_for_a_frame() {
+        let mut rig = Rig::new();
+        rig.knock(Sample::default());
+        rig.knock(Sample::default());
+        assert!(rig.sees(|p| !p.pressed(Xbox::A)));
+        let start = Instant::now();
+        rig.hands.lock().unwrap().set(Quest::A, [1., 0.]);
+        assert!(rig.sees(|p| p.pressed(Xbox::A)));
+        assert!(start.elapsed() < Duration::from_millis(100));
     }
     #[test]
     fn a_pad_that_cannot_be_made_is_told() {

@@ -12,6 +12,7 @@ use std::{
     fs::{File, OpenOptions},
     io::{ErrorKind, Read, Write},
     os::{fd::AsRawFd, unix::fs::OpenOptionsExt},
+    time::Duration,
 };
 
 pub const NAME: &str = "Microsoft X-Box 360 pad";
@@ -372,6 +373,21 @@ impl super::Device for Device {
         }
         Ok(self.rumble.motors(now))
     }
+    fn wait(&mut self, longest: Duration) -> Result<()> {
+        let mut asked = libc::pollfd {
+            fd: self.file.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        // SAFETY: one live `pollfd`.
+        if unsafe { libc::poll(&mut asked, 1, longest.as_millis() as i32) } < 0 {
+            let e = std::io::Error::last_os_error();
+            if e.kind() != ErrorKind::Interrupted {
+                return Err(e).context("uinput poll");
+            }
+        }
+        Ok(())
+    }
 }
 impl Drop for Device {
     fn drop(&mut self) {
@@ -384,7 +400,7 @@ impl Drop for Device {
 mod tests {
     use super::{super::Device as _, *};
     use crate::gamepad::{Controls, Layer, Quest, map};
-    use std::time::{Duration, Instant};
+    use std::time::Instant;
     #[test]
     fn the_pad_reports_like_xpad() {
         let mut c = Controls::default();

@@ -2347,7 +2347,7 @@ fn a_game_opens_in_theater_and_game_mode() -> Result<()> {
     let made = pads.clone();
     r.desktop.shell.game.open = Some(Box::new(move || {
         made.set(made.get() + 1);
-        Ok(Box::new(Pad))
+        gamepad::player::Player::start(Box::new(Pad), std::sync::Arc::new(|| None))
     }));
     // A film is on, which the game takes over from.
     ui::shell::theater::show(r, other);

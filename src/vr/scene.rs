@@ -2,6 +2,7 @@
 //! eyes, where the hands point, and the controllers' render models.
 use super::*;
 use crate::vulkan::{Texture, Vertex};
+use std::time::Duration;
 
 /// `VRComponentProperty_IsVisible`.
 const VISIBLE: u32 = 2;
@@ -64,6 +65,18 @@ impl SceneApp {
         }
         ensure!(size[0] > 0 && size[1] > 0, "SteamVR gave no eye size");
         Ok(size)
+    }
+    /// How long the headset shows a picture. Its rate can change.
+    pub fn period(&self) -> Option<Duration> {
+        let mut error = 0;
+        let rate = unsafe {
+            self.system.GetFloatTrackedDeviceProperty?(
+                0,
+                ETrackedDeviceProperty_Prop_DisplayFrequency_Float,
+                &mut error,
+            )
+        };
+        (error == 0 && (30. ..=250.).contains(&rate)).then(|| Duration::from_secs_f32(1. / rate))
     }
     pub fn eye(&self, eye: usize) -> Result<Eye> {
         let system = self.system;

@@ -30,7 +30,6 @@ const DEAD: f32 = 0.03;
 /// The hub's dot follows the hand or stick this far, in mockup pixels.
 const NUDGE: f32 = HOLE - SLIT / 2. - 8.;
 // Linux evdev key numbers.
-const CTRL: u16 = 29;
 const C: u16 = 46;
 const V: u16 = 47;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -246,11 +245,8 @@ fn choose(r: &mut Registry, window: Option<Id>, wedge: Wedge) {
     let Some(window) = window else {
         return;
     };
-    let time = (r.desktop.now * 1000.) as u32;
     r.command(Command::Focus(Some(window)));
-    for (key, down) in [(CTRL, true), (key, true), (key, false), (CTRL, false)] {
-        r.command(Command::Key(key, down, time))
-    }
+    keyboard::tap(r, key, Some(keyboard::CTRL))
 }
 pub fn update(s: &mut Shell, now: f32) {
     let state = &mut s.radial;
@@ -468,7 +464,7 @@ mod tests {
             rig.r.commands.front(),
             Some(Command::Focus(Some(7)))
         ));
-        assert_eq!(rig.keys(), [CTRL, C]);
+        assert_eq!(rig.keys(), [keyboard::CTRL, C]);
         // Over nothing with nothing focused, they do nothing. The stick
         // picks Paste here, pushed right.
         rig.b(1, false);

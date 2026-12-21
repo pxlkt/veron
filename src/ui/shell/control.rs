@@ -71,7 +71,7 @@ impl Page {
         match self {
             Self::Home => "",
             Self::Environment => "Environment",
-            Self::Captures => "Capture cards",
+            Self::Captures => "Captures",
             Self::Apps => "Calls and threads",
             Self::Dictation => "Dictation",
         }

@@ -16,6 +16,7 @@ mod icons;
 mod input;
 mod layout;
 mod link;
+mod pace;
 mod registry;
 mod scene;
 #[cfg(test)]
@@ -99,9 +100,13 @@ fn main() -> Result<()> {
         app.server.registry.desktop.shell.game.load(path)
     }
     app.server.registry.desktop.shell.dictation.spawn = Some(dictation::worker::spawn);
-    app.server.registry.desktop.shell.game.open = Some(Box::new(|| {
-        Ok(Box::new(gamepad::uinput::Device::new()?) as Box<dyn gamepad::Device>)
-    }));
+    if let Some(h) = &app.backend.headset {
+        let controllers = h.controllers.pad();
+        app.server.registry.desktop.shell.game.open = Some(Box::new(move || {
+            let device = gamepad::uinput::Device::new()?;
+            gamepad::player::Player::start(Box::new(device), controllers.clone())
+        }))
+    }
     let mut child = args
         .next()
         .map(|cmd| {
@@ -118,6 +123,7 @@ fn main() -> Result<()> {
         })
         .transpose()?;
     let start = Instant::now();
+    let mut pace = pace::Pace::default();
     while running.load(std::sync::atomic::Ordering::Relaxed) {
         let tick = Instant::now();
         for (request, reply) in control.iter().flat_map(|c| c.requests()) {
@@ -142,15 +148,17 @@ fn main() -> Result<()> {
         {
             child = None;
         }
-        let pace = if headless || app.present { FRAME } else { AWAY };
-        std::thread::sleep(pace.saturating_sub(tick.elapsed()));
+        let next = if headless || app.present {
+            pace.next(tick, Instant::now(), app.beat())
+        } else {
+            tick + AWAY
+        };
+        std::thread::sleep(next.saturating_duration_since(Instant::now()));
     }
     Ok(())
 }
 
-/// A frame of the compositor's, and one while nobody sees them: apps keep
-/// running, and the GPU rests.
-const FRAME: Duration = Duration::from_micros(16_667);
+/// A frame while nobody sees them: apps keep running, and the GPU rests.
 const AWAY: Duration = Duration::from_millis(100);
 
 struct App {
@@ -192,6 +200,9 @@ impl App {
             h.ask()
         }
     }
+    fn beat(&self) -> Option<pace::Beat> {
+        self.backend.headset.as_ref()?.beat()
+    }
     fn standing(&self) -> Standing {
         let headless = || Standing::Out("this veron is headless".into());
         (self.backend.headset.as_ref()).map_or_else(headless, Headset::standing)
@@ -201,6 +212,9 @@ impl App {
     fn frame(&mut self, time: u32) -> Result<()> {
         let game = self.server.registry.desktop.shell.game.playing();
         let sample = (self.backend.headset.as_mut()).and_then(|h| h.poll(game));
+        if let Some(beat) = self.beat() {
+            self.server.follow(beat.period)
+        }
         let left = std::mem::replace(&mut self.present, sample.is_some()) && sample.is_none();
         self.tick(time, |server, pointer| {
             if left {
@@ -243,8 +257,8 @@ impl App {
         ui::prepare(&mut s.registry);
         s.commands();
         s.share_clipboard();
-        let headset = self.backend.headset.as_ref();
-        ui::shell::services::feedback(&mut s.registry, headset.and_then(Headset::runtime));
+        let controllers = self.backend.headset.as_ref().map(|h| &h.controllers);
+        ui::shell::services::feedback(&mut s.registry, controllers);
         self.backend.render(&s.registry, &s.imports)?;
         // The scene just described is the one a screenshot is of.
         if let Some(corners) = s.registry.desktop.shell.screenshot.request.take() {
