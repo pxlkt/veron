@@ -1,12 +1,19 @@
+use crate::themes::Themes;
 use pangocairo::cairo::{self, ImageSurface};
 use std::{
+    cell::RefCell,
     collections::{HashMap, hash_map::Entry},
     sync::{
         Arc, LazyLock, Mutex,
         mpsc::{Sender, channel},
     },
 };
-thread_local! {static CACHE:std::cell::RefCell<HashMap<String,Option<ImageSurface>>>=Default::default();}
+/// How large icons are kept.
+const SIZE: i32 = 52;
+thread_local! {
+    static CACHE: RefCell<HashMap<String, Option<ImageSurface>>> = Default::default();
+    static THEMES: RefCell<Option<Themes>> = Default::default();
+}
 pub fn icon(app: &str) -> Option<ImageSurface> {
     CACHE.with_borrow_mut(|cache| {
         cache
@@ -19,7 +26,7 @@ pub fn icon(app: &str) -> Option<ImageSurface> {
 const CAPTURE: &str = "veron-capture";
 /// A glyph on a tile, for what has no icon of its own.
 fn tile(glyph: crate::glyph::Glyph) -> Result<ImageSurface, anyhow::Error> {
-    let size = 52.;
+    let size = SIZE as f64;
     let surface = ImageSurface::create(cairo::Format::ARgb32, size as i32, size as i32)?;
     let c = cairo::Context::new(&surface)?;
     crate::chrome::round(&c, 0., 0., size, size, size * 0.24);
@@ -37,46 +44,41 @@ fn load(app: &str) -> Option<ImageSurface> {
     if app == CAPTURE {
         return tile(crate::glyph::Glyph::Hdmi).ok();
     }
-    if app.is_empty() || app.contains('/') || app.contains('\0') {
+    if app.starts_with('/') {
+        return read(app.as_ref());
+    }
+    if app.contains(['/', '\0']) {
         return None;
     }
-    let mut roots = vec![
-        "/usr/share".to_owned(),
-        "/usr/local/share".to_owned(),
-        "/var/lib/flatpak/exports/share".to_owned(),
-    ];
-    if let Ok(h) = std::env::var("HOME") {
-        roots.push(format!("{h}/.local/share"))
+    // What the app's own entry says comes first.
+    let named = crate::themes::data().into_iter().find_map(|place| {
+        let entry = place.join(format!("applications/{app}.desktop"));
+        let entry = std::fs::read_to_string(entry).ok()?;
+        Some(
+            entry
+                .lines()
+                .find_map(|l| l.strip_prefix("Icon="))?
+                .to_owned(),
+        )
+    });
+    if let Some(path) = named.as_ref().filter(|n| n.starts_with('/')) {
+        return read(path.as_ref());
     }
-    let mut names = vec![app.to_owned(), app.to_lowercase()];
-    for root in &roots {
-        if let Ok(s) = std::fs::read_to_string(format!("{root}/applications/{app}.desktop"))
-            && let Some(n) = s.lines().find_map(|l| l.strip_prefix("Icon="))
-            && !n.contains('/')
-        {
-            names.insert(0, n.into())
-        }
-    }
-    for n in names {
-        let themed = roots.iter().flat_map(|root| {
-            let dirs = ["48x48", "64x64", "128x128", "256x256", "32x32", "scalable"];
-            dirs.map(|dir| {
-                let ext = if dir == "scalable" { "svg" } else { "png" };
-                format!("{root}/icons/hicolor/{dir}/apps/{n}.{ext}")
-            })
-        });
-        // Where icons that belong to no theme are.
-        let loose = ["png", "svg"].map(|ext| format!("/usr/share/pixmaps/{n}.{ext}"));
-        for path in themed.chain(loose) {
-            if !std::path::Path::new(&path).is_file() {
-                continue;
-            }
-            if let Ok(p) = Pixbuf::from_file_at_scale(path, 52, 52, false) {
-                return convert(p);
-            }
-        }
-    }
-    None
+    let names = named
+        .into_iter()
+        .chain([app.to_owned(), app.to_lowercase()]);
+    THEMES.with_borrow_mut(|themes| {
+        let themes = themes.get_or_insert_with(|| Themes::new(SIZE as f32));
+        names.into_iter().find_map(|n| read(&themes.find(&n)?))
+    })
+}
+fn read(path: &std::path::Path) -> Option<ImageSurface> {
+    convert(gdk_pixbuf::Pixbuf::from_file_at_scale(path, SIZE, SIZE, false).ok()?)
+}
+/// Apps have come or gone: look again for the icons there were none of.
+pub fn refresh() {
+    CACHE.with_borrow_mut(|cache| cache.retain(|_, icon| icon.is_some()));
+    THEMES.with_borrow_mut(|themes| *themes = None)
 }
 
 /// A picture for the shell, decoded away from the frame.

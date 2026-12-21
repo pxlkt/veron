@@ -210,6 +210,9 @@ the others make it.
   committed a frame for it), and for the final size on release, so a slow
   client catches up instead of drowning in configures. A missing hicolor
   app icon falls back to a window glyph.
+- Apps' icons are found by the freedesktop icon theme rules (src/themes.rs):
+  the theme picked in KDE's settings or GTK's, its dark variant first, then
+  those it builds on, hicolor and /usr/share/pixmaps.
 - The interface's icons are SVG files in `assets/icons`, built into the binary
   and drawn as paths by `src/glyph.rs`: Material Symbols Rounded (filled), and
   Lucide for T3 Code's statuses, as in its sidebar. To add one, put its file

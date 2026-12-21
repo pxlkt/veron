@@ -288,7 +288,10 @@ impl Shell {
     fn poll(&mut self, now: f32) {
         while let Some(message) = self.services.as_ref().and_then(Services::receive) {
             match message {
-                Message::Apps { items } => self.launcher.apps = items,
+                Message::Apps { items } => {
+                    crate::icons::refresh();
+                    self.launcher.apps = items
+                }
                 Message::Notification(notice) => {
                     let silent = self.control.dnd || self.open.is_some();
                     self.notifications.push(notice, now, silent)

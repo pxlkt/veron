@@ -24,6 +24,7 @@ mod scene;
 mod share;
 #[cfg(test)]
 mod smoke;
+mod themes;
 mod ui;
 mod vr;
 mod vulkan;
