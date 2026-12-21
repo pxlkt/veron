@@ -1,0 +1,658 @@
+//! The now bar: pills just below the taskbar, one for each thing going on.
+//! What is on the theater screen, a call in Discord, threads in T3 Code, and
+//! whatever else plays. With nothing going on there is no bar.
+use super::{
+    services::{Access, Call, CallAction, MediaAction, Player, Status, Thread, Threads},
+    *,
+};
+/// Surfaces of the pills start with this.
+pub const KEY: &str = "now.";
+const HEIGHT: f32 = 44.;
+const RADIUS: f32 = HEIGHT / 2.;
+const GAP: f32 = 8.;
+/// It continues the taskbar's slope this far below its edge.
+const BELOW: f32 = 8.;
+/// Room at either end of a pill, and the round pictures and buttons in it.
+const END: f32 = 7.;
+const PICTURE: f32 = 30.;
+const BUTTON: f32 = 32.;
+const STEP: f32 = BUTTON + 4.;
+/// Faces overlap a little. More people than fit are a number.
+const FACE_STEP: f32 = 34.;
+const FACES: usize = 4;
+/// The bar is at most this wide, and what does not fit in one row goes in the
+/// next. Pills that fit in none are left out. The docked keyboard covers all
+/// but the first.
+const WIDEST: f32 = 960.;
+const ROWS: usize = 2;
+const ROW_STEP: f32 = HEIGHT + GAP;
+/// A thread's line in T3 Code's list, its title, and where its status is.
+const LINE: f32 = 26.;
+const TITLE: f32 = 170.;
+const STATUS: f32 = 16. + TITLE + 12.;
+const RED: [f64; 4] = [0.93, 0.26, 0.27, 0.85];
+const RED_GLASS: [f64; 4] = [0.93, 0.26, 0.27, 0.42];
+
+#[derive(Clone, Debug)]
+enum View {
+    /// What is on the theater screen, with its controls if it plays.
+    Screen {
+        app: String,
+        title: String,
+        player: Option<Player>,
+        cinema: services::Cinema,
+    },
+    Call(Call),
+    /// T3 Code's, and its icon.
+    Threads(Threads, String),
+    Player(Player),
+}
+impl View {
+    /// Tells the pills apart, from one frame to the next.
+    fn key(&self) -> String {
+        match self {
+            Self::Screen { .. } => format!("{KEY}screen"),
+            Self::Call(_) => format!("{KEY}call"),
+            Self::Threads(..) => format!("{KEY}threads"),
+            Self::Player(p) => format!("{KEY}player.{}", p.id),
+        }
+    }
+}
+struct Pill {
+    view: View,
+    show: Tween,
+    /// Its middle, along its row, and which row that is.
+    x: Tween,
+    row: Tween,
+}
+#[derive(Default)]
+pub struct State {
+    pub players: Vec<Player>,
+    pub call: Call,
+    pub threads: Threads,
+    pills: Vec<Pill>,
+}
+/// What is going on, in the order the pills stand.
+fn going_on(r: &Registry) -> Vec<View> {
+    let s = &r.desktop.shell;
+    let mut out = vec![];
+    let screen = s.theater.screen.filter(|_| s.theater.active());
+    if let Some(w) = screen.and_then(|id| r.windows.get(&id)) {
+        let (app, title) = chrome::label(w);
+        out.push(View::Screen {
+            app,
+            title: title.to_string(),
+            player: s.now.players.iter().find(|p| p.screen).cloned(),
+            cinema: s.theater.cinema.clone(),
+        })
+    }
+    if s.now.call.state != Access::Nothing {
+        out.push(View::Call(s.now.call.clone()))
+    }
+    let threads = &s.now.threads;
+    let shown = match threads.state {
+        Access::Nothing => false,
+        Access::Live => !threads.items.is_empty(),
+        Access::Locked | Access::Asking => true,
+    };
+    if shown {
+        let t3 = s
+            .launcher
+            .apps
+            .iter()
+            .find(|a| a.name.starts_with("T3 Code"));
+        let icon = t3.map_or("t3code", |a| &a.icon);
+        let mut threads = threads.clone();
+        // The docked keyboard leaves room for the first alone.
+        if s.open == Some(Panel::Keyboard) {
+            threads.items.truncate(1)
+        }
+        out.push(View::Threads(threads, icon.into()))
+    }
+    let others = s
+        .now
+        .players
+        .iter()
+        .filter(|p| !p.screen || screen.is_none());
+    out.extend(others.cloned().map(View::Player));
+    out
+}
+/// Each pill's row and middle, or nothing where there is no more room. A
+/// pill stands in the first row that has room for it, and T3 Code's, which is
+/// as tall as its threads are many, to the right of the rows.
+fn arrange(views: &[View], sizes: &[[f32; 2]]) -> Vec<Option<(usize, f32)>> {
+    let list = |v: &View| matches!(v, View::Threads(..));
+    let side: f32 = (views.iter().zip(sizes))
+        .filter(|(v, _)| list(v))
+        .map(|(_, [w, _])| w + GAP)
+        .sum();
+    let mut ends = [0.; ROWS];
+    let places: Vec<_> = (views.iter().zip(sizes))
+        .map(|(v, [w, _])| {
+            if list(v) {
+                return Some((0, 0.));
+            }
+            let row = (ends.iter()).position(|end| end + w + side <= WIDEST)?;
+            let at = ends[row] + w / 2.;
+            ends[row] += w + GAP;
+            Some((row, at))
+        })
+        .collect();
+    // The rows are centered on each other, and all of it on the taskbar.
+    let span = ends.into_iter().fold(0., f32::max);
+    let total = span + side - GAP;
+    (places.into_iter().zip(views))
+        .map(|(place, v)| {
+            let (row, at) = place?;
+            Some(if list(v) {
+                (0, (total - side + GAP) / 2.)
+            } else {
+                (row, at + (span - ends[row] - total) / 2.)
+            })
+        })
+        .collect()
+}
+/// Bring pills in for what has begun and send off those of what has ended.
+pub fn update(r: &mut Registry) {
+    let views = going_on(r);
+    let sizes: Vec<_> = views.iter().map(|v| v.draw().1).collect();
+    let places = arrange(&views, &sizes);
+    let now = r.desktop.now;
+    let pills = &mut r.desktop.shell.now.pills;
+    let mut old = std::mem::take(pills);
+    for (view, place) in views.into_iter().zip(places) {
+        let Some((row, x)) = place else { continue };
+        let row = row as f32;
+        let known = old.iter().position(|p| p.view.key() == view.key());
+        let mut pill = match known {
+            Some(i) => Pill {
+                view,
+                ..old.remove(i)
+            },
+            None => Pill {
+                view,
+                show: Tween::default(),
+                x: Tween::at(x),
+                row: Tween::at(row),
+            },
+        };
+        pill.show.toggle(now, true, PANEL, Ease::Spring);
+        pill.x.set(now, x, QUICK, Ease::Out);
+        pill.row.set(now, row, QUICK, Ease::Out);
+        pills.push(pill)
+    }
+    for mut pill in old {
+        pill.show.toggle(now, false, QUICK, Ease::Out);
+        if pill.show.value(now) > 0. {
+            pills.push(pill)
+        }
+    }
+}
+pub fn draw(d: &Desktop) -> Vec<Spec> {
+    let s = &d.shell;
+    let bar = s.bar.show.value(d.now);
+    let keyboard = s.progress(d.now, Panel::Keyboard);
+    let mut out = vec![];
+    for pill in &s.now.pills {
+        let (a, row) = (pill.show.value(d.now), pill.row.value(d.now));
+        let clear = 1. - row.min(1.) * keyboard;
+        let alpha = bar * a * clear;
+        if alpha <= 0. {
+            continue;
+        }
+        let (canvas, [_, height]) = pill.view.draw();
+        let down = taskbar::HEIGHT / 2. + BELOW * a + height / 2. + ROW_STEP * row;
+        let pose =
+            Pose(taskbar::pose(d)).translate_local(pill.x.value(d.now) * UNIT, -down * UNIT, 0.);
+        let mut spec = canvas.finish(&pill.view.key(), pose, alpha);
+        // On its way out it is no longer in the way.
+        let covered = row > 0. && s.open == Some(Panel::Keyboard);
+        if pill.show.target() == 0. || covered {
+            spec.regions.clear();
+            spec.solid = false
+        }
+        out.push(spec)
+    }
+    out
+}
+/// An empty one. Whatever is not a button is a handle, as on the taskbar.
+fn pill([w, h]: [f32; 2]) -> Canvas {
+    let mut c = Canvas::new(w, h);
+    c.hit([0., 0., w, h], RADIUS, Btn::Grip);
+    c.fill([0., 0., w, h], RADIUS, GLASS);
+    c
+}
+type Item = Box<dyn Fn(&mut Canvas)>;
+/// A pill being laid out from its left end.
+struct Row {
+    items: Vec<Item>,
+    x: f32,
+}
+impl Row {
+    fn new() -> Self {
+        Self {
+            items: vec![],
+            x: END,
+        }
+    }
+    fn put(&mut self, item: impl Fn(&mut Canvas) + 'static) {
+        self.items.push(Box::new(item))
+    }
+    /// A round button, lit in `color`.
+    fn button(&mut self, color: [f64; 4], b: Btn, glyph: Glyph, size: f32) {
+        let r = [self.x, (HEIGHT - BUTTON) / 2., BUTTON, BUTTON];
+        self.put(move |c| {
+            c.fill(r, BUTTON / 2., color);
+            c.glyph(glyph, r, size, Ink::Bright);
+            c.hit(r, BUTTON / 2., b)
+        });
+        self.x += STEP
+    }
+    /// A button with words.
+    fn words(
+        &mut self,
+        width: f32,
+        color: [f64; 4],
+        ink: Ink,
+        label: &'static str,
+        b: Option<Btn>,
+    ) {
+        let r = [self.x, (HEIGHT - BUTTON) / 2., width, BUTTON];
+        self.put(move |c| {
+            c.fill(r, BUTTON / 2., color);
+            c.label(r, label, 12.5, ink);
+            if let Some(b) = b {
+                c.hit(r, BUTTON / 2., b)
+            }
+        });
+        self.x += width + 4.
+    }
+    /// Two lines, and how far along it is under them.
+    fn lines(&mut self, width: f32, title: String, note: String, played: Option<f32>) {
+        let (x, up) = (self.x, if played.is_some() { 3. } else { 0. });
+        self.put(move |c| {
+            c.line([x, 6. - up, width, 17.], &*title, 13., Ink::Bright);
+            c.line([x, 23. - up, width, 15.], &*note, 11., Ink::Dim);
+            if let Some(played) = played {
+                c.fill([x, 37., width, 3.], 1.5, HI);
+                c.fill([x, 37., width * played, 3.], 1.5, WHITE)
+            }
+        });
+        self.x += width + 10.
+    }
+    fn icon(&mut self, app: String) {
+        let r = [self.x + 2., (HEIGHT - PICTURE) / 2., PICTURE, PICTURE];
+        self.put(move |c| c.icon(r, &app, 1.));
+        self.x += PICTURE + 12.
+    }
+    fn finish(self) -> (Canvas, [f32; 2]) {
+        let width = self.x - 4. + END;
+        let mut c = pill([width, HEIGHT]);
+        for item in self.items {
+            item(&mut c)
+        }
+        (c, [width, HEIGHT])
+    }
+}
+/// The buttons a player has: a track back and on, or ten seconds.
+fn transport(row: &mut Row, p: &Player) {
+    let press = |action| Btn::Media(p.id, action);
+    let jumps = !p.skips && p.seeks;
+    let mut button = |glyph, action| row.button(HI, press(action), glyph, 24.);
+    if p.skips {
+        button(Glyph::Previous, MediaAction::Previous)
+    } else if jumps {
+        button(Glyph::Back10, MediaAction::Back)
+    }
+    let toggle = if p.playing { Glyph::Pause } else { Glyph::Play };
+    button(toggle, MediaAction::Toggle);
+    if p.skips {
+        button(Glyph::Next, MediaAction::Next)
+    } else if jumps {
+        button(Glyph::Forward10, MediaAction::Forward)
+    }
+}
+fn clock(v: u64) -> String {
+    if v >= 3600 {
+        format!("{}:{:02}:{:02}", v / 3600, v / 60 % 60, v % 60)
+    } else {
+        format!("{}:{:02}", v / 60, v % 60)
+    }
+}
+fn played(p: &Player) -> Option<f32> {
+    (p.length > 0).then(|| (p.position as f32 / p.length as f32).min(1.))
+}
+impl View {
+    /// The pill and its size.
+    fn draw(&self) -> (Canvas, [f32; 2]) {
+        let mut row = Row::new();
+        match self {
+            Self::Screen {
+                app,
+                title,
+                player,
+                cinema,
+            } => {
+                row.icon(app.clone());
+                let (note, along) = match player.as_ref().filter(|p| p.length > 0) {
+                    Some(p) => {
+                        let times = format!("{} / {}", clock(p.position), clock(p.length));
+                        (times, played(p))
+                    }
+                    None => (app.clone(), None),
+                };
+                let title = if title.is_empty() { app } else { title };
+                row.lines(124., title.clone(), note, along);
+                if let Some(p) = player {
+                    transport(&mut row, p);
+                    if p.volume {
+                        for (glyph, action) in [
+                            (Glyph::Quieter, MediaAction::Quieter),
+                            (Glyph::Louder, MediaAction::Louder),
+                        ] {
+                            row.button(HI, Btn::Media(p.id, action), glyph, 22.)
+                        }
+                    }
+                }
+                let (color, ink, press) = match (&cinema.unavailable, cinema.active) {
+                    // The processing chain cannot run on this machine.
+                    (Some(_), _) => (HI.map(|v| v * 0.5), Ink::Dim, None),
+                    (None, true) => (MINT_GLASS, Ink::Bright, Some(Btn::Cinema)),
+                    (None, false) => (HI, Ink::Bright, Some(Btn::Cinema)),
+                };
+                row.words(104., color, ink, "Cinema sound", press);
+                row.words(50., HI, Ink::Bright, "Exit", Some(Btn::Exit))
+            }
+            Self::Player(p) => {
+                if p.art.is_empty() {
+                    row.icon(p.icon.clone())
+                } else {
+                    let r = [row.x + 2., (HEIGHT - PICTURE) / 2., PICTURE, PICTURE];
+                    let (art, icon) = (p.art.clone(), p.icon.clone());
+                    row.put(move |c| {
+                        if !c.art(r, 7., &art, 1.) {
+                            c.icon(r, &icon, 1.)
+                        }
+                    });
+                    row.x += PICTURE + 12.
+                }
+                let title = if p.title.is_empty() { &p.app } else { &p.title };
+                let note = if p.artist.is_empty() {
+                    &p.app
+                } else {
+                    &p.artist
+                };
+                row.lines(116., title.clone(), note.clone(), played(p));
+                transport(&mut row, p)
+            }
+            Self::Call(call) => draw_call(&mut row, call),
+            Self::Threads(threads, icon) => {
+                if threads.state == Access::Live {
+                    return list(&threads.items);
+                }
+                ask(
+                    &mut row,
+                    icon,
+                    "T3 Code",
+                    "Threads",
+                    threads.state,
+                    Btn::Threads,
+                )
+            }
+        }
+        row.finish()
+    }
+}
+/// An app that has yet to let veron see what goes on in it.
+fn ask(row: &mut Row, icon: &str, app: &str, note: &str, state: Access, connect: Btn) {
+    row.icon(icon.into());
+    if state == Access::Asking {
+        row.lines(128., app.into(), format!("Allow it in {app}"), None)
+    } else {
+        row.lines(72., app.into(), note.into(), None);
+        row.words(76., HI, Ink::Bright, "Connect", Some(connect))
+    }
+}
+const AMBER: [f64; 4] = [1., 0.727, 0., 1.];
+const BLUE: [f64; 4] = [0.317, 0.635, 1., 1.];
+/// T3 Code's own word and dark theme color for a status, and its icon.
+fn dress(status: Status) -> (&'static str, Glyph, [f64; 4]) {
+    match status {
+        Status::Approval => ("Approval", Glyph::ThreadApproval, AMBER),
+        Status::Input => ("Input", Glyph::ThreadInput, [0.640, 0.702, 1., 1.]),
+        Status::Failed => ("Failed", Glyph::ThreadFailed, [1., 0.392, 0.403, 1.]),
+        Status::Preparing => ("Setting up", Glyph::ThreadWorking, BLUE),
+        Status::Working => ("Working", Glyph::ThreadWorking, BLUE),
+        Status::Waiting => ("Waiting", Glyph::ThreadWaiting, [0.639, 0.639, 0.639, 1.]),
+        Status::Woke => ("Woke", Glyph::ThreadWoke, AMBER),
+        Status::Done => ("Done", Glyph::ThreadDone, [0., 0.832, 0.573, 1.]),
+    }
+}
+/// Threads one below the other, as in T3 Code's sidebar.
+fn list(threads: &[Thread]) -> (Canvas, [f32; 2]) {
+    let size = [STATUS + 94., threads.len() as f32 * LINE + HEIGHT - LINE];
+    let mut c = pill(size);
+    for (i, thread) in threads.iter().enumerate() {
+        let y = (HEIGHT - LINE) / 2. + i as f32 * LINE;
+        let (label, glyph, color) = dress(thread.status);
+        c.line([16., y, TITLE, LINE], &*thread.title, 13., Ink::Bright);
+        c.glyph(glyph, [STATUS, y, 16., LINE], 16., Ink::Color(color));
+        c.line([STATUS + 21., y, 64., LINE], label, 12., Ink::Color(color))
+    }
+    (c, size)
+}
+fn draw_call(row: &mut Row, call: &Call) {
+    if call.state != Access::Live {
+        let connect = Btn::Call(CallAction::Connect);
+        return ask(row, "discord", "Discord", "In a call", call.state, connect);
+    }
+    // Whoever talks is among the faces shown.
+    let mut people: Vec<_> = call.people.iter().collect();
+    if people.len() > FACES {
+        people.sort_by_key(|p| !p.speaking);
+        people.truncate(FACES - 1)
+    }
+    let more = call.people.len() - people.len();
+    for person in people {
+        let r = [row.x, (HEIGHT - PICTURE) / 2., PICTURE, PICTURE];
+        let person = person.clone();
+        row.put(move |c| {
+            let a = if person.muted { 0.45 } else { 1. };
+            c.fill(r, PICTURE / 2., HI);
+            if !c.art(r, PICTURE / 2., &person.picture, a) {
+                let first = person.name.chars().next().unwrap_or('?').to_uppercase();
+                c.text(r, first.to_string(), 13.)
+            }
+            if person.speaking {
+                c.outline(r, PICTURE / 2., 2.5, MINT)
+            }
+        });
+        row.x += FACE_STEP
+    }
+    if more > 0 {
+        let r = [row.x, (HEIGHT - PICTURE) / 2., PICTURE, PICTURE];
+        row.put(move |c| {
+            c.fill(r, PICTURE / 2., HI);
+            c.text(r, format!("+{more}"), 12.)
+        });
+        row.x += FACE_STEP
+    }
+    row.x += 6.;
+    let talking: Vec<_> = (call.people.iter())
+        .filter(|p| p.speaking)
+        .map(|p| &*p.name)
+        .collect();
+    let name = if call.name.is_empty() {
+        "Call"
+    } else {
+        &call.name
+    };
+    let note = if talking.is_empty() {
+        format!("{} in call", call.people.len())
+    } else {
+        talking.join(", ")
+    };
+    row.lines(96., name.into(), note, None);
+    // Deafened, he is not heard either.
+    let silent = call.muted || call.deafened;
+    for (off, on_glyph, off_glyph, action) in [
+        (silent, Glyph::Mic, Glyph::MicOff, CallAction::Mute),
+        (
+            call.deafened,
+            Glyph::Headset,
+            Glyph::HeadsetOff,
+            CallAction::Deafen,
+        ),
+    ] {
+        let color = if off { RED_GLASS } else { HI };
+        let glyph = if off { off_glyph } else { on_glyph };
+        row.button(color, Btn::Call(action), glyph, 21.)
+    }
+    row.button(RED, Btn::Call(CallAction::Leave), Glyph::HangUp, 24.)
+}
+#[cfg(test)]
+pub mod tests {
+    use super::*;
+    use services::Person;
+    pub fn player(id: u32, screen: bool) -> Player {
+        Player {
+            id,
+            screen,
+            playing: true,
+            app: "Music".into(),
+            icon: "multimedia-audio-player".into(),
+            title: "A long song title".into(),
+            artist: "Somebody".into(),
+            position: 65,
+            length: 240,
+            skips: !screen,
+            seeks: true,
+            volume: true,
+            ..Default::default()
+        }
+    }
+    pub fn call(people: usize) -> Call {
+        Call {
+            state: Access::Live,
+            name: "General".into(),
+            people: (0..people)
+                .map(|i| Person {
+                    name: ["Ada", "Bo", "Cy", "Dee", "Eli", "Flo"][i % 6].into(),
+                    speaking: i == 1,
+                    muted: i == 2,
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
+        }
+    }
+    pub fn threads(all: &[(&str, Status)]) -> Threads {
+        Threads {
+            state: Access::Live,
+            items: (all.iter())
+                .map(|&(title, status)| Thread {
+                    title: title.into(),
+                    status,
+                })
+                .collect(),
+        }
+    }
+    /// Something of everything, for a picture.
+    pub fn stage(d: &mut Desktop) {
+        let now = &mut d.shell.now;
+        now.players = vec![player(1, true), player(2, false)];
+        now.call = call(5);
+        now.threads = threads(&[
+            ("Pick a color for the bar", Status::Input),
+            ("Penthouse bedroom", Status::Working),
+            ("Launcher tabs", Status::Done),
+        ])
+    }
+    fn shown(r: &Registry) -> Vec<String> {
+        draw(&r.desktop).into_iter().map(|s| s.key).collect()
+    }
+    fn at(r: &mut Registry, ms: u32) {
+        super::super::update(r, ms)
+    }
+    #[test]
+    fn pills_come_with_what_begins_and_go_with_what_ends() {
+        let mut r = Registry::default();
+        at(&mut r, 0);
+        at(&mut r, 1000);
+        assert!(shown(&r).is_empty());
+        r.desktop.shell.now.players = vec![player(4, false)];
+        r.desktop.shell.now.call = call(2);
+        at(&mut r, 1016);
+        at(&mut r, 2000);
+        assert_eq!(shown(&r), ["now.call", "now.player.4"]);
+        // The call ends: its pill leaves, out of the laser's way at once.
+        r.desktop.shell.now.call = Call::default();
+        at(&mut r, 2016);
+        at(&mut r, 2032);
+        let specs = draw(&r.desktop);
+        let leaving = specs.iter().find(|s| s.key == "now.call").unwrap();
+        assert!(leaving.regions.is_empty() && !leaving.solid);
+        at(&mut r, 2600);
+        assert_eq!(shown(&r), ["now.player.4"]);
+    }
+    #[test]
+    fn t3_code_shows_only_while_there_is_something_to_see() {
+        let mut r = Registry::default();
+        r.desktop.shell.now.threads = threads(&[]);
+        at(&mut r, 0);
+        at(&mut r, 1000);
+        assert!(shown(&r).is_empty());
+        r.desktop.shell.now.threads = threads(&[("Fix it", Status::Working)]);
+        at(&mut r, 1016);
+        at(&mut r, 2000);
+        assert_eq!(shown(&r), ["now.threads"])
+    }
+    #[test]
+    fn pills_stand_apart_below_the_taskbar_and_make_way_for_the_keyboard() {
+        let mut r = Registry::default();
+        r.desktop.shell.now.players = (1..9).map(|i| player(i, false)).collect();
+        r.desktop.shell.now.call = call(9);
+        r.desktop.shell.now.threads = threads(&[("a", Status::Done); 3]);
+        at(&mut r, 0);
+        at(&mut r, 1000);
+        assert!(shown(&r).contains(&"now.threads".into()));
+        let bar = taskbar::pose(&r.desktop);
+        let boxes: Vec<_> = (draw(&r.desktop).iter())
+            .map(|s| {
+                let [x, y, _] = Pose(Pose(s.pose).within(bar)).origin();
+                let [w, h] = s.size;
+                [x - w / 2., x + w / 2., y - h / 2., y + h / 2.]
+            })
+            .collect();
+        assert!(boxes.len() >= 5);
+        for (i, a) in boxes.iter().enumerate() {
+            assert!(a[3] < -taskbar::HEIGHT * UNIT / 2.);
+            assert!(a[0].abs().max(a[1]) <= WIDEST * UNIT / 2. + 1e-3);
+            for b in &boxes[..i] {
+                let apart = a[0] > b[1] || b[0] > a[1] || a[2] > b[3] || b[2] > a[3];
+                assert!(apart, "{a:?} {b:?}")
+            }
+        }
+        // The docked keyboard comes up over the second row.
+        click(&mut r, Btn::Open(Panel::Keyboard));
+        at(&mut r, 1016);
+        at(&mut r, 2000);
+        let left = draw(&r.desktop);
+        assert!(!left.is_empty() && left.len() < boxes.len());
+        let level = |s: &Spec| Pose(Pose(s.pose).within(bar)).origin()[1];
+        assert!(
+            left.iter()
+                .all(|s| (level(s) - level(&left[0])).abs() < 1e-3)
+        )
+    }
+    #[test]
+    fn a_crowded_call_shows_who_talks() {
+        let mut crowd = call(6);
+        for (i, p) in crowd.people.iter_mut().enumerate() {
+            p.speaking = i == 5
+        }
+        let (_, few) = View::Call(call(4)).draw();
+        let (_, many) = View::Call(crowd).draw();
+        assert_eq!(few, many, "it does not grow with the crowd")
+    }
+}

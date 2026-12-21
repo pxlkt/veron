@@ -1,0 +1,196 @@
+use super::tests::frame;
+use super::*;
+use crate::{
+    environment::{Clock, Film, Room},
+    geom::{Placement, Pose, ZOrder},
+    scene::{
+        Quad, View, draw,
+        tests::{eye, png, world},
+    },
+    ui::{Desktop, shell::theater::Glow},
+    vulkan::{Raster, Texture, Viewport},
+};
+#[test]
+fn the_whole_picture_is_clear_from_every_penthouse_seat() {
+    use crate::geom::{cross, dot};
+    let sub = |a: Point, b: Point| -> Point { std::array::from_fn(|i| a[i] - b[i]) };
+    for room in World::ALL.into_iter().filter(|w| w.in_penthouse()) {
+        let mesh = room.mesh();
+        let screen = room.screen();
+        let [w, h] = screen.half;
+        for (i, seat) in room.plan().seats.iter().enumerate() {
+            let hidden = mesh.chairs[i].hidden();
+            let targets = [[0., 0.], [-w, -h], [-w, h], [w, -h], [w, h]];
+            let rays = targets.map(|[x, y]| sub(Pose(screen.pose()).apply([x, y, 0.]), seat.eye));
+            for (index, triangle) in mesh.indices.as_chunks::<3>().0.iter().enumerate() {
+                if hidden.contains(&(index as u32 * 3)) {
+                    continue;
+                }
+                let [a, b, c] = triangle.map(|k| {
+                    let [x, y, z, ..] = mesh.vertices[k as usize];
+                    sub([x, y, z], seat.eye)
+                });
+                // Intersect in eye space. The edges of a large cushion can
+                // be clear of the viewer while its middle clips their head.
+                let u = sub(b, a);
+                let v = sub(c, a);
+                let normal = cross(u, v);
+                let plane = dot(normal, a);
+                let clear = |ray: Point| {
+                    let denom = dot(ray, normal);
+                    let t = plane / denom;
+                    if !(0.0..1.).contains(&t) {
+                        return true;
+                    }
+                    let p = sub(ray.map(|d| t * d), a);
+                    let x = dot(cross(p, v), normal);
+                    let y = dot(cross(u, p), normal);
+                    x < 0. || y < 0. || x + y > dot(normal, normal)
+                };
+                for ray in rays.into_iter().chain([
+                    [0., -0.16, 0.],
+                    [0., 0.16, 0.],
+                    [0.16, 0., 0.],
+                    [-0.16, 0., 0.],
+                    [0., 0., -0.16],
+                    [0., 0., 0.16],
+                ]) {
+                    assert!(
+                        clear(ray),
+                        "{room:?} seat {i} blocked along {ray:?} by {a:?} {b:?} {c:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+#[test]
+#[ignore = "requires Vulkan"]
+fn penthouse_views() -> Result<()> {
+    use std::f32::consts::{FRAC_PI_2, PI};
+    let gpu = Gpu::new()?;
+    let size = [1600, 1000];
+    let mut viewport = Viewport::new(&Raster::new(&gpu, size)?)?;
+    let mut screen = Texture::new(&gpu, [1600, 900])?;
+    screen.upload(&frame()?)?;
+    let mut film = Film::new(&gpu)?;
+    film.texture.wait()?;
+    film.update(&screen)?;
+    let export = std::env::var_os("VERON_SCENE_DIR").is_some();
+    for room in [World::Deck, World::Bedroom, World::Living] {
+        let plan = room.plan();
+        let picture = room.screen();
+        let mut sky = Clock::default().sky(&Desktop::default(), false);
+        sky.shade = 0.36;
+        sky.glow = Some(Glow {
+            amount: 0.55,
+            ..Default::default()
+        });
+        sky.room = Some(Room {
+            world: room,
+            time: 1.,
+            amount: 1.,
+            frame: sky.frame,
+            seat: None,
+            blink: 0.,
+        });
+        let frame = Pose(sky.frame);
+        let mut scene = world(
+            sky,
+            &film.image(),
+            vec![Quad {
+                image: screen.image().unwrap(),
+                place: Placement::flat(frame.then(picture.pose()), picture.half.map(|v| 2. * v)),
+                alpha: 1.,
+                order: ZOrder::Window,
+            }],
+        );
+        scene.room = Some(Arc::new(room.build(&gpu)?));
+        let [yaw, pitch, _] = picture.angles;
+        for (time, phase) in [(1., "sunset"), (0., "day"), (2., "night")] {
+            scene.sky.room.as_mut().unwrap().time = time;
+            for (i, seat) in plan.seats.iter().enumerate() {
+                if !export && i != plan.home {
+                    continue;
+                }
+                let [x, y, z] = Pose(Pose(picture.pose()).inverse()).apply(seat.eye);
+                let aim = eye([0.; 3], (-x).atan2(z), (-y).atan2(x.hypot(z)));
+                let mut views = vec![
+                    ("screen", seat.eye, yaw, pitch),
+                    ("ahead", seat.eye, yaw, -0.06),
+                    ("left", seat.eye, yaw - FRAC_PI_2, 0.),
+                    ("right", seat.eye, yaw + FRAC_PI_2, 0.),
+                    ("up", seat.eye, yaw, FRAC_PI_2),
+                    ("back", seat.eye, yaw + PI, 0.),
+                ];
+                if i == plan.home {
+                    match room {
+                        World::Bedroom => views.push(("preview", [2.62, 0.04, 6.91], 2.58, 0.31)),
+                        World::Living => views.push(("preview", [-1.44, 0.82, 9.87], -1.01, -0.17)),
+                        World::Deck => views.extend([
+                            ("outside", [-10.8, 6., -10.8], 2.45, -0.39),
+                            ("city", [-4.6, 0.4, -5.2], -0.54, 0.04),
+                        ]),
+                        _ => unreachable!(),
+                    }
+                }
+                for (label, at, turn, rise) in views {
+                    if !export && (label != "ahead" || time != 2.) {
+                        continue;
+                    }
+                    if room == World::Deck
+                        && !matches!(
+                            label,
+                            "outside" | "back" | "city" | "left" | "right" | "screen"
+                        )
+                    {
+                        continue;
+                    }
+                    scene.sky.room.as_mut().unwrap().seat = (at == seat.eye).then_some(i);
+                    let wide = match label {
+                        "city" | "outside" => 0.76,
+                        "screen" => 1.04,
+                        _ => 1.31,
+                    };
+                    let mut camera = eye(at, turn, rise);
+                    if label == "screen" {
+                        camera = Pose(camera).then(aim);
+                    }
+                    let view = View {
+                        pose: frame.then(camera),
+                        fov: [-wide, wide, wide * 0.625, -wide * 0.625],
+                    };
+                    draw(&mut viewport, &view, &scene, 0., &[], &[])?;
+                    let pixels = viewport.texture.pixels()?;
+                    png(
+                        &format!("{room:?}-{}-{phase}-{label}", i + 1),
+                        size,
+                        &pixels,
+                    )?;
+
+                    if label == "ahead" && time == 2. && std::env::var_os("VERON_FILM").is_none() {
+                        // Below the screen: the duvet or the coffee tables,
+                        // lit from overhead or from the media wall.
+                        let reflected = |rgba: &[u8]| {
+                            rgba[rgba.len() * 3 / 4..]
+                                .as_chunks::<4>()
+                                .0
+                                .iter()
+                                .map(|p| p[0] as u64 + p[1] as u64 + p[2] as u64)
+                                .sum::<u64>()
+                        };
+                        scene.sky.glow = None;
+                        draw(&mut viewport, &view, &scene, 0., &[], &[])?;
+                        let dark = reflected(&viewport.texture.pixels()?);
+                        assert!(
+                            reflected(&pixels) > dark + dark / 10,
+                            "{room:?} screen spill"
+                        );
+                        scene.sky.glow = sky.glow;
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}

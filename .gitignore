@@ -1,0 +1,9 @@
+/target
+/.vulkan-sdk
+__pycache__/
+# Mockups, renders and sound sources: too big, and not all of it is ours.
+/design
+# makepkg
+/packaging/src
+/packaging/pkg
+/packaging/*.pkg.tar.*

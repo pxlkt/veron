@@ -1,0 +1,190 @@
+//! Everything the compositor's thread does with the GPU each frame: the
+//! windows' pictures, the shell's, the environment's light, and the scene
+//! they all stand in, which the presenter draws for the headset.
+use crate::{
+    capture::Image,
+    environment::{Clock, Film, Hall, Lighting, Room, Sky, World},
+    registry::{Id, Registry},
+    scene::{Beam, Quad, Scene},
+    ui::{Backdrop, Renderer, Surface, isolate},
+    vr::headset::Headset,
+    vulkan::{Gpu, Texture},
+};
+use anyhow::Result;
+use std::{collections::BTreeMap, sync::Arc, time::Instant};
+/// The panorama that glass and drop zones blur. Nobody sees it sharp: the
+/// scene draws the environment itself. A small one for headless tests.
+const PANORAMA: [u32; 2] = [1024, 512];
+const PANORAMA_HEADLESS: [u32; 2] = [256, 128];
+/// Window textures that have content, for glass and the theater glow.
+fn films(panels: &BTreeMap<Id, Panel>) -> BTreeMap<Id, &Texture> {
+    panels
+        .iter()
+        .filter(|(_, p)| p.revision > 0)
+        .map(|(&id, p)| (id, &p.surface.texture))
+        .collect()
+}
+struct Panel {
+    surface: Surface,
+    revision: u64,
+}
+pub struct Backend {
+    panels: BTreeMap<Id, Panel>,
+    ui: Renderer,
+    /// Where the scene is drawn for the eyes. There is none in a headless
+    /// run, and veron is often out of the one there is.
+    pub headset: Option<Headset>,
+    pub gpu: Arc<Gpu>,
+    room: Option<(World, Arc<Hall>)>,
+    clock: Clock,
+    lighting: Lighting,
+    film: Film,
+    panorama: Texture,
+    /// The scene as last described.
+    scene: Option<Arc<Scene>>,
+    /// Screenshots that could not be started, to report like the rest.
+    spoiled: Vec<anyhow::Error>,
+}
+impl Backend {
+    #[cfg(test)]
+    pub fn texture(&mut self, id: Id) -> &mut Texture {
+        &mut self.panels.get_mut(&id).unwrap().surface.texture
+    }
+    /// The scene as the last frame described it.
+    #[cfg(test)]
+    pub fn world(&self) -> Arc<Scene> {
+        self.scene.clone().unwrap()
+    }
+    /// `headset` makes the way into VR, given the GPU to draw with.
+    pub fn new(headset: Option<impl FnOnce(Arc<Gpu>) -> Headset>) -> Result<Self> {
+        let gpu = Gpu::new()?;
+        let panorama = if headset.is_none() {
+            PANORAMA_HEADLESS
+        } else {
+            PANORAMA
+        };
+        Ok(Self {
+            panels: Default::default(),
+            ui: Default::default(),
+            headset: headset.map(|make| make(gpu.clone())),
+            room: None,
+            clock: Clock::default(),
+            lighting: Lighting::new(&gpu, panorama)?,
+            film: Film::new(&gpu)?,
+            panorama: Texture::new(&gpu, panorama)?,
+            scene: None,
+            spoiled: vec![],
+            gpu,
+        })
+    }
+    /// Light the panorama as the environment looks this frame.
+    fn light(&mut self, sky: &Sky, screen: Option<Id>) -> Result<()> {
+        let windows = films(&self.panels);
+        if let (Some(_), Some(screen)) = (sky.glow, screen.and_then(|id| windows.get(&id))) {
+            self.film.update(screen)?
+        }
+        self.lighting
+            .update(sky, &mut self.panorama, &self.film.texture)?;
+        Ok(())
+    }
+    pub fn render(&mut self, r: &Registry, imports: &crate::vulkan::Imports) -> Result<()> {
+        self.panels.retain(|id, _| r.windows.contains_key(id));
+        for (&id, w) in &r.windows {
+            let mut render = || -> Result<()> {
+                if !w.visible() {
+                    return Ok(());
+                }
+                let size = w.size();
+                let panel = match self.panels.entry(id) {
+                    std::collections::btree_map::Entry::Occupied(e) => e.into_mut(),
+                    std::collections::btree_map::Entry::Vacant(e) => e.insert(Panel {
+                        surface: Surface::new(&self.gpu, size)?,
+                        revision: 0,
+                    }),
+                };
+                let surface = &mut panel.surface;
+                if panel.revision != w.revision {
+                    if !surface.texture.ready()? {
+                        return Ok(());
+                    }
+                    if surface.texture.size != size {
+                        surface.texture = Texture::new(&self.gpu, size)?
+                    }
+                    surface.texture.compose(&w.layers, w.bounds.loc, imports)?;
+                    panel.revision = w.revision
+                }
+                Ok(())
+            };
+            isolate(render(), &format!("window {id}"))?
+        }
+        // The environment is lit by this frame's windows, and the UI's glass
+        // blurs both.
+        let screen = (r.desktop.shell.theater.screen)
+            .filter(|id| self.panels.get(id).is_some_and(|p| p.revision > 0));
+        let sky = self.clock.sky(&r.desktop, screen.is_some());
+        isolate(self.light(&sky, screen), "environment")?;
+        let backdrop = Backdrop {
+            sky: &self.panorama,
+            windows: films(&self.panels),
+            generation: self.lighting.generation,
+        };
+        self.ui.render(r, &self.gpu, &backdrop)?;
+        let scene = Arc::new(self.scene(r, sky)?);
+        if let Some(h) = &self.headset {
+            h.show(scene.clone())
+        }
+        self.scene = Some(scene);
+        Ok(())
+    }
+    /// The world as this frame leaves it.
+    fn scene(&mut self, r: &Registry, sky: Sky) -> Result<Scene> {
+        let d = &r.desktop;
+        let windows = r.windows.iter().filter(|(_, w)| w.visible());
+        let mut quads: Vec<_> = windows
+            .filter_map(|(id, w)| {
+                let panel = self.panels.get(id).filter(|p| p.revision > 0)?;
+                Some(Quad {
+                    image: panel.surface.texture.image()?,
+                    place: w.placement(),
+                    alpha: w.opacity * d.shell.veil(),
+                    order: w.order,
+                })
+            })
+            .collect();
+        quads.extend(self.ui.quads(r));
+        let room = match sky.room {
+            Some(Room { world, .. }) => {
+                let hall = match self.room.take() {
+                    Some((built, hall)) if built == world => hall,
+                    _ => Arc::new(world.build(&self.gpu)?),
+                };
+                Some(self.room.insert((world, hall)).1.clone())
+            }
+            None => None,
+        };
+        Ok(Scene {
+            room,
+            sky,
+            film: self.film.image(),
+            quads,
+            porthole: d.shell.porthole.seen(d.now),
+            beams: d.beams.map(|b| b.map(|(ray, length)| Beam { ray, length })),
+            aims: d.aims,
+            at: Instant::now(),
+        })
+    }
+    /// Start a screenshot of the scene this frame described, as the left
+    /// eye sees it, cropped to the frame with these corners.
+    pub fn capture(&mut self, corners: [[f32; 3]; 4]) {
+        let shot = (self.headset.as_ref().zip(self.scene.as_ref()))
+            .is_some_and(|(h, scene)| h.shoot(scene.clone(), corners));
+        if !shot {
+            self.spoiled
+                .push(anyhow::anyhow!("the headset is not tracking"))
+        }
+    }
+    /// A screenshot, once it is ready.
+    pub fn developed(&mut self) -> Option<Result<Image>> {
+        (self.spoiled.pop().map(Err)).or_else(|| self.headset.as_mut()?.developed())
+    }
+}

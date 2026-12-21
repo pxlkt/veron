@@ -1,0 +1,124 @@
+//! Moving shell surfaces by hand. A grip on any bare part of the taskbar,
+//! on a pill below it or on a panel open above it, holds the taskbar, and what is attached to
+//! it comes along. The separate keyboard and the window into the real world
+//! are held the same way, each by itself. None moves anything else.
+use super::*;
+use crate::hold::Hold;
+
+/// Face me brings a surface home that is this far from there, as an angle
+/// from the eyes.
+const ASTRAY: f32 = 0.8;
+/// And one that is this far out, or that shows the user its edge.
+const FAR: f32 = 2.;
+const EDGE_ON: f32 = 0.2;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Handle {
+    /// The taskbar and everything attached to it.
+    Taskbar,
+    /// The keyboard that stands on its own.
+    Keyboard,
+    /// The window into the real world.
+    Porthole,
+}
+impl Handle {
+    /// What a grip on the surface with this key holds.
+    pub fn of(key: &str) -> Option<Self> {
+        if key == keyboard::APART {
+            return Some(Self::Keyboard);
+        }
+        if key == porthole::KEY || key == porthole::PILL {
+            return Some(Self::Porthole);
+        }
+        let attached = key == taskbar::KEY
+            || key.starts_with(now::KEY)
+            || Panel::ALL.iter().any(|p| p.key() == key);
+        attached.then_some(Self::Taskbar)
+    }
+}
+/// A surface in the hand.
+#[derive(Clone, Copy)]
+pub struct Grab {
+    hand: usize,
+    pub handle: Handle,
+    held: Hold,
+    /// The last frame's time, for the stick.
+    time: f32,
+}
+impl Handle {
+    /// Where what it holds stands in the room.
+    fn stood(self, d: &Desktop) -> Matrix {
+        let s = &d.shell;
+        match self {
+            Self::Taskbar => d.layout.room(s.dock.at(d.now)),
+            Self::Keyboard => d.layout.room(s.keyboard.apart.at.at(d.now)),
+            Self::Porthole => s.porthole.stood(),
+        }
+    }
+    /// Stand it there. The desktop's own surfaces go with the desktop from
+    /// then on.
+    fn stand(self, d: &mut Desktop, at: Matrix) {
+        let within = Pose(at).within(d.layout.frame());
+        let s = &mut d.shell;
+        match self {
+            Self::Taskbar => s.dock.snap(within),
+            Self::Keyboard => s.keyboard.apart.at.snap(within),
+            Self::Porthole => s.porthole.stand(at),
+        }
+    }
+}
+/// Take hold of `handle` where `ray` meets it, `length` along.
+pub fn take(d: &mut Desktop, handle: Handle, hand: usize, ray: Matrix, length: f32) {
+    d.shell.grab = Some(Grab {
+        hand,
+        handle,
+        held: Hold::take(handle.stood(d), ray, length),
+        time: d.now,
+    });
+    d.cues.push((Cue::Pickup, hand, ray))
+}
+/// A held surface follows its laser until the grip lets go. Returns
+/// whether one is held, which takes the pointer from everything else.
+pub fn hold(d: &mut Desktop, sample: &Sample) -> bool {
+    let Some(mut grab) = d.shell.grab else {
+        return false;
+    };
+    let ray = sample.poses[grab.hand];
+    if !sample.grips[grab.hand] {
+        d.shell.grab = None;
+        let at = ray.unwrap_or(grab.held.pose);
+        d.cues.push((Cue::Place, grab.hand, at));
+        return true;
+    }
+    if let Some(ray) = ray {
+        let dt = (d.now - grab.time).clamp(0., 0.05);
+        let push = crate::hold::push(sample.scroll[1], dt);
+        grab.handle.stand(d, grab.held.follow(ray, push))
+    }
+    grab.time = d.now;
+    d.shell.grab = Some(grab);
+    true
+}
+/// Whether a surface that opens at `home` in the world's frame has been
+/// left at `at`, somewhere the user facing them now would not find it.
+fn astray(at: Matrix, home: Matrix) -> bool {
+    let (p, q) = (Pose(at).origin(), Pose(home).origin());
+    let (out, near) = (dot(p, p).sqrt(), dot(q, q).sqrt());
+    let off = (dot(p, q) / (out * near).max(1e-6)).clamp(-1., 1.).acos();
+    let facing = -dot(p, Pose(at).axis(2)) / out.max(1e-6);
+    off > ASTRAY || out > FAR || facing < EDGE_ON
+}
+/// The user has just been faced: what they would not find comes home.
+/// Everything else stays where they put it.
+pub fn gather(s: &mut Shell, now: f32) {
+    const STILL: Matrix = [[1., 0., 0., 0.], [0., 1., 0., 0.], [0., 0., 1., 0.]];
+    let bar = taskbar::home();
+    if astray(Pose(s.dock.target()).then(bar), bar) {
+        s.dock.set(now, STILL, PANEL, Ease::InOut)
+    }
+    let keys = keyboard::home();
+    let apart = &mut s.keyboard.apart.at;
+    if astray(apart.target(), keys) {
+        apart.set(now, keys, PANEL, Ease::InOut)
+    }
+}

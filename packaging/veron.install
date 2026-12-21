@@ -1,0 +1,7 @@
+post_install() {
+  echo 'Close SteamVR, then run "veron --install" to put veron in its library'
+  echo 'and download the speech model for dictation (730 MB).'
+}
+pre_remove() {
+  echo 'To take veron out of SteamVR too, run "veron --uninstall" before removing the package.'
+}

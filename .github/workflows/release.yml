@@ -1,0 +1,37 @@
+# Pushing a tag like v0.1.0 builds the package and publishes it, which is
+# what packaging/install.sh then installs.
+name: Release
+on:
+  push:
+    tags: ['v*']
+permissions:
+  contents: write
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    container: archlinux:base-devel
+    steps:
+      - name: Install what it is built with
+        run: |
+          printf '[multilib]\nInclude = /etc/pacman.d/mirrorlist\n' >> /etc/pacman.conf
+          pacman -Syu --noconfirm --needed git github-cli sudo
+          useradd -m build
+          echo 'build ALL=(ALL) NOPASSWD: ALL' > /etc/sudoers.d/build
+      - uses: actions/checkout@v4
+      - name: Check that the tag is the version
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          [ "$GITHUB_REF_NAME" = "v$version" ] || { echo "Cargo.toml says $version"; exit 1; }
+      - name: Build
+        run: |
+          chown -R build .
+          cd packaging
+          sudo -u build makepkg --syncdeps --noconfirm
+          mv veron-*-x86_64.pkg.tar.zst veron-x86_64.pkg.tar.zst
+          sha256sum veron-x86_64.pkg.tar.zst > veron-x86_64.pkg.tar.zst.sha256
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --generate-notes \
+            packaging/veron-x86_64.pkg.tar.zst packaging/veron-x86_64.pkg.tar.zst.sha256

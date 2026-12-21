@@ -1,0 +1,22 @@
+# veron as a service of the desktop session, so that it and the apps in it
+# belong to neither Steam nor SteamVR. scripts/steam-install.py fills in
+# @VERON@ and installs it, or the package does; it is started when wanted (`systemctl --user start
+# veron`, or the SteamVR library entry), not with the session.
+#
+# Stopping it closes every app inside.
+[Unit]
+Description=veron VR desktop
+PartOf=graphical-session.target
+After=graphical-session.target
+# One that keeps failing gives up instead of trying for ever.
+StartLimitIntervalSec=60
+StartLimitBurst=4
+
+[Service]
+ExecStart="@VERON@"
+WorkingDirectory=%h
+Restart=on-failure
+RestartSec=2
+TimeoutStopSec=20
+# The apps are in here too. One that runs out of memory goes by itself.
+OOMPolicy=continue

@@ -1,0 +1,27 @@
+#version 450
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(binding = 0, rgba8) uniform image2D target;
+layout(binding = 1) uniform sampler2D layer;
+layout(push_constant) uniform Params {
+    ivec4 rect;
+    vec4 src;
+    int transform;
+} pc;
+
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(p, pc.rect.zw))) return;
+
+    // Invert the buffer transform after applying the logical viewport.
+    vec2 uv = pc.src.xy + pc.src.zw * ((vec2(p) + 0.5) / vec2(pc.rect.zw));
+    switch (pc.transform & 3) {
+        case 1: uv = vec2(uv.y, 1.0 - uv.x); break;
+        case 2: uv = 1.0 - uv; break;
+        case 3: uv = vec2(1.0 - uv.y, uv.x); break;
+    }
+    if (pc.transform >= 4) uv.x = 1.0 - uv.x;
+    vec4 color = textureLod(layer, uv, 0.0);
+    p += pc.rect.xy;
+    if (any(lessThan(p, ivec2(0))) || any(greaterThanEqual(p, imageSize(target)))) return;
+    imageStore(target, p, color + (1.0 - color.a) * imageLoad(target, p));
+}

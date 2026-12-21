@@ -1,0 +1,142 @@
+{
+  "action_sets": [
+    {
+      "name": "/actions/desktop",
+      "usage": "leftright"
+    },
+    {
+      "name": "/actions/game",
+      "usage": "single"
+    }
+  ],
+  "actions": [
+    {
+      "name": "/actions/desktop/in/left",
+      "type": "pose",
+      "requirement": "optional"
+    },
+    {
+      "name": "/actions/desktop/in/right",
+      "type": "pose",
+      "requirement": "optional"
+    },
+    {
+      "name": "/actions/desktop/in/turn_scroll",
+      "type": "vector2",
+      "requirement": "optional"
+    },
+    {
+      "name": "/actions/desktop/in/click",
+      "type": "boolean",
+      "requirement": "optional"
+    },
+    {
+      "name": "/actions/desktop/in/voice",
+      "type": "boolean",
+      "requirement": "optional"
+    },
+    {
+      "name": "/actions/desktop/in/radial",
+      "type": "boolean",
+      "requirement": "optional"
+    },
+    {
+      "name": "/actions/desktop/in/grab",
+      "type": "boolean",
+      "requirement": "optional"
+    },
+    {
+      "name": "/actions/desktop/out/haptic",
+      "type": "vibration",
+      "requirement": "optional"
+    },
+    {
+      "name": "/actions/desktop/in/taskbar",
+      "type": "boolean",
+      "requirement": "optional"
+    },
+    {
+      "name": "/actions/game/in/left_stick",
+      "type": "vector2",
+      "requirement": "optional"
+    },
+    {
+      "name": "/actions/game/in/right_stick",
+      "type": "vector2",
+      "requirement": "optional"
+    },
+    {
+      "name": "/actions/game/in/left_stick_click",
+      "type": "boolean",
+      "requirement": "optional"
+    },
+    {
+      "name": "/actions/game/in/right_stick_click",
+      "type": "boolean",
+      "requirement": "optional"
+    },
+    {
+      "name": "/actions/game/in/left_trigger",
+      "type": "vector1",
+      "requirement": "optional"
+    },
+    {
+      "name": "/actions/game/in/right_trigger",
+      "type": "vector1",
+      "requirement": "optional"
+    },
+    {
+      "name": "/actions/game/in/left_grip",
+      "type": "boolean",
+      "requirement": "optional"
+    },
+    {
+      "name": "/actions/game/in/right_grip",
+      "type": "boolean",
+      "requirement": "optional"
+    },
+    {
+      "name": "/actions/game/in/a",
+      "type": "boolean",
+      "requirement": "optional"
+    },
+    {
+      "name": "/actions/game/in/b",
+      "type": "boolean",
+      "requirement": "optional"
+    },
+    {
+      "name": "/actions/game/in/x",
+      "type": "boolean",
+      "requirement": "optional"
+    },
+    {
+      "name": "/actions/game/in/y",
+      "type": "boolean",
+      "requirement": "optional"
+    },
+    {
+      "name": "/actions/desktop/in/face",
+      "type": "boolean",
+      "requirement": "optional"
+    }
+  ],
+  "default_bindings": [
+    {
+      "controller_type": "knuckles",
+      "binding_url": "knuckles.json"
+    },
+    {
+      "controller_type": "oculus_touch",
+      "binding_url": "oculus_touch.json"
+    },
+    {
+      "controller_type": "vive_controller",
+      "binding_url": "vive_controller.json"
+    },
+    {
+      "controller_type": "generic",
+      "binding_url": "generic.json"
+    }
+  ]
+}

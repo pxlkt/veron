@@ -1,0 +1,34 @@
+#version 450
+// Broad overlapping windows of the film. Each texel is an estimate of
+// irradiance, so a room fragment only needs one bilinear sample.
+layout(local_size_x=8,local_size_y=8) in;
+layout(binding=0,rgba8) writeonly uniform image2D target;
+layout(binding=1) uniform sampler2D picture;
+// Share a stratified 64 x 48 reduction across each group. Small highlights
+// survive the reduction without repeating the full sampling grid per texel.
+shared vec3 tiles[192];
+void main(){
+    for(int k=int(gl_LocalInvocationIndex);k<192;k+=64){
+        vec2 tile=vec2(k%16,k/16);
+        vec3 samples=vec3(0.);
+        for(int j=0;j<16;j++){
+            vec2 uv=(tile+(vec2(j%4,j/4)+.5)*.25)/vec2(16,12);
+            samples+=textureLod(picture,uv,0.).rgb;
+        }
+        tiles[k]=samples/16.;
+    }
+    barrier();
+    ivec2 i=ivec2(gl_GlobalInvocationID.xy), n=imageSize(target);
+    if(any(greaterThanEqual(i,n))) return;
+    vec2 center=(vec2(i)+.5)/vec2(n);
+    vec3 sum=vec3(0.);
+    float weight=0.;
+    for(int y=0;y<12;y++)for(int x=0;x<16;x++){
+        vec2 uv=(vec2(x,y)+.5)/vec2(16,12);
+        vec2 d=uv-center;
+        float w=exp2(-8.*dot(d,d));
+        sum+=tiles[y*16+x]*w;
+        weight+=w;
+    }
+    imageStore(target,i,vec4(sum/weight,1.));
+}

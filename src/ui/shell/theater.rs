@@ -1,0 +1,831 @@
+//! Theater mode: a fullscreen window becomes a big screen, everything else
+//! steps away and the room goes dark. Its panel picks the environment and
+//! the screen's size, curve, lights and glow.
+use super::*;
+use crate::environment::{Room, World};
+/// The screen hangs this far away and this far above the center point.
+const DEPTH: f32 = 3.2;
+const RISE: f32 = 0.34;
+/// Screen width, and how much each Size step changes it.
+const WIDTH: f32 = 5.5;
+const STEP: f32 = 0.45;
+const SIZES: std::ops::RangeInclusive<i32> = -3..=5;
+/// A curved screen spans this many degrees of a cylinder.
+const ARC: f32 = 50.;
+const ENTER: f32 = 2.;
+const EXIT: f32 = 1.3;
+const ASK_IN: f32 = 0.35;
+const ASK_OUT: f32 = 0.2;
+const CURVE_TIME: f32 = 0.8;
+const GLOW_TIME: f32 = 0.6;
+/// The other windows sink down and back as they fade.
+const SINK: [f32; 2] = [0.12, 0.4];
+/// House lights: how much of the environment is left with them down or up.
+const LIGHTS_DOWN: f32 = 0.36;
+const LIGHTS_UP: f32 = 0.78;
+const GLOW: f32 = 0.55;
+/// The glow reaches this far past the screen's edges.
+const GLOW_REACH: f32 = 1.5;
+/// Mini windows stand in an arc above the taskbar, their bottoms level,
+/// this wide and this far apart along the arc. Apps lay themselves out at
+/// `MINI_SIZE`, a small window, which is shown large.
+pub const MINI_WIDTH: f32 = 0.45;
+const MINI_PITCH: f32 = 0.47;
+pub const MINI_SIZE: [i32; 2] = [560, 350];
+const MINI_BOTTOM: f32 = -0.4;
+const MINI_BEHIND: f32 = 0.2;
+const MINI_TILT: f32 = 8.;
+/// A window pulled down from the desktop flies to its spot this long.
+const PULL: f32 = 0.6;
+/// Changing seats is a blink: this long, and dark at this share of it, when
+/// the room is swapped. Nobody is carried through the room.
+const BLINK: f32 = 0.36;
+const SHUT: f32 = 0.4;
+/// The panel: the picker and the ticket side by side.
+const PANEL: [f32; 2] = [692., 264.];
+const PICKER: f32 = 250.;
+const TICKET: f32 = 260.;
+const TILT: f32 = 10.;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Tab {
+    #[default]
+    Rooms,
+    Ambient,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Scene {
+    Ambient(Environment),
+    Room(World),
+}
+/// Where the screen's light lands on the panorama, in its UV space.
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub struct Glow {
+    pub center: [f32; 2],
+    pub extent: [f32; 2],
+    pub amount: f32,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TimeOfDay {
+    Day,
+    Sunset,
+    Night,
+}
+impl TimeOfDay {
+    fn phase(self) -> f32 {
+        self as u8 as f32
+    }
+}
+pub struct Theater {
+    daylight: Tween,
+    pub screen: Option<Id>,
+    prompt: Option<Id>,
+    asking: Tween,
+    transition: Tween,
+    /// Theater's own environment. The desktop's returns on exit.
+    pub environment: Environment,
+    room: World,
+    /// The seat taken in the room, the one before it, and the blink between
+    /// them, 0 to 1.
+    seat: [usize; 2],
+    blink: Tween,
+    immersion: Tween,
+    tab: Tab,
+    /// The taskbar has been called back with X.
+    pub menu: bool,
+    size: i32,
+    zoom: Tween,
+    curve: bool,
+    bend: Tween,
+    lights: bool,
+    house: Tween,
+    glow: bool,
+    spill: Tween,
+    pub glowing: Option<Glow>,
+    pub cinema: services::Cinema,
+    /// Mini windows: opened while in theater, or pulled down into it from
+    /// the desktop.
+    pub mini: Vec<Mini>,
+}
+pub struct Mini {
+    pub id: Id,
+    /// The size it has on the desktop, which it gets back.
+    normal: [i32; 2],
+    /// It came from the layout, and goes back to its spot there.
+    pulled: bool,
+    /// 0 at its spot on the desktop, 1 above the taskbar.
+    down: Tween,
+}
+impl Default for Theater {
+    fn default() -> Self {
+        Self {
+            screen: None,
+            prompt: None,
+            asking: Tween::default(),
+            transition: Tween::default(),
+            environment: Environment::default(),
+            room: World::Cinema,
+            daylight: Tween::at(TimeOfDay::Sunset.phase()),
+            seat: [World::Cinema.plan().home; 2],
+            blink: Tween::at(1.),
+            immersion: Tween::at(1.),
+            tab: Tab::Rooms,
+            menu: false,
+            size: 0,
+            zoom: Tween::default(),
+            curve: false,
+            bend: Tween::default(),
+            lights: false,
+            house: Tween::default(),
+            glow: true,
+            spill: Tween::at(1.),
+            glowing: None,
+            cinema: Default::default(),
+            mini: vec![],
+        }
+    }
+}
+impl Theater {
+    /// 0 on the desktop, 1 in theater.
+    pub fn amount(&self, now: f32) -> f32 {
+        self.transition.value(now)
+    }
+    /// Entering or in theater, as opposed to leaving it.
+    pub fn active(&self) -> bool {
+        self.transition.target() > 0.
+    }
+    /// The room round the viewer, who is at the origin of `frame`.
+    pub fn world(&self, now: f32, frame: Matrix) -> Option<Room> {
+        let amount = self.amount(now) * self.immersion.value(now);
+        let (seat, blink) = self.seated(now);
+        let viewer = self.room.seat_frame(seat);
+        (amount > 0.).then_some(Room {
+            world: self.room,
+            time: if self.room.in_penthouse() {
+                self.daylight.value(now)
+            } else {
+                0.
+            },
+            amount,
+            frame: Pose(frame).then(Pose(viewer).inverse()),
+            seat: Some(seat),
+            blink,
+        })
+    }
+    /// The seat the room is seen from, and how dark it is in between two.
+    fn seated(&self, now: f32) -> (usize, f32) {
+        let t = self.blink.value(now);
+        if t < SHUT {
+            (self.seat[1], t / SHUT)
+        } else {
+            (self.seat[0], (1. - t) / (1. - SHUT))
+        }
+    }
+    /// Layout windows that theater keeps out of sight and reach.
+    pub fn hides(&self, id: Id) -> bool {
+        self.screen.is_some_and(|screen| screen != id) && !self.is_mini(id)
+    }
+    pub fn is_mini(&self, id: Id) -> bool {
+        self.mini.iter().any(|m| m.id == id)
+    }
+    /// Mini windows the layout does not hold: those opened in theater.
+    pub fn floating(&self) -> Vec<Id> {
+        (self.mini.iter())
+            .filter(|m| !m.pulled)
+            .map(|m| m.id)
+            .collect()
+    }
+    /// Start turning window `id` into the screen.
+    pub fn begin(&mut self, now: f32, id: Id) {
+        self.screen = Some(id);
+        self.menu = false;
+        self.transition.toggle(now, true, ENTER, Ease::InOut)
+    }
+    fn width(&self, now: f32) -> f32 {
+        WIDTH + self.zoom.value(now) * STEP
+    }
+    pub fn house_lights(&self, now: f32) -> f32 {
+        let left = LIGHTS_DOWN + (LIGHTS_UP - LIGHTS_DOWN) * self.house.value(now);
+        1. - self.amount(now) * (1. - left)
+    }
+    pub fn click(&mut self, now: f32, b: Btn) {
+        match b {
+            Btn::Tab(tab) => self.tab = tab,
+            Btn::Scene(Scene::Ambient(e)) => {
+                self.environment = e;
+                self.immersion.toggle(now, false, CURVE_TIME, Ease::InOut)
+            }
+            Btn::Scene(Scene::Room(room)) => {
+                if self.room != room {
+                    self.seat = [room.plan().home; 2]
+                }
+                self.room = room;
+                self.immersion.toggle(now, true, CURVE_TIME, Ease::InOut)
+            }
+            Btn::TimeOfDay(time) => self.daylight.set(now, time.phase(), 1.5, Ease::InOut),
+            Btn::Seat(seat) if seat < self.room.plan().seats.len() => {
+                if seat != self.seat[0] {
+                    self.seat = [seat, self.seated(now).0];
+                    self.blink = Tween::default();
+                    self.blink.set(now, 1., BLINK, Ease::InOut)
+                }
+            }
+            Btn::Size(n) => {
+                self.size = (self.size + n).clamp(*SIZES.start(), *SIZES.end());
+                self.zoom
+                    .set(now, self.size as f32, anim::PANEL, Ease::Spring)
+            }
+            Btn::Curve => {
+                self.curve = !self.curve;
+                self.bend.toggle(now, self.curve, CURVE_TIME, Ease::InOut)
+            }
+            Btn::Lights => {
+                self.lights = !self.lights;
+                self.house.toggle(now, self.lights, GLOW_TIME, Ease::Out)
+            }
+            Btn::Glow => {
+                self.glow = !self.glow;
+                self.spill.toggle(now, self.glow, GLOW_TIME, Ease::Out)
+            }
+            _ => {}
+        }
+    }
+}
+pub fn request(r: &mut Registry, id: Id, on: bool) {
+    let now = r.desktop.now;
+    let t = &mut r.desktop.shell.theater;
+    if !on {
+        if t.screen == Some(id) {
+            exit(r)
+        } else {
+            if t.prompt == Some(id) {
+                t.asking.toggle(now, false, ASK_OUT, Ease::Out)
+            }
+            r.command(Command::Respond(id, Mode::Fullscreen, Some(false)))
+        }
+    } else if t.screen == Some(id) && t.active() {
+        r.command(Command::Respond(id, Mode::Fullscreen, Some(true)))
+    } else if t.screen.is_some() {
+        r.command(Command::Respond(id, Mode::Fullscreen, None))
+    } else {
+        let old = t.prompt.replace(id);
+        t.asking.toggle(now, true, ASK_IN, Ease::Spring);
+        if let Some(other) = old
+            && other != id
+        {
+            r.command(Command::Respond(other, Mode::Fullscreen, None))
+        }
+    }
+}
+pub fn answer(r: &mut Registry, id: Id, yes: bool) {
+    let Some(w) = r.windows.get(&id) else { return };
+    let now = r.desktop.now;
+    let s = &mut r.desktop.shell;
+    s.theater.asking.toggle(now, false, ASK_OUT, Ease::Out);
+    if !yes {
+        r.command(Command::Respond(id, Mode::Fullscreen, None));
+        return;
+    }
+    s.show(now, None);
+    s.theater.begin(now, id);
+    s.send(Request::Screen { pid: w.pid });
+    r.desktop.cues.push((Cue::TheaterEnter, 1, w.transform));
+    r.command(Command::Respond(id, Mode::Fullscreen, Some(true)));
+    r.command(Command::Focus(Some(id)));
+    r.request_size(id, OUTPUT[0], OUTPUT[1])
+}
+/// Put a window on the screen without asking, in theater already or not. What
+/// was on the screen takes its place on the desktop again.
+pub fn show(r: &mut Registry, id: Id) {
+    let now = r.desktop.now;
+    let d = &mut r.desktop;
+    let t = &mut d.shell.theater;
+    // Opened in theater, it was to stand beside the screen.
+    if let Some(i) = t.mini.iter().position(|m| m.id == id) {
+        let m = t.mini.remove(i);
+        if !m.pulled {
+            d.layout.set_size(id, m.normal)
+        }
+    }
+    // Those beside it may be on their way out, if theater was ending.
+    let mut sizes = vec![];
+    for m in &mut t.mini {
+        m.down.set(now, 1., PULL, Ease::InOut);
+        sizes.push((m.id, MINI_SIZE))
+    }
+    let asked = t.prompt.filter(|p| *p != id);
+    let before = t.screen.filter(|s| *s != id && r.windows.contains_key(s));
+    if let Some((before, size)) = before.and_then(|b| Some((b, d.layout.logical_size(b)?))) {
+        r.command(Command::Respond(before, Mode::Fullscreen, Some(false)));
+        sizes.push((before, size))
+    }
+    if let Some(asked) = asked {
+        r.command(Command::Respond(asked, Mode::Fullscreen, None))
+    }
+    for (id, [w, h]) in sizes {
+        r.request_size(id, w, h)
+    }
+    answer(r, id, true)
+}
+/// A window that opened in theater: it stands above the taskbar, laid out
+/// small. `size` is the size it opened at.
+pub fn opened(r: &mut Registry, id: Id, size: [i32; 2]) {
+    r.desktop.shell.theater.mini.push(Mini {
+        id,
+        normal: size,
+        pulled: false,
+        down: Tween::at(1.),
+    });
+    r.request_size(id, MINI_SIZE[0], MINI_SIZE[1])
+}
+/// Bring an app's windows open on the desktop down into theater beside the
+/// screen, and focus the first of them, or the screen if that is all the
+/// app has.
+pub fn pull(r: &mut Registry, ids: &[Id]) {
+    let now = r.desktop.now;
+    let t = &r.desktop.shell.theater;
+    let coming: Vec<Id> = (ids.iter().copied())
+        .filter(|&id| t.screen != Some(id) && !t.is_mini(id))
+        .collect();
+    let Some(first) = (ids.iter().copied())
+        .find(|&id| t.screen != Some(id))
+        .or(t.screen)
+    else {
+        return;
+    };
+    for &id in &coming {
+        let Some(normal) = r.desktop.layout.logical_size(id) else {
+            continue;
+        };
+        r.minimize(id, false);
+        let mut down = Tween::default();
+        down.set(now, 1., PULL, Ease::InOut);
+        r.desktop.shell.theater.mini.push(Mini {
+            id,
+            normal,
+            pulled: true,
+            down,
+        });
+        r.request_size(id, MINI_SIZE[0], MINI_SIZE[1])
+    }
+    r.command(Command::Focus(Some(first)));
+    r.arrange()
+}
+pub fn exit(r: &mut Registry) {
+    let now = r.desktop.now;
+    let s = &mut r.desktop.shell;
+    let Some(id) = s.theater.screen else { return };
+    if !s.theater.active() {
+        return;
+    }
+    s.show(now, None);
+    s.theater.menu = false;
+    s.theater.transition.toggle(now, false, EXIT, Ease::InOut);
+    s.send(Request::Screen { pid: None });
+    s.theater.cinema.active = false;
+    let at = r.windows.get(&id).map_or([[0.; 4]; 3], |w| w.transform);
+    r.desktop.cues.push((Cue::TheaterExit, 1, at));
+    // Mini windows get their own size back, and those pulled down from the
+    // desktop fly back to their spots as the room comes back.
+    let mut sizes = vec![];
+    for m in &mut r.desktop.shell.theater.mini {
+        if m.pulled {
+            m.down.set(now, 0., EXIT, Ease::InOut)
+        }
+        sizes.push((m.id, m.normal))
+    }
+    for (id, [w, h]) in sizes {
+        r.request_size(id, w, h)
+    }
+    // The layout still holds the size the window had before it went fullscreen.
+    if let Some([w, h]) = r.desktop.layout.logical_size(id) {
+        r.command(Command::Respond(id, Mode::Fullscreen, Some(false)));
+        r.request_size(id, w, h)
+    }
+}
+pub fn unmapped(r: &mut Registry, id: Id) {
+    let now = r.desktop.now;
+    let t = &mut r.desktop.shell.theater;
+    t.mini.retain(|m| m.id != id);
+    if t.prompt == Some(id) {
+        t.asking.toggle(now, false, ASK_OUT, Ease::Out)
+    }
+    if t.screen == Some(id) {
+        exit(r)
+    }
+}
+/// Finish transitions that have run out.
+pub fn update(r: &mut Registry) {
+    let d = &mut r.desktop;
+    let t = &mut d.shell.theater;
+    if t.asking.target() == 0. && t.asking.value(d.now) == 0. {
+        t.prompt = None
+    }
+    if t.screen.is_some() && !t.active() && t.amount(d.now) == 0. {
+        t.screen = None;
+        // Windows opened in theater take their place on the desktop, and
+        // those pulled down from it are back in theirs.
+        for m in t.mini.drain(..) {
+            if !m.pulled && r.windows.contains_key(&m.id) {
+                d.layout.set_size(m.id, m.normal)
+            }
+        }
+    }
+}
+/// Lay theater over the stage's arrangement: the screen flies out, the
+/// rest sinks away, and windows opened in theater line up above the taskbar.
+pub fn apply(r: &mut Registry) {
+    let d = &mut r.desktop;
+    let now = d.now;
+    d.shell.theater.glowing = None;
+    if d.shell.theater.screen.is_none() {
+        return;
+    }
+    let (s, l) = (&d.shell, &d.layout);
+    let t = &s.theater;
+    let a = t.amount(now);
+    let far = l.room(stance(0., RISE, DEPTH, 0.));
+    // The screen belongs to the room. Moving the desktop moves only
+    // the shelf and controls. Ambient mode retains the layout's screen.
+    let immersion = t.immersion.value(now);
+    let screen = t.room.screen();
+    let [half_width, half_height] = screen.half;
+    let (hall, blink) = match t.world(now, l.frame()) {
+        Some(room) => (room.frame, room.blink * room.amount),
+        None => (l.frame(), 0.),
+    };
+    let far = Pose(far).blend(Pose(hall).then(screen.pose()), immersion);
+    let shelf_alpha = s.bar.show.value(now).clamp(0., 1.) * (1. - s.dim);
+    let mut glowing = None;
+    for (&id, w) in &mut r.windows {
+        let natural = w.geometry.size.w.max(1) as f32 * M;
+        if t.screen == Some(id) {
+            w.transform = Pose(w.transform).blend(far, a);
+            let before = l.logical_size(id).map_or(natural, |v| v[0] as f32 * M);
+            // Fit the picture inside the proscenium, including 4:3 films.
+            let aspect = w.geometry.size.w as f32 / w.geometry.size.h.max(1) as f32;
+            let fit = 2. * half_width.min(half_height * aspect);
+            let target = t.width(now) + (fit - t.width(now)) * immersion;
+            let width = before + (target - before) * a;
+            w.scale = width / natural;
+            w.curve = t.bend.value(now) * a * (1. - immersion) * ARC / 360.;
+            w.opacity *= 1. - blink;
+            let amount = GLOW * a * t.spill.value(now);
+            if amount > 0. {
+                // The environment and its halo stand in the world's frame.
+                let v = Pose(Pose(w.transform).within(l.frame())).origin();
+                let distance = v[0].hypot(v[2]);
+                let height = width * w.geometry.size.h as f32 / w.geometry.size.w.max(1) as f32;
+                use std::f32::consts::{PI, TAU};
+                glowing = Some(Glow {
+                    center: [
+                        0.5 + v[0].atan2(-v[2]) / TAU,
+                        0.5 - v[1].atan2(distance) / PI,
+                    ],
+                    extent: [
+                        (width / 2.).atan2(distance) / TAU * GLOW_REACH,
+                        (height / 2.).atan2(distance) / PI * GLOW_REACH,
+                    ],
+                    amount,
+                })
+            }
+        } else if let Some(i) = t.mini.iter().position(|m| m.id == id) {
+            let m = &t.mini[i];
+            let offset = i as f32 - (t.mini.len() as f32 - 1.) / 2.;
+            let depth = taskbar::DEPTH + MINI_BEHIND;
+            let height = w.geometry.size.h as f32 * M * MINI_WIDTH / natural;
+            let shelf = s.stand(
+                d,
+                offset * MINI_PITCH / depth,
+                MINI_BOTTOM + height / 2.,
+                depth,
+                MINI_TILT,
+            );
+            // From where the stage put it on the desktop, a pulled window
+            // flies down, growing to its size above the taskbar. One opened
+            // here is placed by nothing else.
+            let k = m.down.value(now);
+            w.transform = if m.pulled {
+                Pose(w.transform).blend(shelf, k)
+            } else {
+                shelf
+            };
+            // The stage's own scale is the window's arrival and leaving.
+            w.scale *= 1. + (MINI_WIDTH / natural - 1.) * k;
+            w.opacity *= 1. - (1. - shelf_alpha) * k;
+            w.order = ZOrder::Raised;
+        } else {
+            w.transform = Pose(w.transform).translate_local(0., -SINK[0] * a, -SINK[1] * a);
+            w.opacity *= 1. - (a * 2.).min(1.)
+        }
+    }
+    d.shell.theater.glowing = glowing
+}
+/// The fullscreen prompt and the pills of windows opened in theater.
+pub fn extras(r: &Registry, out: &mut Vec<Spec>) {
+    let d = &r.desktop;
+    let t = &d.shell.theater;
+    if let Some(id) = t.prompt
+        && let Some(w) = r.windows.get(&id)
+    {
+        let (app, _) = chrome::label(w);
+        let mut c = Canvas::new(310., 126.);
+        c.fill([0., 0., 310., 126.], 20., GLASS);
+        c.icon([16., 18., 28., 28.], &app, 1.);
+        let title = format!("{app} wants to go fullscreen");
+        c.line([54., 12., 245., 22.], title, 14., Ink::Bright);
+        let note = "Theater mode takes over the view and the sound.";
+        c.line([54., 33., 245., 18.], note, 11.5, Ink::Dim);
+        c.button(
+            [16., 72., 135., 38.],
+            "Keep as window",
+            Btn::Answer(id, false),
+        );
+        c.primary(
+            [159., 72., 135., 38.],
+            "Theater mode",
+            Btn::Answer(id, true),
+        );
+        let a = t.asking.value(d.now);
+        let pose = Pose(w.transform).translate_local(0., -0.03 * (1. - a), 0.035);
+        let mut prompt = c.finish("fullscreen", pose, a);
+        if t.asking.target() == 0. {
+            prompt.regions.clear()
+        }
+        out.push(prompt)
+    }
+    for Mini { id, .. } in &t.mini {
+        if let Some(w) = r.windows.get(id)
+            && w.opacity > 0.
+        {
+            let (app, title) = chrome::label(w);
+            let mut c = Canvas::new(200., 26.);
+            c.fill([0., 0., 200., 26.], 13., GLASS);
+            c.icon([6., 4., 18., 18.], &app, 1.);
+            c.line([30., 0., 140., 26.], title, 12., Ink::Bright);
+            c.button([172., 0., 28., 26.], Glyph::Close, Btn::Close(*id));
+            let below = w.geometry.size.h as f32 * M * w.scale / 2. + chrome::PILL_GAP / 2.;
+            let pose = Pose(w.transform).translate_local(0., -below, 0.005);
+            let mut pill = c.finish(&format!("mini.{id}"), pose, w.opacity);
+            pill.owner = Some(*id);
+            out.push(pill)
+        }
+    }
+}
+pub fn draw(r: &Registry, a: f32) -> Spec {
+    let d = &r.desktop;
+    let s = &d.shell;
+    let t = &s.theater;
+    let mut c = Canvas::new(PANEL[0], PANEL[1]);
+    picker(&mut c, t);
+    c.fill([TICKET, 0., PANEL[0] - TICKET, PANEL[1]], 22., GLASS);
+    let on = |v: &Tween| Some(v.value(d.now).clamp(0., 1.));
+    if t.immersion.target() > 0. {
+        ticket(&mut c, t, d.now)
+    } else {
+        let (left, right, top, bottom) = (327., 480., 45., 136.);
+        let size = format!("{:.1} m", WIDTH + t.size as f32 * STEP);
+        control::step(
+            &mut c,
+            [left, top],
+            control::TILE[0],
+            "Size",
+            &size,
+            Btn::Size,
+        );
+        let curve = if t.curve { "Curved" } else { "Flat" };
+        control::tile(
+            &mut c,
+            [right, top],
+            "Curve",
+            curve,
+            on(&t.bend),
+            Btn::Curve,
+        );
+        let state = |v| if v { "On" } else { "Off" };
+        let lights = state(t.lights);
+        control::tile(
+            &mut c,
+            [left, bottom],
+            "Room lights",
+            lights,
+            on(&t.house),
+            Btn::Lights,
+        );
+        let glow = state(t.glow);
+        control::tile(
+            &mut c,
+            [right, bottom],
+            "Screen glow",
+            glow,
+            on(&t.spill),
+            Btn::Glow,
+        );
+    }
+    c.finish(
+        Panel::Theater.key(),
+        s.above(d, Panel::Theater, PANEL[1], TILT),
+        a,
+    )
+}
+/// Top left: theater environments, as Rooms and Ambient tabs.
+fn picker(c: &mut Canvas, t: &Theater) {
+    c.fill([0., 0., PICKER, PANEL[1]], 22., GLASS);
+    let card = |i: usize| {
+        [
+            14. + (i % 2) as f32 * 114.,
+            38. + (i / 2) as f32 * 74.,
+            108.,
+            52.,
+        ]
+    };
+    let name = |[x, y, w, h]: Rect| [x, y + h, w, 20.];
+    for (i, (tab, label)) in [(Tab::Rooms, "Rooms"), (Tab::Ambient, "Ambient")]
+        .into_iter()
+        .enumerate()
+    {
+        let r = [10. + i as f32 * 70., 5., 66., 27.];
+        if t.tab == tab {
+            c.fill(r, 10., HI)
+        }
+        c.text(r, label, 13.);
+        c.hit(r, 10., Btn::Tab(tab))
+    }
+    match t.tab {
+        Tab::Ambient => {
+            for (i, e) in Environment::ALL.into_iter().enumerate() {
+                c.preview(card(i), e);
+                if t.immersion.target() == 0. && t.environment == e {
+                    c.ring(card(i))
+                }
+                c.text(name(card(i)), e.name(), 11.);
+                c.hit(card(i), BUTTON_RADIUS, Btn::Scene(Scene::Ambient(e)))
+            }
+        }
+        Tab::Rooms => {
+            for (i, room) in World::ALL.into_iter().enumerate() {
+                let [x, y, w, h] = card(i);
+                c.room_preview(card(i), room);
+                c.fill([x + w - 30., y + 6., 24., 15.], 5., GLASS);
+                c.text([x + w - 30., y + 6., 24., 15.], "3D", 9.5);
+                if t.immersion.target() > 0. && t.room == room {
+                    c.ring(card(i))
+                }
+                c.text(name([x, y, w, h]), room.name(), 11.);
+                c.hit(card(i), BUTTON_RADIUS, Btn::Scene(Scene::Room(room)))
+            }
+        }
+    }
+}
+/// Top right in a room: a booking ticket. The room's own plan, with its
+/// screen up, on which a seat is taken by pressing it, and a stub.
+fn ticket(c: &mut Canvas, t: &Theater, now: f32) {
+    const PLAN: Rect = [TICKET + 28., 30., 232., 222.];
+    let plan = t.room.plan();
+    let left = TICKET + 14.;
+    let title = format!("{} · Pick a seat", t.room.name());
+    c.line([left, 8., 250., 16.], title, 11.5, Ink::Dim);
+    // Rotate the plan to put the screen at the top, even on a side wall.
+    let (sin, cos) = t.room.screen().angles[0].sin_cos();
+    let rotate = |[x, z]: [f32; 2]| [cos * x + sin * z, cos * z - sin * x];
+    let axis = |i: usize| plan.outline.iter().map(move |&p| rotate(p)[i]);
+    let low: [f32; 2] = std::array::from_fn(|i| axis(i).fold(f32::INFINITY, f32::min));
+    let high: [f32; 2] = std::array::from_fn(|i| axis(i).fold(f32::NEG_INFINITY, f32::max));
+    let scale = (PLAN[2] / (high[0] - low[0])).min(PLAN[3] / (high[1] - low[1]));
+    let spot = |point| {
+        let [x, z] = rotate(point);
+        [
+            PLAN[0] + PLAN[2] / 2. + (x - (low[0] + high[0]) / 2.) * scale,
+            PLAN[1] + (z - low[1]) * scale,
+        ]
+    };
+    let on = |line: &[[f32; 2]]| line.iter().map(|&p| spot(p)).collect::<Vec<_>>();
+    let walls = on(&plan.outline);
+    c.shape(walls.clone(), [1., 1., 1., 0.04]);
+    let mut path: Vec<_> = walls.into_iter().map(Seg::Line).collect();
+    path.push(Seg::Close);
+    c.stroke(path, 1.5, [1., 1., 1., 0.3]);
+    c.shape(on(&plan.stage), HI);
+    let picture = t.room.screen();
+    let screen = [-1., 1.].map(|side| {
+        let [x, _, z] = Pose(picture.pose()).apply([side * picture.half[0], 0., 0.]);
+        Seg::Line(spot([x, z]))
+    });
+    c.stroke(screen.to_vec(), 2.5, [1., 0.85, 0.6, 0.9]);
+    let mut row = None;
+    for (i, seat) in plan.seats.iter().enumerate() {
+        let shape = on(&seat.shape);
+        let of = |i: usize, pick: fn(f32, f32) -> f32| {
+            shape.iter().map(|p| p[i]).reduce(pick).unwrap_or_default()
+        };
+        let [x, y] = [of(0, f32::min), of(1, f32::min)];
+        let size = [of(0, f32::max) - x, of(1, f32::max) - y];
+        if row.replace(seat.row) != Some(seat.row) {
+            let at = [PLAN[0] - 16., y, 12., size[1]];
+            c.label(at, seat.row.to_string(), 9.5, Ink::Dim)
+        }
+        let color = if t.seat[0] == i {
+            WHITE
+        } else {
+            [1., 1., 1., 0.24]
+        };
+        c.shape(shape, color);
+        c.hit([x, y, size[0], size[1]], 3., Btn::Seat(i))
+    }
+    let (stub, top) = (561., 22.);
+    c.fill([stub - 16., 14., 2., PANEL[1] - 28.], 1., HI);
+    let seat = &plan.seats[t.seat[0]];
+    for (x, label, value) in [
+        (stub, "Row", seat.row.to_string()),
+        (stub + 58., "Seat", seat.number.to_string()),
+    ] {
+        c.line([x, top, 44., 16.], label, 11.5, Ink::Dim);
+        c.line([x, top + 18., 52., 42.], value, 34., Ink::Bright)
+    }
+    if t.room.in_penthouse() {
+        for (i, (time, label)) in [
+            (TimeOfDay::Day, "Day"),
+            (TimeOfDay::Sunset, "Sunset"),
+            (TimeOfDay::Night, "Night"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let rect = [stub, 79. + i as f32 * 27., 121., 25.];
+            let selected = t.daylight.target() == time.phase();
+            c.fill(rect, 10., if selected { MINT_GLASS } else { HI });
+            if selected {
+                c.fill([stub + 10., rect[1] + 9., 7., 7.], 3.5, MINT);
+            }
+            c.text(rect, label, 12.);
+            c.hit(rect, 10., Btn::TimeOfDay(time));
+        }
+    }
+    for (i, (label, on, b)) in [
+        ("Room lights", &t.house, Btn::Lights),
+        ("Screen glow", &t.spill, Btn::Glow),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let r = [stub, 166. + i as f32 * 44., 121., 36.];
+        c.fill(r, BUTTON_RADIUS, HI);
+        c.line([r[0] + 9., r[1], 72., r[3]], label, 11.5, Ink::Bright);
+        c.switch(r[0] + 84., r[1] + 9., on.value(now).clamp(0., 1.));
+        c.hit(r, BUTTON_RADIUS, b)
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn face_me_keeps_the_picture_and_pointer_in_the_resting_view() {
+        use crate::{geom::Placement, layout::Facing};
+        let mut t = Theater::default();
+        t.begin(0., 1);
+        for world in World::ALL {
+            t.click(3., Btn::Scene(Scene::Room(world)));
+            let screen = world.screen();
+            let head = Pose::aimed([0.17, 1.2, -0.1], 0.71, screen.angles[1]);
+            let frame = Facing::toward(head).unwrap().frame();
+            let room = t.world(4., frame).unwrap();
+            let picture = Pose(room.frame).then(screen.pose());
+            let in_head = Pose(Pose(picture).within(head));
+            let [x, y, z] = in_head.origin();
+            assert!(
+                x.abs() < 0.001 && z < -1. && (y / z).abs() < 0.3,
+                "{world:?}"
+            );
+            assert!(in_head.axis(1)[1] > 0.999);
+            let place = Placement::flat(picture, screen.half.map(|v| v * 2.));
+            for [u, v] in [[0., 0.], [0.91, -0.83], [-0.94, 0.85]] {
+                let [x, y, z] = in_head.apply([screen.half[0] * u, screen.half[1] * v, 0.]);
+                let ray = Pose(head).then(Pose::aimed([0.; 3], x.atan2(-z), y.atan2(x.hypot(z))));
+                let (_, hit) = place.hit(ray).unwrap();
+                assert!((hit[0] / screen.half[0] - u).abs() < 0.001);
+                assert!((hit[1] / screen.half[1] + v).abs() < 0.001);
+            }
+        }
+    }
+    #[test]
+    fn penthouse_time_eases_and_survives_room_changes() {
+        let mut t = Theater::default();
+        t.begin(0., 1);
+        let frame = crate::geom::Pose::aimed([0.; 3], 0., 0.);
+        let deck = Btn::Scene(Scene::Room(World::Deck));
+        t.click(3., deck);
+        assert_eq!(t.world(3., frame).unwrap().time, 1.);
+        t.click(3., Btn::TimeOfDay(TimeOfDay::Night));
+        let between = t.world(3.75, frame).unwrap().time;
+        assert!(between > 1. && between < 2.);
+        t.click(3.75, Btn::TimeOfDay(TimeOfDay::Day));
+        assert_eq!(t.world(3.75, frame).unwrap().time, between);
+        t.click(6., Btn::TimeOfDay(TimeOfDay::Night));
+        t.click(8., Btn::Scene(Scene::Room(World::Cinema)));
+        assert_eq!(t.world(8., frame).unwrap().time, 0.);
+        for room in [World::Bedroom, World::Living, World::Deck] {
+            t.click(9., Btn::Scene(Scene::Room(room)));
+            assert_eq!(t.world(9., frame).unwrap().time, 2.);
+        }
+    }
+}

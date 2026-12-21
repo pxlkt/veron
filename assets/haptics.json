@@ -1,0 +1,132 @@
+{
+  "_doc": "Pulse sequences for IVRInput::TriggerHapticVibrationAction. Fire each pulse with fStartSecondsFromNow=delay, fDurationSeconds=duration, fFrequency=frequency (Hz), fAmplitude=amplitude (0-1), timed from the moment the sound starts. Sound cues get one tap per struck note, found in the finished file; press has no sound and keeps its own tap. Entries marked optional are extras the app may skip.",
+  "press": {
+    "optional": false,
+    "pulses": [
+      {
+        "delay": 0.0,
+        "duration": 0.012,
+        "frequency": 230,
+        "amplitude": 0.67
+      }
+    ]
+  },
+  "tick": {
+    "optional": false,
+    "pulses": [
+      {
+        "delay": 0.0,
+        "duration": 0.008,
+        "frequency": 230,
+        "amplitude": 0.3
+      }
+    ]
+  },
+  "pickup": {
+    "optional": false,
+    "pulses": [
+      {
+        "delay": 0.002,
+        "duration": 0.014,
+        "frequency": 230,
+        "amplitude": 0.7
+      }
+    ]
+  },
+  "place": {
+    "optional": false,
+    "pulses": [
+      {
+        "delay": 0.002,
+        "duration": 0.028,
+        "frequency": 120,
+        "amplitude": 0.9
+      }
+    ]
+  },
+  "open": {
+    "optional": true,
+    "pulses": [
+      {
+        "delay": 0.002,
+        "duration": 0.028,
+        "frequency": 120,
+        "amplitude": 0.41
+      },
+      {
+        "delay": 0.078,
+        "duration": 0.014,
+        "frequency": 230,
+        "amplitude": 0.5
+      }
+    ]
+  },
+  "voice-start": {
+    "optional": false,
+    "pulses": [
+      {
+        "delay": 0.002,
+        "duration": 0.028,
+        "frequency": 120,
+        "amplitude": 0.47
+      },
+      {
+        "delay": 0.077,
+        "duration": 0.02,
+        "frequency": 184,
+        "amplitude": 0.58
+      },
+      {
+        "delay": 0.152,
+        "duration": 0.014,
+        "frequency": 230,
+        "amplitude": 0.6
+      }
+    ]
+  },
+  "voice-stop": {
+    "optional": false,
+    "pulses": [
+      {
+        "delay": 0.002,
+        "duration": 0.014,
+        "frequency": 230,
+        "amplitude": 0.52
+      },
+      {
+        "delay": 0.077,
+        "duration": 0.02,
+        "frequency": 184,
+        "amplitude": 0.6
+      },
+      {
+        "delay": 0.151,
+        "duration": 0.028,
+        "frequency": 120,
+        "amplitude": 0.58
+      }
+    ]
+  },
+  "theater-enter": {
+    "optional": true,
+    "pulses": [
+      {
+        "delay": 1.741,
+        "duration": 0.25,
+        "frequency": 70,
+        "amplitude": 0.5
+      }
+    ]
+  },
+  "theater-exit": {
+    "optional": true,
+    "pulses": [
+      {
+        "delay": 0.952,
+        "duration": 0.25,
+        "frequency": 70,
+        "amplitude": 0.5
+      }
+    ]
+  }
+}

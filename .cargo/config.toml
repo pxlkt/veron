@@ -1,0 +1,6 @@
+# The speech engine's Vulkan backend needs the Vulkan and SPIR-V headers.
+# The build adds this directory to CMake's search prefixes, so the system's
+# headers are used when it is missing; scripts/vulkan-sdk.sh fills it where
+# no packages are installed. An already set VULKAN_SDK wins.
+[env]
+VULKAN_SDK = { value = ".vulkan-sdk", relative = true, force = false }

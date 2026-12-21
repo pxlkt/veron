@@ -1,0 +1,35 @@
+#version 450
+// Lights the panorama: cross-fades two environments, shades the result, and
+// adds the theater screen's glow.
+layout(local_size_x=8,local_size_y=8) in;
+layout(binding=0,rgba8) writeonly uniform image2D target;
+layout(binding=1) uniform sampler2D scene;
+layout(binding=2) uniform sampler2D previous;
+layout(binding=3) uniform sampler2D film;
+layout(push_constant) uniform Params {
+    float shade, fade, glow, room;
+    // Screen center and glow reach, in panorama UV.
+    vec2 center, extent;
+    float timeOfDay;
+} p;
+#include "glow.glsl"
+void main(){
+    ivec2 i=ivec2(gl_GlobalInvocationID.xy), n=imageSize(target);
+    if(any(greaterThanEqual(i,n))) return;
+    vec2 uv=(vec2(i)+.5)/vec2(n);
+    vec3 col=mix(texelFetch(previous,i,0).rgb,texelFetch(scene,i,0).rgb,p.fade)*p.shade;
+    vec3 tint=vec3(.22,.066,.08)*p.shade;
+    float spill=.24;
+    if(p.timeOfDay>=0.){
+        float night=smoothstep(.25,1.75,p.timeOfDay);
+        tint=mix(mix(vec3(.33,.44,.58),vec3(.48,.26,.27),min(1.,p.timeOfDay)),
+                 vec3(.068,.079,.17),max(0.,p.timeOfDay-1.))*p.shade;
+        spill*=night;
+    }
+    if(p.glow>0.){
+        if(p.room<1.)col+=screenGlow(film,uv,p.center,p.extent,p.glow);
+        tint+=textureLod(film,vec2(.5),0.).rgb*p.glow*spill;
+    }
+    col=mix(col,tint,p.room);
+    imageStore(target,i,vec4(col,1.));
+}

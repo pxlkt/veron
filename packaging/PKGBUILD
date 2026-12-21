@@ -1,0 +1,37 @@
+# Packages the checkout it is in: run `makepkg -si` here.
+pkgname=veron
+pkgver=$(sed -n 's/^version = "\(.*\)"/\1/p' "$startdir/../Cargo.toml" | head -1)
+pkgrel=1
+pkgdesc='A desktop environment for VR'
+arch=(x86_64)
+license=(MIT Apache-2.0 ISC OFL-1.1)
+depends=(cairo curl fontconfig gcc-libs gdk-pixbuf2 glib2 glibc libpulse libxkbcommon pango
+         pipewire pipewire-audio pipewire-pulse python python-gobject steam swh-plugins vulkan-icd-loader
+         xdg-utils xorg-xwayland)
+makedepends=(clang cmake rust shaderc spirv-headers vulkan-headers)
+options=(!lto !debug)
+install=veron.install
+
+build() {
+  cd "$startdir/.."
+  CARGO_TARGET_DIR="$srcdir/target" cargo build --release --locked
+}
+
+package() {
+  cd "$startdir/.."
+  local share="$pkgdir/usr/share/veron"
+  install -Dm755 "$srcdir/target/release/veron" "$pkgdir/usr/bin/veron"
+  install -Dm644 -t "$share/actions" actions/*.json
+  install -Dm644 -t "$share/assets" assets/gsf.woff2 assets/haptics.json
+  install -Dm644 -t "$share/assets/steam" assets/steam/*.png
+  install -Dm644 -t "$share/services" services/{audio,desktop,discord,media,notices,pictures,steam,t3}.py \
+    services/cinema.conf services/room.wav
+  install -Dm755 -t "$share/scripts" scripts/steam-install.py scripts/speech.py scripts/steam-launch.sh
+  install -dm755 "$pkgdir/usr/lib/systemd/user"
+  sed 's|@VERON@|/usr/bin/veron|' scripts/veron.service >"$pkgdir/usr/lib/systemd/user/veron.service"
+  chmod 644 "$pkgdir/usr/lib/systemd/user/veron.service"
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/veron/LICENSE"
+  install -Dm644 assets/gsf-OFL.txt "$pkgdir/usr/share/licenses/veron/GoogleSansFlex-OFL.txt"
+  install -Dm644 assets/icons/material/LICENSE "$pkgdir/usr/share/licenses/veron/MaterialSymbols-Apache.txt"
+  install -Dm644 assets/icons/lucide/LICENSE "$pkgdir/usr/share/licenses/veron/Lucide-ISC.txt"
+}

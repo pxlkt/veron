@@ -1,0 +1,34 @@
+#version 450
+layout(local_size_x=8,local_size_y=8) in;
+layout(binding=0,rgba8) writeonly uniform image2D target;
+layout(binding=1) uniform sampler2D sky;
+layout(push_constant) uniform Params {
+    vec2 size;
+    float shade;
+    // The zone in the panorama's frame: the rows of its 3x4 pose.
+    vec4 pose[3];
+} pc;
+void main(){
+    ivec2 pixel=ivec2(gl_GlobalInvocationID.xy), n=imageSize(target);
+    if(any(greaterThanEqual(pixel,n)))return;
+    vec2 p=((vec2(pixel)+.5)/vec2(n)-.5)*pc.size;
+    float r=min(.045,min(pc.size.x,pc.size.y)*.5);
+    float edge=length(max(abs(p)-pc.size*.5+r,0.))-r;
+    float mask=1.-smoothstep(-.003,0.,edge);
+    // Where this point of the zone is seen from the middle of the desktop,
+    // however the zone is tilted.
+    vec4 local=vec4(p.x,-p.y,0.,1.);
+    vec3 at=vec3(dot(pc.pose[0],local),dot(pc.pose[1],local),dot(pc.pose[2],local));
+    vec2 uv=vec2(fract(.5+atan(at.x,-at.z)/6.2831853),
+                 .5-atan(at.y,length(at.xz))/3.14159265);
+    vec3 col=vec3(0.);
+    float sum=0.;
+    for(int x=-3;x<=3;x++)for(int y=-3;y<=3;y++){
+        vec2 d=vec2(x,y);
+        float weight=exp(-.24*dot(d,d));
+        col+=weight*textureLod(sky,uv+d*vec2(.004,.008),0.).rgb;
+        sum+=weight;
+    }
+    // Replace most of the background with a blurred copy, retaining translucency.
+    imageStore(target,pixel,mask*vec4(col/sum*(.9-pc.shade),.9));
+}

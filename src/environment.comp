@@ -1,0 +1,22 @@
+#version 450
+// The environment as an equirectangular panorama, or as a square thumbnail
+// looking at each scene's point of interest.
+layout(local_size_x=8,local_size_y=8) in;
+layout(binding=0,rgba8) writeonly uniform image2D target;
+layout(push_constant) uniform Params {float seconds; uint scene; uint thumbnail;} pc;
+#include "environment.glsl"
+void main(){
+    ivec2 pixel=ivec2(gl_GlobalInvocationID.xy), n=imageSize(target);
+    if(any(greaterThanEqual(pixel,n)))return;
+    vec2 uv=(vec2(pixel)+.5)/vec2(n);
+    uv.y=1.-uv.y;
+    vec2 angles=(uv-.5)*vec2(TAU,PI);
+    if(pc.thumbnail==1){
+        vec2 p=(uv-.5)*2.;
+        vec2 focus=pc.scene==2?vec2(.68,.37):pc.scene==1?vec2(-.24,.35):vec2(.36,.12);
+        angles=pc.scene==0?p*(PI/3.):focus+atan(p*1.09);
+    }
+    float az=angles.x,el=angles.y;
+    vec3 d=vec3(sin(az)*cos(el),sin(el),-cos(az)*cos(el));
+    imageStore(target,pixel,vec4(environment(pc.scene,d,pc.seconds),1.));
+}
