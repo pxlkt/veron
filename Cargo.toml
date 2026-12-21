@@ -24,3 +24,5 @@ wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client", "staging"] }
 # Pinned: the speech models are converted for this release.
 transcribe-cpp = { version = "=0.6.0", default-features = false, features = ["vulkan"] }
+pulldown-cmark = { version = "0.13.6", default-features = false }
+pango = { version = "0.21", features = ["v1_50"] }

@@ -123,6 +123,7 @@ def main():
         "media": media.action,
         "call": discord.action,
         "threads": lambda arg: threads.connect(),
+        "thread": threads.open,
         "cinema": audio.cinema,
         "positions": audio.place,
         "dictating": microphones.dictating,

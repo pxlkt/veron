@@ -27,7 +27,7 @@ const WEDGE_CORNER: f64 = 14.;
 const GLOW: (i32, f64, f64) = (4, 5., 0.05);
 /// The size of a button's glyph for each pixel its text would have.
 const GLYPH: f32 = 1.55;
-const FONT: &str = "Google Sans Flex";
+pub const FONT: &str = "Google Sans Flex";
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Weight {
     Medium,
@@ -112,6 +112,8 @@ enum Item {
     Glyph(Glyph, Rect, f32, Ink),
     /// One of the radial menu's wedges, lit by this much.
     Wedge([f32; 2], radial::Wedge, f32),
+    /// The part of a page this far down it that its place has room for.
+    Page(Rect, Arc<talk::Page>, f32),
     /// What follows is drawn only inside this rectangle, or everywhere.
     Clip(Option<Rect>),
 }
@@ -215,12 +217,12 @@ impl Canvas {
         })
     }
     /// A line that keeps its end in view as it grows.
-    pub fn tail(&mut self, rect: Rect, text: impl Into<String>, px: f32) {
+    pub fn tail(&mut self, rect: Rect, text: impl Into<String>, px: f32, ink: Ink) {
         self.items.push(Item::Text {
             rect,
             text: text.into(),
             px,
-            ink: Ink::Bright,
+            ink,
             align: Align::End,
             weight: Weight::Medium,
         })
@@ -281,6 +283,10 @@ impl Canvas {
             Mark::Text(text) => self.label(r, text, px, ink),
             Mark::Glyph(glyph) => self.glyph(glyph, r, px * GLYPH, ink),
         }
+    }
+    /// The part of `page` from `down` it that `r` has room for.
+    pub fn page(&mut self, r: Rect, page: &Arc<talk::Page>, down: f32) {
+        self.items.push(Item::Page(r, page.clone(), down))
     }
     pub fn wedge(&mut self, center: [f32; 2], wedge: radial::Wedge, lit: f32) {
         self.items.push(Item::Wedge(center, wedge, lit))
@@ -380,6 +386,12 @@ impl Canvas {
             }
             match item {
                 Item::Clip(r) => clip = *r,
+                Item::Page(r, page, down) => {
+                    let [x, y, w, h] = r.map(f64::from);
+                    c.rectangle(x, y, w, h);
+                    c.clip();
+                    page.draw(&c, *r, *down)?
+                }
                 Item::Glyph(glyph, r, size, ink) => {
                     let [x, y, w, h] = r.map(f64::from);
                     ink.set(&c);

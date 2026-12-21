@@ -187,7 +187,7 @@ class DiscordTest(unittest.TestCase):
 
 class FakeT3(BaseHTTPRequestHandler):
     """T3's sign-in and thread list, as its server does them."""
-    threads, revoked, challenge = [], False, None
+    threads, items, reads, revoked, challenge = [], [], [], False, None
 
     def log_message(self, *_):
         pass
@@ -220,7 +220,10 @@ class FakeT3(BaseHTTPRequestHandler):
         if "id" not in message:
             return self.answer("", 202)
         if message["params"]["name"] == "t3_thread_read":
-            answer = dict(thread=dict(pendingRequestCount=1))
+            self.reads.append(message["params"]["arguments"])
+            answer = dict(thread=dict(pendingRequestCount=1, activeRunId="r2"), items=fake.items, recentRuns=[
+                dict(runId="r1", startedAt="2026-12-20T11:00:00.000Z"),
+                dict(runId="r2", startedAt="2026-12-20T12:00:00.000Z")])
         else:
             answer = dict(threads=fake.threads)
         result = dict(content=[dict(type="text", text=json.dumps(answer))])
@@ -275,7 +278,7 @@ class ThreadsTest(unittest.TestCase):
         up = [thread(i, "completed", "2026-12-20T09:00:00.000Z") for i in ("timer", "by hand")]
         now = up + [asleep("still", later)]
         snoozes.look(now, NOON + 5)
-        self.assertEqual(t3.going_on(now, NOON + 5, snoozes.woke), [dict(title="timer", status="woke")])
+        self.assertEqual(t3.going_on(now, NOON + 5, snoozes.woke), [dict(id="timer", title="timer", status="woke")])
         snoozes.look(now, NOON + 60)
         self.assertEqual(list(snoozes.woke), ["timer"])
         # Running again, it has been seen to.
@@ -318,10 +321,26 @@ class ThreadsTest(unittest.TestCase):
         threads.connect()
         threads.look()
         self.assertEqual([s["state"] for s in said], ["locked", "asking", "live"])
-        self.assertEqual(said[-1]["items"], [dict(title="Fix it", status="working")])
+        self.assertEqual(said[-1]["items"], [dict(id="Fix it", title="Fix it", status="working")])
         Fake.threads = [thread("Fix it", "running", waitingForInput=True)]
         threads.look()
-        self.assertEqual(said[-1]["items"], [dict(title="Fix it", status="approval")])
+        self.assertEqual(said[-1]["items"], [dict(id="Fix it", title="Fix it", status="approval")])
+        # Open, its messages are told, the oldest first, and again when they change.
+        def message(position, kind, text, **more):
+            return dict(position=position, type=kind, text=text, **more)
+        Fake.items = [message(9, "assistant_message", "On it", textTruncated=True),
+                      message(4, "user_message", "Fix it"), message(6, "command_execution", "$ ls"),
+                      message(7, "assistant_message", None)]
+        count = len(said)
+        threads.look_in()
+        self.assertEqual(len(said), count, "nothing is open")
+        threads.open("Fix it")
+        threads.look_in()
+        threads.look_in()
+        self.assertEqual(len(said), count + 1)
+        self.assertEqual(said[-1], dict(id="Fix it", since=NOON, items=[
+            dict(mine=True, text="Fix it"), dict(mine=False, text="On it…")]))
+        self.assertEqual(Fake.reads[-1]["threadId"], "Fix it")
         self.assertEqual(t3.FILE.stat().st_mode & 0o777, 0o600)
         Fake.revoked = True
         with self.assertRaises(t3.Refused):

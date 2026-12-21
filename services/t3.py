@@ -4,6 +4,9 @@ T3 lets any local app read its threads once the user agrees, by OAuth: veron
 opens T3's approval page when they press Connect in the control panel, and keeps the
 token in FILE. It asks only to read. The token lasts a month, or until it is
 revoked in T3, and then the control panel offers Connect again.
+
+The now bar shows a few threads, and the latest messages of the one the user
+has open there.
 """
 import base64
 import hashlib
@@ -26,6 +29,11 @@ FILE = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state") / 
 SCOPE = "orchestration:read"
 PROTOCOL = "2025-06-18"
 INTERVAL = 4
+# How often a thread that is open is read, and how much of it: so many
+# messages, and so many characters of each.
+READING = 1.5
+MESSAGES = 12
+LONGEST = 8000
 # How long the approval page is waited for.
 PATIENCE = 300
 SHOWN = 3
@@ -124,6 +132,20 @@ class Server:
         detail = self.call("t3_thread_read", threadId=thread, limit=1, maxCharsPerItem=1)["thread"]
         return detail["pendingRequestCount"] > len(detail.get("pendingQuestionRequestIds") or ())
 
+    def read(self, thread):
+        """The latest messages of a thread, the oldest first, and since when it
+        has been working, if it is."""
+        said = self.call("t3_thread_read", threadId=thread, limit=MESSAGES, maxCharsPerItem=LONGEST,
+                         runLimit=5)
+        items = [dict(mine=i["type"] == "user_message",
+                      text=i["text"] + ("…" if i.get("textTruncated") else ""))
+                 for i in sorted(said["items"], key=lambda i: i["position"])
+                 if i["type"] in ("user_message", "assistant_message") and (i.get("text") or "").strip()]
+        active = said["thread"].get("activeRunId")
+        since = next((seconds(run["startedAt"]) for run in said.get("recentRuns") or ()
+                      if run["runId"] == active and run.get("startedAt")), None)
+        return dict(items=items, since=since)
+
 
 def seconds(time):
     return datetime.fromisoformat(time).timestamp()
@@ -177,7 +199,7 @@ def going_on(threads, now, woke=(), approval=lambda thread: False):
     items = [(s, t) for t in threads if (s := status(t, now, woke))]
     items = sorted(items, key=lambda i: ORDER.index(i[0]))[:SHOWN]
     items = [("approval" if s == "input" and approval(t["threadId"]) else s, t) for s, t in items]
-    return [dict(title=t["title"], status=s) for s, t in sorted(items, key=lambda i: ORDER.index(i[0]))]
+    return [dict(id=t["threadId"], title=t["title"], status=s) for s, t in sorted(items, key=lambda i: ORDER.index(i[0]))]
 
 
 def browse(url):
@@ -233,7 +255,10 @@ class Threads:
         self.emit = emit
         self.told = None
         self.snoozes = Snoozes()
-        self.wanted = threading.Event()  # the user pressed Connect
+        self.asked = False  # the user pressed Connect
+        self.reading = None  # the thread the user has open
+        self.read = None  # what was last told of it
+        self.wake = threading.Event()
         try:
             self.token = json.loads(FILE.read_text())["token"]
         except (OSError, ValueError, KeyError, TypeError):
@@ -259,14 +284,14 @@ class Threads:
         url = origin()
         if not url:
             self.server = None
-            self.wanted.clear()
+            self.asked = False
             self.tell("" if self.token else "closed")
             return
         if not self.token:
-            if not self.wanted.is_set():
+            if not self.asked:
                 self.tell("locked")
                 return
-            self.wanted.clear()
+            self.asked = False
             self.tell("asking")
             token = sign_in(url)
             if not token:
@@ -279,19 +304,39 @@ class Threads:
         self.snoozes.look(threads, now)
         self.tell("live", going_on(threads, now, self.snoozes.woke, self.server.approval))
 
+    def look_in(self):
+        """Tell what the open thread says, when that has changed."""
+        thread = self.reading
+        if thread and self.server:
+            said = dict(id=thread, **self.server.read(thread))
+            if said != self.read and thread == self.reading:
+                self.read = said
+                self.emit("thread", **said)
+
     def run(self):
+        listed = 0
         while True:
+            self.wake.clear()
             try:
-                self.look()
+                if self.asked or time.monotonic() - listed >= INTERVAL:
+                    self.look()
+                    listed = time.monotonic()
+                self.look_in()
             except Refused:
                 self.keep(None)
                 self.tell("locked")
             except (OSError, HTTPException, ValueError, KeyError, TypeError) as error:
                 print("T3 Code:", error, file=sys.stderr)
                 # A restarted server knows no old session.
-                self.server = None
+                self.server, listed = None, time.monotonic()
                 self.tell("live" if self.token else "locked")
-            self.wanted.wait(INTERVAL)
+            self.wake.wait(READING if self.reading else INTERVAL)
 
     def connect(self):
-        self.wanted.set()
+        self.asked = True
+        self.wake.set()
+
+    def open(self, thread):
+        """The user looks at this thread, or at none."""
+        self.reading, self.read = thread, None
+        self.wake.set()

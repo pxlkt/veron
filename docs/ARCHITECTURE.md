@@ -60,6 +60,13 @@ and Done stay for an hour. It does not say that a snooze ran out, so a thread
 shows as Woke only if veron was running then. Limited shows as Failed, Goal as
 Working, and Request not at all.
 
+Selecting a thread, the people in a call or a player opens more of it above
+the taskbar (src/ui/shell/activity.rs). While a thread is open the companion
+reads its last 12 messages every 1.5 s. src/ui/shell/talk.rs sets them, off the
+frame thread, with the sizes and spacing of T3 Code's `.chat-markdown` styles
+but in veron's fonts, Google Sans Flex and Google Sans Code. It does not color
+code. A picture in a message shows if it is a file here.
+
 Cinema sound in theater also needs the SWH LADSPA plugins (`swh-plugins` on
 Arch); without them its button says so and stays off.
 

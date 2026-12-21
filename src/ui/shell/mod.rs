@@ -2,6 +2,7 @@
 //! control panel and theater. Each surface is one module that draws a
 //! `Canvas`; this module owns what they share: which panel is open, pointer
 //! routing, and the per-frame update.
+mod activity;
 mod canvas;
 mod control;
 mod elsewhere;
@@ -18,6 +19,7 @@ mod radial;
 pub mod screenshot;
 pub mod services;
 pub mod share;
+mod talk;
 mod taskbar;
 pub mod theater;
 mod voice;
@@ -56,15 +58,18 @@ pub enum Panel {
     Control,
     Theater,
     Share,
+    /// What was selected on the now bar.
+    Activity,
 }
 impl Panel {
-    const ALL: [Self; 6] = [
+    const ALL: [Self; 7] = [
         Self::Launcher,
         Self::Keyboard,
         Self::Notifications,
         Self::Control,
         Self::Theater,
         Self::Share,
+        Self::Activity,
     ];
     /// Its surface's key.
     pub fn key(self) -> &'static str {
@@ -75,6 +80,7 @@ impl Panel {
             Self::Control => "control",
             Self::Theater => "theater",
             Self::Share => "share",
+            Self::Activity => "activity",
         }
     }
 }
@@ -140,6 +146,8 @@ pub enum Btn {
     /// For the player with this id.
     Media(u32, services::MediaAction),
     Call(services::CallAction),
+    /// Show more of this, from the now bar.
+    Activity(activity::Part),
     /// Let an app show what goes on in it below the taskbar, or not.
     Source(now::Source),
     /// Write "colon three" as :3 in dictation, or not.
@@ -205,6 +213,7 @@ pub struct Shell {
     elsewhere: elsewhere::Watch,
     bar: taskbar::State,
     pub now: now::State,
+    activity: activity::State,
     pub share: share::State,
     launcher: launcher::State,
     pub pins: pins::Pins,
@@ -287,6 +296,7 @@ impl Shell {
                 Message::Media { items } => self.now.players = items,
                 Message::Call(call) => self.now.call = call,
                 Message::Threads(threads) => self.now.threads = threads,
+                Message::Thread(reading) => self.activity.told(reading),
                 Message::Cinema(cinema) => self.theater.cinema = cinema,
                 Message::Games { items, categories } => self.launcher.games.list(items, categories),
                 Message::Captures { items } => self.control.captures = items,
@@ -400,6 +410,7 @@ pub fn update(r: &mut Registry, time: u32) {
         .toggle(now, !in_theater || s.theater.menu, PANEL, Ease::Spring);
     s.bar.theater.toggle(now, in_theater, QUICK, Ease::Out);
     now::update(r);
+    activity::update(&mut r.desktop);
     let s = &mut r.desktop.shell;
     let t = s.theater.amount(now);
     s.environment = if t > 0.5 {
@@ -432,6 +443,7 @@ pub fn surfaces(r: &Registry) -> Vec<Spec> {
             Panel::Control => control::draw(d, a),
             Panel::Theater => theater::draw(r, a),
             Panel::Share => share::draw(r, a),
+            Panel::Activity => activity::draw(d, a),
         };
         // Beneath its buttons, the whole panel is a handle.
         spec.regions.insert(
@@ -592,6 +604,7 @@ pub(crate) fn click(r: &mut Registry, b: Btn) {
         }
         Btn::Media(id, action) => s.send(Request::Media { id, action }),
         Btn::Call(action) => s.send(Request::Call(action)),
+        Btn::Activity(part) => activity::press(s, now, part),
         Btn::Source(source) => now::press(s, source),
         Btn::Smileys | Btn::Capitals => {
             let mut style = s.dictation.style();
@@ -740,6 +753,8 @@ pub fn shortcuts(router: &Router, r: &mut Registry, sample: &Sample, clients: [O
     } else {
         s.launcher.stick(d.now, 0.)
     }
+    let up = s.open == Some(Panel::Activity) && !radial && y.abs() > x.abs();
+    s.activity.stick(d.now, if up { y } else { 0. });
     // A scroll that drifts sideways is not a turn. What is held stays with
     // the hand while the world turns under it, which is how it is put to
     // the side facing the user.
@@ -1626,6 +1641,7 @@ mod tests {
     #[test]
     #[ignore = "Vulkan"]
     fn shell_readback() -> Result<()> {
+        crate::icons::register_font();
         let mut r = Registry::default();
         let gpu = Gpu::new()?;
         let mut renderer = Renderer::default();
@@ -1716,6 +1732,25 @@ mod tests {
         pass(&mut r, None, "now.player.2", 5950)?;
         pass(&mut r, None, "now.call", 5960)?;
         pass(&mut r, None, "now.threads", 5970)?;
+        for (part, time) in [
+            (activity::Part::Thread(1), 5971),
+            (activity::Part::Call, 5973),
+            (activity::Part::Player(2), 5975),
+        ] {
+            click(&mut r, Btn::Activity(part));
+            if time == 5971 {
+                let reading = activity::tests::reading("Penthouse bedroom");
+                r.desktop.shell.activity.told(reading);
+                activity::tests::wait(&mut r, 5970)
+            }
+            pass(&mut r, Some(Panel::Activity), "activity", time)?;
+            if time == 5971 {
+                // The first of it, too.
+                r.desktop.shell.activity.stick(5.9, -1.);
+                (0..90).for_each(|i| r.desktop.shell.activity.stick(6. + i as f32 / 90., -1.));
+                pass(&mut r, Some(Panel::Activity), "activity", 5972)?
+            }
+        }
         r.desktop.shell.now.call.deafened = true;
         pass(&mut r, None, "now.call", 5980)?;
         use services::Status::*;

@@ -23,7 +23,7 @@ package() {
   local share="$pkgdir/usr/share/veron"
   install -Dm755 "$srcdir/target/release/veron" "$pkgdir/usr/bin/veron"
   install -Dm644 -t "$share/actions" actions/*.json
-  install -Dm644 -t "$share/assets" assets/gsf.woff2 assets/haptics.json
+  install -Dm644 -t "$share/assets" assets/{gsf,gsc,gsc-italic}.woff2 assets/haptics.json
   install -Dm644 -t "$share/assets/steam" assets/steam/*.png
   install -Dm644 -t "$share/services" services/{audio,capture,desktop,discord,media,microphones,notices,pictures,portal,sharing,steam,t3}.py \
     services/cinema.conf services/room.wav
@@ -33,6 +33,7 @@ package() {
   chmod 644 "$pkgdir/usr/lib/systemd/user/veron.service"
   install -Dm644 LICENSE "$pkgdir/usr/share/licenses/veron/LICENSE"
   install -Dm644 assets/gsf-OFL.txt "$pkgdir/usr/share/licenses/veron/GoogleSansFlex-OFL.txt"
+  install -Dm644 assets/gsc-OFL.txt "$pkgdir/usr/share/licenses/veron/GoogleSansCode-OFL.txt"
   install -Dm644 assets/icons/material/LICENSE "$pkgdir/usr/share/licenses/veron/MaterialSymbols-Apache.txt"
   install -Dm644 assets/icons/lucide/LICENSE "$pkgdir/usr/share/licenses/veron/Lucide-ISC.txt"
 }

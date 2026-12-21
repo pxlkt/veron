@@ -176,7 +176,7 @@ pub fn preview(name: &str, bytes: &[u8]) -> Option<ImageSurface> {
     })
 }
 
-/// Register the mockup typeface for this process only.
+/// Register the shell's typeface, and the one for code, for this process only.
 pub fn register_font() {
     #[link(name = "fontconfig")]
     unsafe extern "C" {
@@ -185,11 +185,13 @@ pub fn register_font() {
     }
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
-        let path = crate::files::at("assets/gsf.woff2").into_os_string();
-        let path = std::ffi::CString::new(path.into_encoded_bytes()).unwrap_or_default();
-        // Fontconfig copies the filename. The current config is owned by the library.
-        if unsafe { FcConfigAppFontAddFile(FcConfigGetCurrent(), path.as_ptr().cast()) } == 0 {
-            eprintln!("Google Sans Flex unavailable, using system fallback")
+        for file in ["gsf", "gsc", "gsc-italic"] {
+            let path = crate::files::at(&format!("assets/{file}.woff2")).into_os_string();
+            let path = std::ffi::CString::new(path.into_encoded_bytes()).unwrap_or_default();
+            // Fontconfig copies the filename. The current config is owned by the library.
+            if unsafe { FcConfigAppFontAddFile(FcConfigGetCurrent(), path.as_ptr().cast()) } == 0 {
+                eprintln!("the font {file} is unavailable, using the system's")
+            }
         }
     })
 }

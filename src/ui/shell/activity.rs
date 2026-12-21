@@ -1,0 +1,546 @@
+//! What the now bar only hints at. Selecting a thread, the people in a call or
+//! what plays opens a panel above the taskbar, over the pill it is on, with
+//! more of it: the thread's latest messages as T3 Code shows them (`talk`),
+//! everyone in the call, or the player at a size to look at. Selecting it
+//! again puts the panel away, and so does the end of what it shows.
+use super::{
+    services::{Access, Player, Reading, Status},
+    talk::{Page, Setter},
+    *,
+};
+use crate::input::Glide;
+
+const TILT: f32 = 10.;
+const PAD: f32 = 14.;
+const RADIUS: f32 = 22.;
+const HEADER: f32 = 46.;
+/// The panel's middle is at most this far from the taskbar's, less half the
+/// panel's own width.
+const REACH: f32 = 560.;
+/// The lane messages are set in, the room beside it, and how much of them is
+/// in sight.
+const LANE: f32 = 600.;
+const MARGIN: f32 = 20.;
+const VIEW: [f32; 2] = [140., 460.];
+const BLACK: [f64; 4] = [0., 0., 0., 0.86];
+/// Below the messages of a thread that is working.
+const WORKING: f32 = 34.;
+const PEOPLE: f32 = 280.;
+const PERSON: f32 = 44.;
+const MOST: usize = 10;
+const PLAYER: f32 = 340.;
+const COVER: f32 = PLAYER - 2. * PAD;
+
+/// A part of the now bar that shows more when it is selected.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Part {
+    /// A thread, by its place in the list.
+    Thread(usize),
+    Call,
+    Player(u32),
+}
+#[derive(Debug, Clone, PartialEq)]
+enum Subject {
+    Thread(String),
+    Call,
+    Player(u32),
+}
+impl Subject {
+    /// The pill it is on.
+    fn pill(&self) -> String {
+        match self {
+            Self::Thread(_) => now::THREADS.into(),
+            Self::Call => now::CALL.into(),
+            Self::Player(id) => now::player_key(*id),
+        }
+    }
+}
+/// The thread that is open.
+struct Talk {
+    title: String,
+    status: Status,
+    told: Option<Reading>,
+    setter: Setter,
+    page: Option<Arc<Page>>,
+    /// How far up from its end it is scrolled.
+    up: f32,
+}
+#[derive(Default)]
+pub struct State {
+    subject: Option<Subject>,
+    talk: Option<Talk>,
+    /// The thread the companion was last asked to read.
+    read: Option<String>,
+    /// What plays and who is in the call, as last seen, for the way out.
+    player: Player,
+    people: Vec<services::Person>,
+    /// Its middle, right of the taskbar's, in pixels.
+    x: Tween,
+    glide: Glide,
+    last: f32,
+}
+impl State {
+    /// What the companion says of a thread.
+    pub fn told(&mut self, reading: Reading) {
+        let open = matches!(&self.subject, Some(Subject::Thread(id)) if *id == reading.id);
+        let Some(talk) = self.talk.as_mut().filter(|_| open) else {
+            return;
+        };
+        let same = (talk.told.as_ref()).is_some_and(|told| told.items == reading.items);
+        if !same {
+            talk.setter.begin(reading.items.clone(), LANE)
+        }
+        talk.told = Some(reading)
+    }
+    /// The stick: up shows what was said before.
+    pub fn stick(&mut self, now: f32, v: f32) {
+        let dt = (now - std::mem::replace(&mut self.last, now)).clamp(0., 0.1);
+        if let Some(by) = self.glide.step(Some(0), v, dt)
+            && let Some(talk) = &mut self.talk
+        {
+            // The glide counts down the page.
+            talk.up = (talk.up - by).clamp(0., talk.over())
+        }
+    }
+}
+impl Talk {
+    fn working(&self) -> Option<f64> {
+        self.told.as_ref()?.since
+    }
+    /// How tall all of it is.
+    fn length(&self) -> f32 {
+        let page = self.page.as_ref().map_or(0., |p| p.height);
+        page + if self.working().is_some() {
+            WORKING
+        } else {
+            0.
+        }
+    }
+    fn view(&self) -> f32 {
+        (self.length() + MARGIN).clamp(VIEW[0], VIEW[1])
+    }
+    /// How much of it is out of sight.
+    fn over(&self) -> f32 {
+        (self.length() + MARGIN - self.view()).max(0.)
+    }
+    fn update(&mut self) {
+        let Some(page) = self.setter.done() else {
+            return;
+        };
+        // Read further up, it stays where it is read as more is said.
+        if self.up > 0.
+            && let Some(old) = &self.page
+        {
+            self.up += page.height - old.height
+        }
+        self.page = Some(page);
+        self.up = self.up.clamp(0., self.over())
+    }
+}
+/// Something on the now bar was selected.
+pub fn press(s: &mut Shell, now: f32, part: Part) {
+    let subject = match part {
+        Part::Thread(i) => match s.now.threads.items.get(i) {
+            Some(thread) => Subject::Thread(thread.id.clone()),
+            None => return,
+        },
+        Part::Call => Subject::Call,
+        Part::Player(id) => Subject::Player(id),
+    };
+    let open = s.open == Some(Panel::Activity);
+    if open && s.activity.subject.as_ref() == Some(&subject) {
+        return s.show(now, None);
+    }
+    if let Some(x) = s.now.place(&subject.pill()) {
+        if open {
+            s.activity.x.set(now, x, QUICK, Ease::Out)
+        } else {
+            s.activity.x.snap(x)
+        }
+    }
+    s.activity.talk = match (&subject, part) {
+        (Subject::Thread(_), Part::Thread(i)) => {
+            let thread = &s.now.threads.items[i];
+            Some(Talk {
+                title: thread.title.clone(),
+                status: thread.status,
+                told: None,
+                setter: Setter::default(),
+                page: None,
+                up: 0.,
+            })
+        }
+        _ => None,
+    };
+    s.activity.subject = Some(subject);
+    s.show(now, Some(Panel::Activity))
+}
+/// Keep up with what it shows, and have the companion do so.
+pub fn update(d: &mut Desktop) {
+    follow(d);
+    let state = &mut d.shell.activity;
+    let read = match &state.subject {
+        Some(Subject::Thread(id)) => Some(id),
+        _ => None,
+    };
+    if state.read.as_ref() != read {
+        state.read = read.cloned();
+        let request = Request::Thread(state.read.clone());
+        d.shell.send(request)
+    }
+}
+fn follow(d: &mut Desktop) {
+    let (now, s) = (d.now, &mut d.shell);
+    let Some(subject) = s.activity.subject.clone() else {
+        return;
+    };
+    if s.open != Some(Panel::Activity) {
+        if s.progress(now, Panel::Activity) <= 0. {
+            (s.activity.subject, s.activity.talk) = (None, None)
+        }
+        return;
+    }
+    let there = match &subject {
+        Subject::Thread(id) => {
+            if let Some(talk) = &mut s.activity.talk {
+                // One that is no longer listed stays open as it was.
+                if let Some(thread) = s.now.threads.items.iter().find(|t| t.id == *id) {
+                    (talk.title, talk.status) = (thread.title.clone(), thread.status)
+                }
+                talk.update()
+            }
+            s.now.threads.state == Access::Live
+        }
+        Subject::Call => {
+            let live = s.now.call.state == Access::Live;
+            if live {
+                s.activity.people = s.now.call.people.clone()
+            }
+            live
+        }
+        Subject::Player(id) => {
+            let player = s.now.players.iter().find(|p| p.id == *id);
+            if let Some(player) = player {
+                s.activity.player = player.clone()
+            }
+            player.is_some()
+        }
+    };
+    if !there {
+        return s.show(now, None);
+    }
+    if let Some(x) = s.now.place(&subject.pill()) {
+        s.activity.x.set(now, x, QUICK, Ease::Out)
+    }
+}
+/// "3m 12s", as T3 Code counts it.
+fn lasted(seconds: u64) -> String {
+    let (h, m, s) = (seconds / 3600, seconds / 60 % 60, seconds % 60);
+    let mut out = vec![];
+    for (n, unit) in [(h, "h"), (m, "m"), (s, "s")] {
+        if n > 0 || unit == "s" && (m > 0 || h == 0) {
+            out.push(format!("{n}{unit}"))
+        }
+    }
+    out.join(" ")
+}
+fn unix_time() -> f64 {
+    let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    since.map_or(0., |t| t.as_secs_f64())
+}
+fn glass(size: [f32; 2]) -> Canvas {
+    let mut c = Canvas::new(size[0], size[1]);
+    c.fill([0., 0., size[0], size[1]], RADIUS, GLASS);
+    c
+}
+fn draw_talk(talk: &Talk) -> (Canvas, [f32; 2]) {
+    let (width, view) = (LANE + 2. * MARGIN, talk.view());
+    let size = [width, HEADER + view];
+    let mut c = glass(size);
+    // T3's own black, with the panel's round corners at the bottom.
+    c.fill([0., 0., width, size[1]], RADIUS, BLACK);
+    let (label, glyph, color) = now::dress(talk.status);
+    let ink = Ink::Color(color);
+    c.line(
+        [MARGIN, 7., width - 150., 34.],
+        &*talk.title,
+        15.,
+        Ink::Bright,
+    );
+    let status = width - 118.;
+    c.glyph(glyph, [status, 7., 18., 34.], 18., ink);
+    c.line([status + 24., 7., 84., 34.], label, 13., ink);
+    c.fill([0., HEADER - 1., width, 1.], 0., HI);
+    let sight = [0., HEADER, width, view - RADIUS / 2.];
+    let Some(page) = &talk.page else {
+        if talk.told.is_none() {
+            c.label([0., HEADER, width, view], "Loading…", 13., Ink::Dim)
+        }
+        return (c, size);
+    };
+    // Its end stands at the bottom, and a short one at the top.
+    let down = talk.over() - talk.up - MARGIN / 2.;
+    let lane = [MARGIN, sight[1], LANE, sight[3]];
+    c.page(lane, page, down);
+    c.clip(Some(sight));
+    for (r, path) in &page.pictures {
+        let y = sight[1] + r[1] - down;
+        if y < sight[1] + sight[3] && y + r[3] > sight[1] {
+            c.art([MARGIN + r[0], y, r[2], r[3]], 8., path, 1.);
+        }
+    }
+    if let Some(since) = talk.working() {
+        let y = sight[1] + page.height - down;
+        let text = format!(
+            "Working for {}",
+            lasted((unix_time() - since).max(0.) as u64)
+        );
+        c.line([MARGIN, y, LANE, 24.], text, 14., Ink::Color(talk::MUTED))
+    }
+    c.clip(None);
+    (c, size)
+}
+fn draw_people(people: &[services::Person], name: &str) -> (Canvas, [f32; 2]) {
+    // Whoever talks is among those shown.
+    let mut shown: Vec<_> = people.iter().collect();
+    if shown.len() > MOST {
+        shown.sort_by_key(|p| !p.speaking);
+        shown.truncate(MOST - 1)
+    }
+    let more = people.len() - shown.len();
+    let rows = shown.len() + usize::from(more > 0);
+    let size = [PEOPLE, HEADER + rows as f32 * PERSON + PAD - 4.];
+    let mut c = glass(size);
+    let name = if name.is_empty() { "Call" } else { name };
+    c.line(
+        [PAD + 4., 8., PEOPLE - 2. * PAD, 34.],
+        name,
+        15.,
+        Ink::Bright,
+    );
+    for (i, person) in shown.into_iter().enumerate() {
+        let y = HEADER + i as f32 * PERSON;
+        let face = [PAD + 2., y + 4., 36., 36.];
+        now::face(&mut c, face, person);
+        let ink = if person.muted { Ink::Dim } else { Ink::Bright };
+        c.line(
+            [PAD + 50., y, PEOPLE - 110., PERSON],
+            &*person.name,
+            14.,
+            ink,
+        );
+        if person.muted {
+            let at = [PEOPLE - PAD - 30., y, 28., PERSON];
+            c.glyph(Glyph::MicOff, at, 19., Ink::Dim)
+        }
+    }
+    if more > 0 {
+        let y = HEADER + (rows - 1) as f32 * PERSON;
+        let line = [PAD + 50., y, PEOPLE - 80., PERSON];
+        c.line(line, format!("and {more} more"), 13., Ink::Dim)
+    }
+    (c, size)
+}
+fn draw_player(p: &Player) -> (Canvas, [f32; 2]) {
+    const LINES: f32 = 52.;
+    const TIMES: f32 = 34.;
+    const BUTTONS: f32 = 52.;
+    let along = now::played(p);
+    let times = if along.is_some() { TIMES } else { 0. };
+    let w = PLAYER;
+    let mut c = {
+        let h = PAD + COVER + 10. + LINES + times + BUTTONS + PAD;
+        glass([w, h])
+    };
+    let cover = [PAD, PAD, COVER, COVER];
+    if p.art.is_empty() || !c.art(cover, 14., &p.art, 1.) {
+        c.fill(cover, 14., HI);
+        let icon = 96.;
+        let at = (w - icon) / 2.;
+        c.icon([at, PAD + (COVER - icon) / 2., icon, icon], &p.icon, 1.)
+    }
+    let mut y = PAD + COVER + 10.;
+    let title = if p.title.is_empty() { &p.app } else { &p.title };
+    let note = if p.artist.is_empty() {
+        &p.app
+    } else {
+        &p.artist
+    };
+    c.line([PAD, y, COVER, 26.], &**title, 17., Ink::Bright);
+    c.line([PAD, y + 25., COVER, 20.], &**note, 13., Ink::Dim);
+    y += LINES;
+    if let Some(along) = along {
+        c.fill([PAD, y + 2., COVER, 4.], 2., HI);
+        c.fill([PAD, y + 2., COVER * along, 4.], 2., WHITE);
+        c.line(
+            [PAD, y + 9., 80., 18.],
+            now::clock(p.position),
+            11.,
+            Ink::Dim,
+        );
+        let end = [w - PAD - 80., y + 9., 80., 18.];
+        c.tail(end, now::clock(p.length), 11., Ink::Dim);
+        y += TIMES
+    }
+    let mut buttons = now::controls(p);
+    if p.volume {
+        buttons.insert(0, (Glyph::Quieter, services::MediaAction::Quieter));
+        buttons.push((Glyph::Louder, services::MediaAction::Louder))
+    }
+    let (size, step) = (44., 54.);
+    let left = (w - step * buttons.len() as f32 + step - size) / 2.;
+    for (i, (glyph, action)) in buttons.into_iter().enumerate() {
+        let r = [left + i as f32 * step, y + 4., size, size];
+        c.fill(r, size / 2., HI);
+        c.glyph(glyph, r, 26., Ink::Bright);
+        c.hit(r, size / 2., Btn::Media(p.id, action))
+    }
+    (c, [w, y + BUTTONS + PAD])
+}
+pub fn draw(d: &Desktop, a: f32) -> Spec {
+    let s = &d.shell;
+    let state = &s.activity;
+    let (c, [w, h]) = match (&state.subject, &state.talk) {
+        (_, Some(talk)) => draw_talk(talk),
+        (Some(Subject::Player(_)), _) => draw_player(&state.player),
+        _ => draw_people(&state.people, &s.now.call.name),
+    };
+    // Over its pill, but no farther out than the taskbar's panels are read.
+    let most = (REACH - w / 2.).max(0.);
+    let x = state.x.value(d.now).clamp(-most, most);
+    let pose = Pose(s.above(d, Panel::Activity, h, TILT)).translate_local(x * UNIT, 0., 0.);
+    c.finish(Panel::Activity.key(), pose, a)
+}
+#[cfg(test)]
+pub mod tests {
+    use super::*;
+    use services::Status;
+    fn at(r: &mut Registry, ms: u32) {
+        super::super::update(r, ms)
+    }
+    pub fn reading(id: &str) -> Reading {
+        Reading {
+            id: id.into(),
+            items: talk::tests::sample(),
+            since: Some(unix_time() - 192.),
+        }
+    }
+    /// Until the messages are set, away from the frame.
+    pub fn wait(r: &mut Registry, ms: u32) {
+        for _ in 0..500 {
+            at(r, ms);
+            let talk = r.desktop.shell.activity.talk.as_ref();
+            if talk.is_some_and(|t| t.page.is_some()) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10))
+        }
+        panic!("it was never set")
+    }
+    fn open(r: &Registry) -> Option<Panel> {
+        r.desktop.shell.open
+    }
+    #[test]
+    fn a_thread_opens_over_its_pill_and_scrolls() {
+        let mut r = Registry::default();
+        now::tests::stage(&mut r.desktop);
+        at(&mut r, 0);
+        at(&mut r, 1000);
+        let part = |i| Btn::Activity(Part::Thread(i));
+        click(&mut r, part(1));
+        at(&mut r, 2000);
+        assert_eq!(open(&r), Some(Panel::Activity));
+        // One the user has gone on from is not shown.
+        r.desktop.shell.activity.told(reading("Launcher tabs"));
+        assert!(
+            r.desktop
+                .shell
+                .activity
+                .talk
+                .as_ref()
+                .unwrap()
+                .told
+                .is_none()
+        );
+        r.desktop.shell.activity.told(reading("Penthouse bedroom"));
+        wait(&mut r, 2010);
+        let up = |r: &Registry| r.desktop.shell.activity.talk.as_ref().unwrap().up;
+        assert_eq!(up(&r), 0., "the latest is in sight");
+        let d = &mut r.desktop;
+        for i in 0..200 {
+            d.shell.activity.stick(3. + i as f32 / 90., -1.)
+        }
+        let over = d.shell.activity.talk.as_ref().unwrap().over();
+        assert!(over > 0. && up(&r) == over, "{over}");
+        // Its middle is as near the pill as the taskbar's panels go.
+        let bar = taskbar::pose(&r.desktop);
+        let of = |spec: &Spec| Pose(Pose(spec.pose).within(bar)).origin();
+        let panel = draw(&r.desktop, 1.);
+        let pills = now::draw(&r.desktop);
+        let pill = pills.iter().find(|s| s.key == now::THREADS).unwrap();
+        assert!(of(&panel)[0] > 0.1 && of(&panel)[0] <= of(pill)[0] + 1e-3);
+        assert!(of(&panel)[1] - panel.size[1] / 2. > 0.);
+        // Another in its place, then away with it.
+        click(&mut r, part(2));
+        assert_eq!(open(&r), Some(Panel::Activity));
+        click(&mut r, part(2));
+        assert_eq!(open(&r), None);
+        at(&mut r, 6000);
+        at(&mut r, 7000);
+        assert!(r.desktop.shell.activity.talk.is_none())
+    }
+    #[test]
+    fn only_a_thread_in_sight_is_read() {
+        let mut r = Registry::default();
+        now::tests::stage(&mut r.desktop);
+        at(&mut r, 0);
+        let read = |r: &Registry| r.desktop.shell.activity.read.clone();
+        click(&mut r, Btn::Activity(Part::Thread(1)));
+        at(&mut r, 1000);
+        assert_eq!(read(&r).as_deref(), Some("Penthouse bedroom"));
+        click(&mut r, Btn::Activity(Part::Call));
+        at(&mut r, 1010);
+        assert_eq!(read(&r), None);
+        click(&mut r, Btn::Activity(Part::Thread(1)));
+        at(&mut r, 2000);
+        r.desktop.shell.show(2., None);
+        at(&mut r, 3000);
+        at(&mut r, 4000);
+        assert_eq!(read(&r), None)
+    }
+    #[test]
+    fn what_ends_takes_its_panel_along() {
+        let mut r = Registry::default();
+        now::tests::stage(&mut r.desktop);
+        at(&mut r, 0);
+        at(&mut r, 1000);
+        click(&mut r, Btn::Activity(Part::Player(2)));
+        at(&mut r, 2000);
+        assert!(draw(&r.desktop, 1.).size[1] > 0.4);
+        r.desktop.shell.now.players.clear();
+        at(&mut r, 2010);
+        assert_eq!(open(&r), None);
+        click(&mut r, Btn::Activity(Part::Call));
+        at(&mut r, 3000);
+        assert_eq!(open(&r), Some(Panel::Activity));
+        r.desktop.shell.now.call = Default::default();
+        at(&mut r, 3010);
+        assert_eq!(open(&r), None);
+        // A place in the list that is gone by now is nothing.
+        r.desktop.shell.now.threads = now::tests::threads(&[("a", Status::Done)]);
+        click(&mut r, Btn::Activity(Part::Thread(4)));
+        assert_eq!(open(&r), None)
+    }
+    #[test]
+    fn time_is_counted_as_t3_code_does() {
+        for (seconds, said) in [
+            (0, "0s"),
+            (59, "59s"),
+            (192, "3m 12s"),
+            (300, "5m 0s"),
+            (3600, "1h"),
+        ] {
+            assert_eq!(lasted(seconds), said)
+        }
+    }
+}

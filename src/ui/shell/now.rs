@@ -3,6 +3,7 @@
 //! whatever else plays. With nothing going on there is no bar. Discord and
 //! T3 Code are let in and turned off in the control panel.
 use super::{
+    activity::Part,
     services::{Access, Call, CallAction, MediaAction, Player, Status, Thread, Threads},
     *,
 };
@@ -10,6 +11,11 @@ use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 /// Surfaces of the pills start with this.
 pub const KEY: &str = "now.";
+pub const CALL: &str = "now.call";
+pub const THREADS: &str = "now.threads";
+pub fn player_key(id: u32) -> String {
+    format!("{KEY}player.{id}")
+}
 const HEIGHT: f32 = 44.;
 const RADIUS: f32 = HEIGHT / 2.;
 const GAP: f32 = 8.;
@@ -62,9 +68,9 @@ impl View {
         match self {
             Self::Screen { .. } => format!("{KEY}screen"),
             Self::Share { id, .. } => format!("{KEY}share.{id}"),
-            Self::Call(_) => format!("{KEY}call"),
-            Self::Threads(..) => format!("{KEY}threads"),
-            Self::Player(p) => format!("{KEY}player.{}", p.id),
+            Self::Call(_) => CALL.into(),
+            Self::Threads(..) => THREADS.into(),
+            Self::Player(p) => player_key(p.id),
         }
     }
 }
@@ -277,6 +283,12 @@ impl State {
     pub fn any(&self) -> bool {
         self.pills.iter().any(|p| p.show.target() > 0.)
     }
+    /// How far right of the taskbar's middle this pill is headed, in pixels,
+    /// while it is there.
+    pub fn place(&self, key: &str) -> Option<f32> {
+        let mut pills = self.pills.iter().filter(|p| p.show.target() > 0.);
+        pills.find(|p| p.view.key() == key).map(|p| p.x.target())
+    }
 }
 pub fn draw(d: &Desktop) -> Vec<Spec> {
     let s = &d.shell;
@@ -375,6 +387,14 @@ impl Row {
         self.put(move |c| c.icon(r, &app, 1.));
         self.x += PICTURE + 12.
     }
+    /// All there is so far, but for the pill's end, shows more of itself.
+    fn more(&mut self, part: Part) {
+        let r = [END - 3., 4., self.x - END - 2., HEIGHT - 8.];
+        self.items.insert(
+            0,
+            Box::new(move |c| c.hit(r, r[3] / 2., Btn::Activity(part))),
+        )
+    }
     fn finish(self) -> (Canvas, [f32; 2]) {
         let width = self.x - 4. + END;
         let mut c = pill([width, HEIGHT]);
@@ -385,31 +405,32 @@ impl Row {
     }
 }
 /// The buttons a player has: a track back and on, or ten seconds.
-fn transport(row: &mut Row, p: &Player) {
-    let press = |action| Btn::Media(p.id, action);
-    let jumps = !p.skips && p.seeks;
-    let mut button = |glyph, action| row.button(HI, press(action), glyph, 24.);
-    if p.skips {
-        button(Glyph::Previous, MediaAction::Previous)
-    } else if jumps {
-        button(Glyph::Back10, MediaAction::Back)
-    }
+pub fn controls(p: &Player) -> Vec<(Glyph, MediaAction)> {
     let toggle = if p.playing { Glyph::Pause } else { Glyph::Play };
-    button(toggle, MediaAction::Toggle);
+    let toggle = (toggle, MediaAction::Toggle);
     if p.skips {
-        button(Glyph::Next, MediaAction::Next)
-    } else if jumps {
-        button(Glyph::Forward10, MediaAction::Forward)
+        let (back, on) = (MediaAction::Previous, MediaAction::Next);
+        vec![(Glyph::Previous, back), toggle, (Glyph::Next, on)]
+    } else if p.seeks {
+        let (back, on) = (MediaAction::Back, MediaAction::Forward);
+        vec![(Glyph::Back10, back), toggle, (Glyph::Forward10, on)]
+    } else {
+        vec![toggle]
     }
 }
-fn clock(v: u64) -> String {
+fn transport(row: &mut Row, p: &Player) {
+    for (glyph, action) in controls(p) {
+        row.button(HI, Btn::Media(p.id, action), glyph, 24.)
+    }
+}
+pub fn clock(v: u64) -> String {
     if v >= 3600 {
         format!("{}:{:02}:{:02}", v / 3600, v / 60 % 60, v % 60)
     } else {
         format!("{}:{:02}", v / 60, v % 60)
     }
 }
-fn played(p: &Player) -> Option<f32> {
+pub fn played(p: &Player) -> Option<f32> {
     (p.length > 0).then(|| (p.position as f32 / p.length as f32).min(1.))
 }
 impl View {
@@ -473,6 +494,7 @@ impl View {
                     &p.artist
                 };
                 row.lines(116., title.clone(), note.clone(), played(p));
+                row.more(Part::Player(p.id));
                 transport(&mut row, p)
             }
             Self::Share {
@@ -494,7 +516,7 @@ impl View {
 const AMBER: [f64; 4] = [1., 0.727, 0., 1.];
 const BLUE: [f64; 4] = [0.317, 0.635, 1., 1.];
 /// T3 Code's own word and dark theme color for a status, and its icon.
-fn dress(status: Status) -> (&'static str, Glyph, [f64; 4]) {
+pub fn dress(status: Status) -> (&'static str, Glyph, [f64; 4]) {
     match status {
         Status::Approval => ("Approval", Glyph::ThreadApproval, AMBER),
         Status::Input => ("Input", Glyph::ThreadInput, [0.640, 0.702, 1., 1.]),
@@ -513,11 +535,28 @@ fn list(threads: &[Thread]) -> (Canvas, [f32; 2]) {
     for (i, thread) in threads.iter().enumerate() {
         let y = (HEIGHT - LINE) / 2. + i as f32 * LINE;
         let (label, glyph, color) = dress(thread.status);
+        c.hit(
+            [7., y, size[0] - 14., LINE],
+            LINE / 2.,
+            Btn::Activity(Part::Thread(i)),
+        );
         c.line([16., y, TITLE, LINE], &*thread.title, 13., Ink::Bright);
         c.glyph(glyph, [STATUS, y, 16., LINE], 16., Ink::Color(color));
         c.line([STATUS + 21., y, 64., LINE], label, 12., Ink::Color(color))
     }
     (c, size)
+}
+/// Someone in a call, ringed while they talk.
+pub fn face(c: &mut Canvas, r: Rect, person: &services::Person) {
+    let (round, a) = (r[2] / 2., if person.muted { 0.45 } else { 1. });
+    c.fill(r, round, HI);
+    if !c.art(r, round, &person.picture, a) {
+        let first = person.name.chars().next().unwrap_or('?').to_uppercase();
+        c.text(r, first.to_string(), r[2] * 0.43)
+    }
+    if person.speaking {
+        c.outline(r, round, 2.5, MINT)
+    }
 }
 fn draw_call(row: &mut Row, call: &Call) {
     // Whoever talks is among the faces shown.
@@ -530,17 +569,7 @@ fn draw_call(row: &mut Row, call: &Call) {
     for person in people {
         let r = [row.x, (HEIGHT - PICTURE) / 2., PICTURE, PICTURE];
         let person = person.clone();
-        row.put(move |c| {
-            let a = if person.muted { 0.45 } else { 1. };
-            c.fill(r, PICTURE / 2., HI);
-            if !c.art(r, PICTURE / 2., &person.picture, a) {
-                let first = person.name.chars().next().unwrap_or('?').to_uppercase();
-                c.text(r, first.to_string(), 13.)
-            }
-            if person.speaking {
-                c.outline(r, PICTURE / 2., 2.5, MINT)
-            }
-        });
+        row.put(move |c| face(c, r, &person));
         row.x += FACE_STEP
     }
     if more > 0 {
@@ -567,6 +596,7 @@ fn draw_call(row: &mut Row, call: &Call) {
         talking.join(", ")
     };
     row.lines(96., name.into(), note, None);
+    row.more(Part::Call);
     // Deafened, he is not heard either.
     let silent = call.muted || call.deafened;
     for (off, on_glyph, off_glyph, action) in [
@@ -625,6 +655,7 @@ pub mod tests {
             state: Access::Live,
             items: (all.iter())
                 .map(|&(title, status)| Thread {
+                    id: title.into(),
                     title: title.into(),
                     status,
                 })

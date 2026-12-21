@@ -212,7 +212,7 @@ pub fn caption(d: &Desktop) -> Option<Spec> {
     let buttons = Key::ALL[0].rect()[0];
     let line = [16., 0., buttons - 8. - 16., HEIGHT];
     if session.phase == Phase::Listening && !session.heard.trim().is_empty() {
-        c.tail(line, session.heard.trim(), 14.)
+        c.tail(line, session.heard.trim(), 14., Ink::Bright)
     } else {
         c.text(line, status(session), 14.)
     }

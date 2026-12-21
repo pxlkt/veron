@@ -127,6 +127,8 @@ pub enum Request {
     Call(CallAction),
     /// Ask T3 Code for leave to see its threads.
     Threads {},
+    /// Tell what this thread in T3 Code says from now on, or none.
+    Thread(Option<String>),
     Cinema(bool),
     /// Stereo position per client process, -1 left to 1 right.
     Positions(BTreeMap<u32, f32>),
@@ -323,6 +325,7 @@ pub enum Status {
 }
 #[derive(Debug, Clone, Deserialize)]
 pub struct Thread {
+    pub id: String,
     pub title: String,
     pub status: Status,
 }
@@ -332,6 +335,14 @@ pub struct Thread {
 pub struct Threads {
     pub state: Access,
     pub items: Vec<Thread>,
+}
+/// What the thread the user has open says.
+#[derive(Debug, Clone, Deserialize)]
+pub struct Reading {
+    pub id: String,
+    pub items: Vec<super::talk::Message>,
+    /// Since when it has been working, in Unix time, if it is.
+    pub since: Option<f64>,
 }
 /// A capture card.
 #[derive(Debug, Default, Clone, Deserialize)]
@@ -363,6 +374,7 @@ pub enum Message {
     },
     Call(Call),
     Threads(Threads),
+    Thread(Reading),
     Cinema(Cinema),
     Games {
         items: Vec<Game>,
@@ -549,12 +561,20 @@ mod tests {
             serde_json::from_str(call).unwrap(),
             Message::Call(Call { state: Access::Live, people, .. }) if people.len() == 1
         ));
-        let threads = r#"{"event":"threads","state":"","items":[{"title":"a","status":"done"}]}"#;
+        let threads =
+            r#"{"event":"threads","state":"","items":[{"id":"t","title":"a","status":"done"}]}"#;
         assert!(matches!(
             serde_json::from_str(threads).unwrap(),
             Message::Threads(Threads { state: Access::Nothing, items })
                 if items[0].status == Status::Done
         ));
+        let thread =
+            r#"{"event":"thread","id":"t","items":[{"mine":true,"text":"hi"}],"since":null}"#;
+        assert!(matches!(
+            serde_json::from_str(thread).unwrap(),
+            Message::Thread(Reading { items, since: None, .. }) if items[0].mine
+        ));
+        assert_eq!(line(Request::Thread(None)), r#"{"thread":null}"#);
     }
     #[test]
     fn a_press_is_felt_and_the_other_cues_are_heard() {
