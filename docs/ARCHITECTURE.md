@@ -60,8 +60,8 @@ and Done stay for an hour. It does not say that a snooze ran out, so a thread
 shows as Woke only if veron was running then. Limited shows as Failed, Goal as
 Working, and Request not at all.
 
-Selecting a thread, the people in a call or a player opens more of it above
-the taskbar (src/ui/shell/activity.rs). While a thread is open the companion
+Selecting a thread, the people in a call or a player opens more of it,
+right on its pill (src/ui/shell/activity.rs). While a thread is open the companion
 reads its last 12 messages every 1.5 s. src/ui/shell/talk.rs sets them, off the
 frame thread, with the sizes and spacing of T3 Code's `.chat-markdown` styles
 but in veron's fonts, Google Sans Flex and Google Sans Code. It does not color
@@ -359,8 +359,8 @@ all blending. Alpha tells the window's own green from every other. Screenshots s
 
 ## Shell
 
-The design is in design/SHELL.md. The taskbar sits 0.60 m from the center
-point, 0.51 m below it, leaning back 34°, until it is moved. Panels stand
+The design is in design/SHELL.md. The taskbar sits 0.75 m from the center
+point, 0.62 m below it, leaning back 34°, until it is moved. Panels stand
 above it and its keyboard lies below it, and go where it goes. One panel is
 open at a time and the surroundings dim around it. Every surface is glass:
 src/glass.comp blurs the panorama and the nearest window behind it.
@@ -384,7 +384,7 @@ taskbar on Vive wands.
 
 Lying back, hold Y: the world eases round and leans back until the place
 windows open in is straight along your gaze and faces your eyes, with the
-taskbar's home about 25° below it, 0.6 m away. The head stays resting where it is
+taskbar's home about 25° below it, 0.75 m away. The head stays resting where it is
 and sees the desktop as a seated head looking a little down does; the
 environment leans with it. From a seat, a gaze that is level or down, at
 a window or at the taskbar, stands the desktop upright with eye level at

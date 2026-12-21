@@ -6,7 +6,7 @@ pub const M: f32 = SCALE as f32 / PIXELS_PER_METER;
 pub const CENTER: [f32; 3] = [0., 1.45, 0.];
 pub const OUTPUT: [i32; 2] = [1920, 1080];
 /// The taskbar's distance from the center point, until it is moved.
-pub const TASKBAR_DEPTH: f32 = 0.60;
+pub const TASKBAR_DEPTH: f32 = 0.75;
 /// Which of two surfaces is in front where they share a plane. Apart from
 /// that, depth decides.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]

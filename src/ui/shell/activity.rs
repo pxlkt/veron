@@ -1,5 +1,5 @@
 //! What the now bar only hints at. Selecting a thread, the people in a call or
-//! what plays opens a panel above the taskbar, over the pill it is on, with
+//! what plays opens a small panel right on top of the pill it is on, with
 //! more of it: the thread's latest messages as T3 Code shows them (`talk`),
 //! everyone in the call, or the player at a size to look at. Selecting it
 //! again puts the panel away, and so does the end of what it shows.
@@ -10,26 +10,28 @@ use super::{
 };
 use crate::input::Glide;
 
-const TILT: f32 = 10.;
-const PAD: f32 = 14.;
-const RADIUS: f32 = 22.;
-const HEADER: f32 = 46.;
-/// The panel's middle is at most this far from the taskbar's, less half the
-/// panel's own width.
-const REACH: f32 = 560.;
+/// Between it and its pill, how far it rises as it opens, and how far it
+/// stands in front of the taskbar, which it covers, in pixels.
+const GAP: f32 = 8.;
+const RISE: f32 = 12.;
+const FRONT: f32 = 12.;
+const PAD: f32 = 12.;
+const RADIUS: f32 = 20.;
+const HEADER: f32 = 36.;
 /// The lane messages are set in, the room beside it, and how much of them is
 /// in sight.
-const LANE: f32 = 600.;
-const MARGIN: f32 = 20.;
-const VIEW: [f32; 2] = [140., 460.];
-const BLACK: [f64; 4] = [0., 0., 0., 0.86];
+const LANE: f32 = 340.;
+const MARGIN: f32 = 14.;
+const VIEW: [f32; 2] = [90., 210.];
+/// The taskbar does not show through.
+const BLACK: [f64; 4] = [0.02, 0.015, 0.03, 0.96];
 /// Below the messages of a thread that is working.
 const WORKING: f32 = 34.;
-const PEOPLE: f32 = 280.;
-const PERSON: f32 = 44.;
-const MOST: usize = 10;
-const PLAYER: f32 = 340.;
-const COVER: f32 = PLAYER - 2. * PAD;
+const PEOPLE: f32 = 230.;
+const PERSON: f32 = 34.;
+const MOST: usize = 6;
+const PLAYER: f32 = 320.;
+const COVER: f32 = 84.;
 
 /// A part of the now bar that shows more when it is selected.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -74,8 +76,9 @@ pub struct State {
     /// What plays and who is in the call, as last seen, for the way out.
     player: Player,
     people: Vec<services::Person>,
-    /// Its middle, right of the taskbar's, in pixels.
-    x: Tween,
+    /// Where it stands on its pill, in pixels right of and below the taskbar's
+    /// middle.
+    at: [Tween; 2],
     glide: Glide,
     last: f32,
 }
@@ -151,11 +154,13 @@ pub fn press(s: &mut Shell, now: f32, part: Part) {
     if open && s.activity.subject.as_ref() == Some(&subject) {
         return s.show(now, None);
     }
-    if let Some(x) = s.now.place(&subject.pill()) {
-        if open {
-            s.activity.x.set(now, x, QUICK, Ease::Out)
-        } else {
-            s.activity.x.snap(x)
+    if let Some(to) = s.now.place(&subject.pill()) {
+        for (at, to) in s.activity.at.iter_mut().zip(to) {
+            if open {
+                at.set(now, to, QUICK, Ease::Out)
+            } else {
+                at.snap(to)
+            }
         }
     }
     s.activity.talk = match (&subject, part) {
@@ -229,8 +234,10 @@ fn follow(d: &mut Desktop) {
     if !there {
         return s.show(now, None);
     }
-    if let Some(x) = s.now.place(&subject.pill()) {
-        s.activity.x.set(now, x, QUICK, Ease::Out)
+    if let Some(to) = s.now.place(&subject.pill()) {
+        for (at, to) in s.activity.at.iter_mut().zip(to) {
+            at.set(now, to, QUICK, Ease::Out)
+        }
     }
 }
 /// "3m 12s", as T3 Code counts it.
@@ -250,26 +257,24 @@ fn unix_time() -> f64 {
 }
 fn glass(size: [f32; 2]) -> Canvas {
     let mut c = Canvas::new(size[0], size[1]);
-    c.fill([0., 0., size[0], size[1]], RADIUS, GLASS);
+    c.fill([0., 0., size[0], size[1]], RADIUS, BLACK);
     c
 }
 fn draw_talk(talk: &Talk) -> (Canvas, [f32; 2]) {
     let (width, view) = (LANE + 2. * MARGIN, talk.view());
     let size = [width, HEADER + view];
     let mut c = glass(size);
-    // T3's own black, with the panel's round corners at the bottom.
-    c.fill([0., 0., width, size[1]], RADIUS, BLACK);
     let (label, glyph, color) = now::dress(talk.status);
     let ink = Ink::Color(color);
     c.line(
-        [MARGIN, 7., width - 150., 34.],
+        [MARGIN, 3., width - 128., 30.],
         &*talk.title,
-        15.,
+        13.,
         Ink::Bright,
     );
-    let status = width - 118.;
-    c.glyph(glyph, [status, 7., 18., 34.], 18., ink);
-    c.line([status + 24., 7., 84., 34.], label, 13., ink);
+    let status = width - 100.;
+    c.glyph(glyph, [status, 3., 16., 30.], 16., ink);
+    c.line([status + 21., 3., 72., 30.], label, 12., ink);
     c.fill([0., HEADER - 1., width, 1.], 0., HI);
     let sight = [0., HEADER, width, view - RADIUS / 2.];
     let Some(page) = &talk.page else {
@@ -313,102 +318,93 @@ fn draw_people(people: &[services::Person], name: &str) -> (Canvas, [f32; 2]) {
     let mut c = glass(size);
     let name = if name.is_empty() { "Call" } else { name };
     c.line(
-        [PAD + 4., 8., PEOPLE - 2. * PAD, 34.],
+        [PAD + 2., 5., PEOPLE - 2. * PAD, 30.],
         name,
-        15.,
+        13.,
         Ink::Bright,
     );
     for (i, person) in shown.into_iter().enumerate() {
         let y = HEADER + i as f32 * PERSON;
-        let face = [PAD + 2., y + 4., 36., 36.];
+        let face = [PAD, y + 3., 28., 28.];
         now::face(&mut c, face, person);
         let ink = if person.muted { Ink::Dim } else { Ink::Bright };
         c.line(
-            [PAD + 50., y, PEOPLE - 110., PERSON],
+            [PAD + 38., y, PEOPLE - 92., PERSON],
             &*person.name,
-            14.,
+            13.,
             ink,
         );
         if person.muted {
-            let at = [PEOPLE - PAD - 30., y, 28., PERSON];
-            c.glyph(Glyph::MicOff, at, 19., Ink::Dim)
+            let at = [PEOPLE - PAD - 24., y, 24., PERSON];
+            c.glyph(Glyph::MicOff, at, 17., Ink::Dim)
         }
     }
     if more > 0 {
         let y = HEADER + (rows - 1) as f32 * PERSON;
-        let line = [PAD + 50., y, PEOPLE - 80., PERSON];
-        c.line(line, format!("and {more} more"), 13., Ink::Dim)
+        let line = [PAD + 38., y, PEOPLE - 62., PERSON];
+        c.line(line, format!("and {more} more"), 12., Ink::Dim)
     }
     (c, size)
 }
 fn draw_player(p: &Player) -> (Canvas, [f32; 2]) {
-    const LINES: f32 = 52.;
-    const TIMES: f32 = 34.;
-    const BUTTONS: f32 = 52.;
+    const BUTTONS: f32 = 44.;
     let along = now::played(p);
-    let times = if along.is_some() { TIMES } else { 0. };
-    let w = PLAYER;
-    let mut c = {
-        let h = PAD + COVER + 10. + LINES + times + BUTTONS + PAD;
-        glass([w, h])
-    };
+    let times = if along.is_some() { 30. } else { 0. };
+    let size = [PLAYER, PAD + COVER + 8. + times + BUTTONS + PAD - 4.];
+    let mut c = glass(size);
     let cover = [PAD, PAD, COVER, COVER];
-    if p.art.is_empty() || !c.art(cover, 14., &p.art, 1.) {
-        c.fill(cover, 14., HI);
-        let icon = 96.;
-        let at = (w - icon) / 2.;
-        c.icon([at, PAD + (COVER - icon) / 2., icon, icon], &p.icon, 1.)
+    if p.art.is_empty() || !c.art(cover, 12., &p.art, 1.) {
+        c.fill(cover, 12., HI);
+        let icon = 44.;
+        let at = PAD + (COVER - icon) / 2.;
+        c.icon([at, at, icon, icon], &p.icon, 1.)
     }
-    let mut y = PAD + COVER + 10.;
     let title = if p.title.is_empty() { &p.app } else { &p.title };
     let note = if p.artist.is_empty() {
         &p.app
     } else {
         &p.artist
     };
-    c.line([PAD, y, COVER, 26.], &**title, 17., Ink::Bright);
-    c.line([PAD, y + 25., COVER, 20.], &**note, 13., Ink::Dim);
-    y += LINES;
+    let (x, y) = (PAD + COVER + 12., PAD + COVER / 2. - 22.);
+    let wide = PLAYER - PAD - x;
+    c.line([x, y, wide, 24.], &**title, 15., Ink::Bright);
+    c.line([x, y + 24., wide, 20.], &**note, 12., Ink::Dim);
+    let mut y = PAD + COVER + 8.;
     if let Some(along) = along {
-        c.fill([PAD, y + 2., COVER, 4.], 2., HI);
-        c.fill([PAD, y + 2., COVER * along, 4.], 2., WHITE);
-        c.line(
-            [PAD, y + 9., 80., 18.],
-            now::clock(p.position),
-            11.,
-            Ink::Dim,
-        );
-        let end = [w - PAD - 80., y + 9., 80., 18.];
-        c.tail(end, now::clock(p.length), 11., Ink::Dim);
-        y += TIMES
+        let wide = PLAYER - 2. * PAD;
+        c.fill([PAD, y + 3., wide, 4.], 2., HI);
+        c.fill([PAD, y + 3., wide * along, 4.], 2., WHITE);
+        let (from, to) = (now::clock(p.position), now::clock(p.length));
+        c.line([PAD, y + 10., 80., 16.], from, 11., Ink::Dim);
+        c.tail([PLAYER - PAD - 80., y + 10., 80., 16.], to, 11., Ink::Dim);
+        y += times
     }
     let mut buttons = now::controls(p);
     if p.volume {
         buttons.insert(0, (Glyph::Quieter, services::MediaAction::Quieter));
         buttons.push((Glyph::Louder, services::MediaAction::Louder))
     }
-    let (size, step) = (44., 54.);
-    let left = (w - step * buttons.len() as f32 + step - size) / 2.;
+    let (round, step) = (40., 50.);
+    let left = (PLAYER - step * buttons.len() as f32 + step - round) / 2.;
     for (i, (glyph, action)) in buttons.into_iter().enumerate() {
-        let r = [left + i as f32 * step, y + 4., size, size];
-        c.fill(r, size / 2., HI);
-        c.glyph(glyph, r, 26., Ink::Bright);
-        c.hit(r, size / 2., Btn::Media(p.id, action))
+        let r = [left + i as f32 * step, y, round, round];
+        c.fill(r, round / 2., HI);
+        c.glyph(glyph, r, 24., Ink::Bright);
+        c.hit(r, round / 2., Btn::Media(p.id, action))
     }
-    (c, [w, y + BUTTONS + PAD])
+    (c, size)
 }
 pub fn draw(d: &Desktop, a: f32) -> Spec {
     let s = &d.shell;
     let state = &s.activity;
-    let (c, [w, h]) = match (&state.subject, &state.talk) {
+    let (c, [_, h]) = match (&state.subject, &state.talk) {
         (_, Some(talk)) => draw_talk(talk),
         (Some(Subject::Player(_)), _) => draw_player(&state.player),
         _ => draw_people(&state.people, &s.now.call.name),
     };
-    // Over its pill, but no farther out than the taskbar's panels are read.
-    let most = (REACH - w / 2.).max(0.);
-    let x = state.x.value(d.now).clamp(-most, most);
-    let pose = Pose(s.above(d, Panel::Activity, h, TILT)).translate_local(x * UNIT, 0., 0.);
+    let [x, down] = state.at.map(|at| at.value(d.now));
+    let up = h / 2. + GAP - down - RISE * (1. - a);
+    let pose = Pose(taskbar::pose(d)).translate_local(x * UNIT, up * UNIT, FRONT * UNIT);
     c.finish(Panel::Activity.key(), pose, a)
 }
 #[cfg(test)]
@@ -472,14 +468,16 @@ pub mod tests {
         }
         let over = d.shell.activity.talk.as_ref().unwrap().over();
         assert!(over > 0. && up(&r) == over, "{over}");
-        // Its middle is as near the pill as the taskbar's panels go.
+        // It stands right on its pill.
         let bar = taskbar::pose(&r.desktop);
         let of = |spec: &Spec| Pose(Pose(spec.pose).within(bar)).origin();
         let panel = draw(&r.desktop, 1.);
         let pills = now::draw(&r.desktop);
         let pill = pills.iter().find(|s| s.key == now::THREADS).unwrap();
-        assert!(of(&panel)[0] > 0.1 && of(&panel)[0] <= of(pill)[0] + 1e-3);
-        assert!(of(&panel)[1] - panel.size[1] / 2. > 0.);
+        assert!((of(&panel)[0] - of(pill)[0]).abs() < 1e-3);
+        let gap = of(&panel)[1] - panel.size[1] / 2. - of(pill)[1] - pill.size[1] / 2.;
+        assert!((gap - GAP * UNIT).abs() < 1e-3, "{gap}");
+        assert_eq!(r.desktop.shell.dim, 0.);
         // Another in its place, then away with it.
         click(&mut r, part(2));
         assert_eq!(open(&r), Some(Panel::Activity));
@@ -516,7 +514,7 @@ pub mod tests {
         at(&mut r, 1000);
         click(&mut r, Btn::Activity(Part::Player(2)));
         at(&mut r, 2000);
-        assert!(draw(&r.desktop, 1.).size[1] > 0.4);
+        assert!(draw(&r.desktop, 1.).size[1] > 0.15);
         r.desktop.shell.now.players.clear();
         at(&mut r, 2010);
         assert_eq!(open(&r), None);

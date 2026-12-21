@@ -2,7 +2,7 @@
 //! control panel and theater. Each surface is one module that draws a
 //! `Canvas`; this module owns what they share: which panel is open, pointer
 //! routing, and the per-frame update.
-mod activity;
+pub mod activity;
 mod canvas;
 mod control;
 mod elsewhere;
@@ -213,7 +213,7 @@ pub struct Shell {
     elsewhere: elsewhere::Watch,
     bar: taskbar::State,
     pub now: now::State,
-    activity: activity::State,
+    pub activity: activity::State,
     pub share: share::State,
     launcher: launcher::State,
     pub pins: pins::Pins,
@@ -392,12 +392,15 @@ pub fn update(r: &mut Registry, time: u32) {
     elsewhere::update(s, now, &open);
     s.pins.refresh(now, &s.launcher.apps, &open);
     let radial = s.radial.show.value(now).clamp(0., 1.);
-    s.dim = (s.panels.iter())
-        .map(|m| m.value(now))
+    // What stands on the now bar is as small a thing as its pill.
+    s.dim = (Panel::ALL.into_iter().zip(&s.panels))
+        .filter(|(p, _)| *p != Panel::Activity)
+        .map(|(_, m)| m.value(now))
         .fold(radial, f32::max);
     s.hush = (Panel::ALL.into_iter().zip(&s.panels))
         .map(|(p, m)| {
             let strength = match p {
+                Panel::Activity => 0.,
                 Panel::Launcher => DIM_BEHIND_LAUNCHER,
                 _ => DIM_WINDOWS,
             };

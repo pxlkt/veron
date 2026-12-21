@@ -281,11 +281,13 @@ impl State {
     pub fn any(&self) -> bool {
         self.pills.iter().any(|p| p.show.target() > 0.)
     }
-    /// How far right of the taskbar's middle this pill is headed, in pixels,
-    /// while it is there.
-    pub fn place(&self, key: &str) -> Option<f32> {
+    /// Where the middle of this pill's top edge is headed, in pixels right of
+    /// and below the taskbar's middle, while it is there.
+    pub fn place(&self, key: &str) -> Option<[f32; 2]> {
         let mut pills = self.pills.iter().filter(|p| p.show.target() > 0.);
-        pills.find(|p| p.view.key() == key).map(|p| p.x.target())
+        let pill = pills.find(|p| p.view.key() == key)?;
+        let down = taskbar::HEIGHT / 2. + BELOW + ROW_STEP * pill.row.target();
+        Some([pill.x.target(), down])
     }
 }
 pub fn draw(d: &Desktop) -> Vec<Spec> {

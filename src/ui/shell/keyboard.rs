@@ -26,12 +26,12 @@ const FLASH: f32 = 0.13;
 const TILT_TIME: f32 = 0.55;
 /// Docked: flat and forward of the taskbar. Upright: nearer its plane.
 const DOCKED: Stance = Stance {
-    y: -0.74,
+    y: taskbar::Y - 0.23,
     forward: 0.15,
     tilt: 48.,
 };
 const UPRIGHT: Stance = Stance {
-    y: -0.795,
+    y: taskbar::Y - 0.285,
     forward: 0.03,
     tilt: 14.,
 };

@@ -36,8 +36,11 @@ const GLOW_REACH: f32 = 1.5;
 pub const MINI_WIDTH: f32 = 0.56;
 const MINI_PITCH: f32 = 0.58;
 pub const MINI_SIZE: [i32; 2] = [640, 400];
-const MINI_BOTTOM: f32 = -0.45;
+const MINI_BOTTOM: f32 = taskbar::TOP + 0.015;
 const MINI_BEHIND: f32 = 0.2;
+/// The arc comes round nearer than the taskbar at its ends, so they step back
+/// this far for what opens on the now bar.
+const MINI_STEP: f32 = 0.25;
 const MINI_TILT: f32 = 16.;
 /// A window pulled down from the desktop flies to its spot this long.
 const PULL: f32 = 0.6;
@@ -528,6 +531,7 @@ pub fn apply(r: &mut Registry) {
     };
     let far = Pose(far).blend(Pose(hall).then(screen.pose()), immersion);
     let shelf_alpha = s.bar.show.value(now).clamp(0., 1.) * (1. - s.dim);
+    let step = MINI_STEP * s.progress(now, Panel::Activity);
     let mut glowing = None;
     for (&id, w) in &mut r.windows {
         let natural = w.geometry.size.w.max(1) as f32 * M;
@@ -567,7 +571,7 @@ pub fn apply(r: &mut Registry) {
         } else if let Some(i) = t.mini.iter().position(|m| m.id == id) {
             let m = &t.mini[i];
             let offset = i as f32 - (t.mini.len() as f32 - 1.) / 2.;
-            let depth = taskbar::DEPTH + MINI_BEHIND;
+            let depth = taskbar::DEPTH + MINI_BEHIND + step;
             let height = w.geometry.size.h as f32 * M * MINI_WIDTH / natural;
             let shelf = s.stand(
                 d,

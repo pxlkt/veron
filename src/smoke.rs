@@ -1368,6 +1368,38 @@ fn the_world_through_each_eye() -> Result<()> {
         assert!(above(r, id) < -0.15);
     }
     look(&app, "theater", &eyes(-0.15, 1.3), &[])?;
+    // More of what is on the now bar, right on its pill.
+    use ui::shell::activity::{Part, tests as activity};
+    for (part, name) in [
+        (Part::Thread(1), "now-thread"),
+        (Part::Call, "now-call"),
+        (Part::Player(2), "now-player"),
+    ] {
+        ui::shell::click(&mut app.server.registry, Btn::Activity(part));
+        if matches!(part, Part::Thread(_)) {
+            let s = &mut app.server.registry.desktop.shell;
+            s.activity.told(activity::reading("Penthouse bedroom"));
+            activity::wait(&mut app.server.registry, time)
+        }
+        run(&mut app, &mut time, 600)?;
+        // No small window reaches through it.
+        let r = &app.server.registry;
+        let panel = ui::shell::activity::draw(&r.desktop, 1.);
+        for w in r.windows.values().filter(|w| w.opacity > 0.) {
+            let [wide, high] =
+                [w.geometry.size.w, w.geometry.size.h].map(|v| v as f32 * geom::M * w.scale);
+            for i in 0..81 {
+                let [x, y] = [i % 9, i / 9].map(|v| v as f32 / 8. - 0.5);
+                let at = Pose(panel.pose).translate_local(x * panel.size[0], y * panel.size[1], 0.);
+                let [x, y, out] = Pose(Pose(at).within(w.transform)).origin();
+                let over = x.abs() < wide / 2. && y.abs() < high / 2.;
+                assert!(!over || out > 0.02, "{name}: {out}")
+            }
+        }
+        look(&app, name, &eyes(-0.55, 1.9), &[])?;
+    }
+    ui::shell::click(&mut app.server.registry, Btn::Activity(Part::Player(2)));
+    run(&mut app, &mut time, 600)?;
     // Leaving theater, the pulled window flies back to its spot at its
     // own size, and the windows opened in theater find a place there.
     ui::shell::theater::exit(&mut app.server.registry);

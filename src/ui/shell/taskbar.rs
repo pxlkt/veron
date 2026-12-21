@@ -5,7 +5,7 @@ pub const KEY: &str = "taskbar";
 pub const DEPTH: f32 = TASKBAR_DEPTH;
 const TILT: f32 = 34.;
 /// Center of the bar relative to the center point.
-const Y: f32 = -0.51;
+pub const Y: f32 = -0.62;
 pub const HEIGHT: f32 = 64.;
 /// Top edge, for panels that stand above it.
 pub const TOP: f32 = Y + HEIGHT * UNIT / 2.;
