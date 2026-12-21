@@ -1,4 +1,4 @@
-//! Loads `VRM2` room meshes (UV-packed, backface-oriented, spatially clustered)
+//! Loads `VRM3` room meshes (UV-packed, backface-oriented, spatially clustered)
 //! and `worlds.json` metadata.
 import type { World } from "../contract.ts";
 import worldsData from "../../generated/worlds.json";
@@ -212,7 +212,7 @@ export function uploadRoomMesh(
   gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
   gl.bufferData(gl.ARRAY_BUFFER, interleaved, gl.STATIC_DRAW);
 
-  // VRM2 32-byte packed vertex layout:
+  // VRM3 32-byte packed vertex layout:
   // 0: vec3 pos (f32 x 3, off 0)
   // 1: vec4 normAux (i16 x 4 snorm, off 12)
   // 2: vec2 atlasUv (u16 x 2 unorm, off 20)

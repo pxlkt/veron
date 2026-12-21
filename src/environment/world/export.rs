@@ -1,4 +1,4 @@
-//! Exports room plans, optimized UV-packed meshes (`VRM2`) and Vulkan parity
+//! Exports room plans, optimized UV-packed meshes (`VRM3`) and Vulkan parity
 //! reference renders for the browser client (`web/generated`, `web/parity`).
 use super::*;
 use anyhow::Result;
@@ -93,31 +93,31 @@ fn atlas_dims(_world: World) -> (u32, u32) {
 }
 
 // Shader kinds matching web/src/render/mesh.ts.
-const KIND_BAKED_SOLID: u8 = 0;           // Cinema: Panel/Brass/Black/Piping/Fluting; Penthouse: Chalk/Leaf/Print
-const KIND_BAKED_RIM: u8 = 1;             // Cinema: Velvet, Leather
-const KIND_CINEMA_DETAIL: u8 = 2;         // Cinema: Carpet, Quilt, Plaster
-const KIND_PENTHOUSE_METAL: u8 = 3;       // Penthouse: Metal
-const KIND_PENTHOUSE_GLOSS: u8 = 4;       // Penthouse: Clay, Bronze
-const KIND_PENTHOUSE_DECK_FLOOR: u8 = 5;  // Penthouse: Teak deck floor top (uDeckTeak + uDeckAo)
-const KIND_PENTHOUSE_TEAK_WOOD: u8 = 6;   // Penthouse: Teak non-floor + Slats
-const KIND_PENTHOUSE_OAK_FLOOR: u8 = 7;   // Penthouse: Oak interior floor (uWalnutLut + boards + strip)
-const KIND_PENTHOUSE_OAK: u8 = 8;         // Penthouse: Oak walls/cabinets/furniture (uWalnutLut)
-const KIND_PENTHOUSE_STONE: u8 = 9;       // Penthouse: Stone (uMarbleField + uHashMain)
-const KIND_PENTHOUSE_EXT_TEXTILE: u8 = 10;// Penthouse: exterior Linen, Jade
-const KIND_PENTHOUSE_TEXTILE: u8 = 11;    // Penthouse: interior Linen, Jade, Mist
-const KIND_PENTHOUSE_WOOL: u8 = 12;       // Penthouse: interior Wool rug
-const KIND_PENTHOUSE_PAD: u8 = 13;        // Penthouse: interior Pad headboard & sofa backs
-const KIND_PENTHOUSE_BEDDING: u8 = 14;    // Penthouse: interior Throw, Cuff, Pillow
-const KIND_PENTHOUSE_PRINT: u8 = 15;      // Penthouse: framed Print landscapes (exact albedo & spill)
-const KIND_EMISSIVE_CINEMA: u8 = 16;      // Cinema: Lamp, Cove
-const KIND_CINEMA_LENS: u8 = 17;          // Cinema: Lens, rear Black
-const KIND_CINEMA_CURTAIN: u8 = 18;       // Cinema: pleated Curtain (per-vertex Gouraud)
-const KIND_PENTHOUSE_BEACON: u8 = 19;     // Penthouse: Beacon
-const KIND_PENTHOUSE_LED: u8 = 20;        // Penthouse: Led
-const KIND_PENTHOUSE_BEZEL: u8 = 21;      // Penthouse: Bezel
-const KIND_PENTHOUSE_TOWER: u8 = 22;      // Penthouse: Tower
-const KIND_PENTHOUSE_STREETS: u8 = 23;    // Penthouse: Streets
-const KIND_PENTHOUSE_DOME: u8 = 24;       // Penthouse: SkyDome
+const KIND_BAKED_SOLID: u8 = 0; // Cinema: Panel/Brass/Black/Piping/Fluting; Penthouse: Chalk/Leaf/Print
+const KIND_BAKED_RIM: u8 = 1; // Cinema: Velvet, Leather
+const KIND_CINEMA_DETAIL: u8 = 2; // Cinema: Carpet, Quilt, Plaster
+const KIND_PENTHOUSE_METAL: u8 = 3; // Penthouse: Metal
+const KIND_PENTHOUSE_GLOSS: u8 = 4; // Penthouse: Clay, Bronze
+const KIND_PENTHOUSE_DECK_FLOOR: u8 = 5; // Penthouse: Teak deck floor top (uDeckTeak + uDeckAo)
+const KIND_PENTHOUSE_TEAK_WOOD: u8 = 6; // Penthouse: Teak non-floor + Slats
+const KIND_PENTHOUSE_OAK_FLOOR: u8 = 7; // Penthouse: Oak interior floor (uWalnutLut + boards + strip)
+const KIND_PENTHOUSE_OAK: u8 = 8; // Penthouse: Oak walls/cabinets/furniture (uWalnutLut)
+const KIND_PENTHOUSE_STONE: u8 = 9; // Penthouse: Stone (uMarbleField + uHashMain)
+const KIND_PENTHOUSE_EXT_TEXTILE: u8 = 10; // Penthouse: exterior Linen, Jade
+const KIND_PENTHOUSE_TEXTILE: u8 = 11; // Penthouse: interior Linen, Jade, Mist
+const KIND_PENTHOUSE_WOOL: u8 = 12; // Penthouse: interior Wool rug
+const KIND_PENTHOUSE_PAD: u8 = 13; // Penthouse: interior Pad headboard & sofa backs
+const KIND_PENTHOUSE_BEDDING: u8 = 14; // Penthouse: interior Throw, Cuff, Pillow
+const KIND_PENTHOUSE_PRINT: u8 = 15; // Penthouse: framed Print landscapes (exact albedo & spill)
+const KIND_EMISSIVE_CINEMA: u8 = 16; // Cinema: Lamp, Cove
+const KIND_CINEMA_LENS: u8 = 17; // Cinema: Lens, rear Black
+const KIND_CINEMA_CURTAIN: u8 = 18; // Cinema: pleated Curtain (per-vertex Gouraud)
+const KIND_PENTHOUSE_BEACON: u8 = 19; // Penthouse: Beacon
+const KIND_PENTHOUSE_LED: u8 = 20; // Penthouse: Led
+const KIND_PENTHOUSE_BEZEL: u8 = 21; // Penthouse: Bezel
+const KIND_PENTHOUSE_TOWER: u8 = 22; // Penthouse: Tower
+const KIND_PENTHOUSE_STREETS: u8 = 23; // Penthouse: Streets
+const KIND_PENTHOUSE_DOME: u8 = 24; // Penthouse: SkyDome
 
 // Zone tags for exact portal/side culling.
 const ZONE_SHARED: u8 = 0;
@@ -309,12 +309,7 @@ fn is_dead_face(world: World, mat: u8, min: [f32; 3], max: [f32; 3], avg_n: [f32
     false
 }
 
-fn classify_patch(
-    world: World,
-    mat: u8,
-    min: [f32; 3],
-    max: [f32; 3],
-) -> (u8, u8, u8, u16) {
+fn classify_patch(world: World, mat: u8, min: [f32; 3], max: [f32; 3]) -> (u8, u8, u8, u16) {
     let mid = [
         0.5 * (min[0] + max[0]),
         0.5 * (min[1] + max[1]),
@@ -415,8 +410,7 @@ fn classify_patch(
         && (min[1] > 2.30 || min[2] > 10.95 || max[0] < -6.95 || min[0] > 6.95);
     let is_roof_slats = mat == Material::Slats as u8 && min[1] > 2.40;
     let is_roof_stone = mat == Material::Stone as u8 && min[1] > 2.40;
-    let is_far_outside =
-        mat == Material::Streets as u8 || r_mid >= 45. || is_roof_stone;
+    let is_far_outside = mat == Material::Streets as u8 || r_mid >= 45. || is_roof_stone;
     let layer = if mat == Material::SkyDome as u8 {
         LAYER_SKY
     } else if is_far_outside {
@@ -471,7 +465,14 @@ fn classify_patch(
     (kind, zone, layer, cell)
 }
 
-fn detail_weight(mat: u8, _inside: bool, world: World, zone: u8, min: [f32; 3], max: [f32; 3]) -> f32 {
+fn detail_weight(
+    mat: u8,
+    _inside: bool,
+    world: World,
+    zone: u8,
+    min: [f32; 3],
+    max: [f32; 3],
+) -> f32 {
     // Distant skyline antennas need minimal lightmap area (uniform ambient + rim).
     if world.in_penthouse() {
         let r = (0.5 * (min[0] + max[0])).hypot(0.5 * (min[2] + max[2]));
@@ -488,10 +489,10 @@ fn detail_weight(mat: u8, _inside: bool, world: World, zone: u8, min: [f32; 3], 
         2 | 3 | 6 | 13 => 80.,       // Cinema carpet, sconce walls, fluting
         28 => 58.,                   // Penthouse chalk walls & ceiling (coves, sconces, pendants)
         17 | 19 | 20 | 21 | 24 | 25 | 32..=37 => 48.,
-        0 | 1 | 11 => 38.,           // Cinema chairs (velvet, leather, quilt)
-        7 => 34.,                    // Cinema plaster ceiling
-        8 => 10.,                    // Cinema black masking
-        _ => 22.,                    // Metal, brass, piping, clay, bronze, leaf
+        0 | 1 | 11 => 38., // Cinema chairs (velvet, leather, quilt)
+        7 => 34.,          // Cinema plaster ceiling
+        8 => 10.,          // Cinema black masking
+        _ => 22.,          // Metal, brass, piping, clay, bronze, leaf
     };
     if !world.in_penthouse() {
         return base;
@@ -596,12 +597,8 @@ fn try_pack(patches: &mut [PreparedPatch], scale: f32, atlas_w: u32, atlas_h: u3
         .filter(|(_, p)| uses_baked_atlas(p.kind))
         .map(|(i, p)| {
             let max_dim: f32 = 384.;
-            let pw = (p.want_w * scale)
-                .round()
-                .clamp(p.min_px as f32, max_dim) as u32;
-            let ph = (p.want_h * scale)
-                .round()
-                .clamp(p.min_px as f32, max_dim) as u32;
+            let pw = (p.want_w * scale).round().clamp(p.min_px as f32, max_dim) as u32;
+            let ph = (p.want_h * scale).round().clamp(p.min_px as f32, max_dim) as u32;
             (i, pw, ph)
         })
         .collect();
@@ -906,7 +903,10 @@ fn encode_vrm2(world: World, mesh: &Builder) -> (Vec<u8>, usize, usize, usize, f
             hi = mid;
         }
     }
-    assert!(try_pack(&mut patches, lo, atlas_w, atlas_h), "final pack failed");
+    assert!(
+        try_pack(&mut patches, lo, atlas_w, atlas_h),
+        "final pack failed"
+    );
 
     // Compute atlas fill ratio.
     let used_area: u64 = patches

@@ -379,7 +379,7 @@ export function createRenderer(canvas: HTMLCanvasElement): VeronRenderer {
       hasRoom && screenInRoom && hasDrawScreen && amount >= 1 && screen!.alpha >= 0.999 && !mediaLayerActive;
 
     // Split depth range [0.0, 0.75] for room + room screen, [0.75, 1.0] for desktop
-    // overlays so we NEVER need a second 4x MSAA depth clear while preserving D16 precision.
+    // overlays so we NEVER need a second 4x MSAA depth clear while preserving D24 precision.
     const useDepthSplit = hasRoom && reversedZ;
     if (useDepthSplit) {
       gl.depthRange(0.0, 0.75);

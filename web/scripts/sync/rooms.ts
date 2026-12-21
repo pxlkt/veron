@@ -1,4 +1,4 @@
-//! Exports room plans, UV-packed `VRM2` meshes and GLSL ES 3.00 shaders from
+//! Exports room plans, UV-packed `VRM3` meshes and GLSL ES 3.00 shaders from
 //! the Rust source into web/generated. Skips work when inputs are unchanged.
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
