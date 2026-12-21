@@ -59,7 +59,10 @@ export async function parity(): Promise<boolean> {
 
   let [looks, items, count] = [0, 0, 0];
   const MOST = 12;
+  /** How many are told of one place. */
+  const FEW = 3;
   const seen = new Set<string>();
+  const places = new Map<string, number>();
   for (const name of index.cases as string[]) {
     const one = read(`cases/${name}.json`) as Case;
     for (const look of play(one, index.twelve)) {
@@ -68,9 +71,12 @@ export async function parity(): Promise<boolean> {
       for (const d of differences(look.rust, look.here)) {
         count += 1;
         // The same one in many states is told of once.
-        const place = `${d.at} ${typeof d.rust === "number" ? "" : print(d.rust)}`;
-        if (seen.has(place) || seen.size >= MOST) continue;
-        seen.add(place);
+        const one = `${d.at} ${typeof d.rust === "number" ? "" : print(d.rust)}`;
+        const place = d.at.replace(/\[\d+\]/, "").replace(/ ["{].*/, "");
+        const told = places.get(place) ?? 0;
+        if (seen.has(one) || seen.size >= MOST || told >= FEW) continue;
+        seen.add(one);
+        places.set(place, told + 1);
         tell(`${name}, ${look.when}`, d);
       }
     }

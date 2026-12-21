@@ -327,6 +327,17 @@ impl Export {
         Ok(())
     }
 }
+/// Whether Pango has the font, and not another in its place.
+fn set_in(font: &str) -> Result<bool> {
+    use pangocairo::{
+        cairo::{Context, Format, ImageSurface},
+        pango::prelude::*,
+    };
+    let c = Context::new(&ImageSurface::create(Format::ARgb32, 1, 1)?)?;
+    let l = lay(&c, "", 1., 13., Align::Start, Weight::Medium);
+    let found = (l.font_description()).and_then(|d| l.context().load_font(&d));
+    Ok(found.is_some_and(|f| f.describe().family().is_some_and(|v| v == font)))
+}
 /// Where Pango puts each glyph of a line, from its place's top left corner, in
 /// pixels, for a canvas at the scale the surfaces have.
 fn set(line: &str) -> Result<Value> {
@@ -1060,6 +1071,10 @@ fn export_web() -> Result<()> {
         std::fs::create_dir_all(dir.join(part))?
     }
     crate::icons::register_font();
+    assert!(
+        set_in(FONT)?,
+        "{FONT} is not installed, and another font would be measured"
+    );
     let art = "thumbnails/Living.png";
     for size in [30., 84., 28.] {
         crate::icons::wait(art, art_size([size; 2]))

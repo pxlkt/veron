@@ -76,6 +76,7 @@ test("a hand takes a film to theater, moves seat and leaves", () => {
 });
 test("a trigger held down presses once", () => {
   const { s, step, toward } = rig();
+  step();
   step({}, 1);
   const poses: Sample["poses"] = [null, toward({ Open: "Theater" })];
   for (let i = 0; i < 5; i++) step({ poses, clicks: [false, true] });

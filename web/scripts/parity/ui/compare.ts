@@ -40,16 +40,11 @@ function first(rust: unknown, here: unknown, at: string): Difference | null {
 }
 const alike = (a: unknown, b: unknown) => first(a, b, "") === null;
 
-/** Lists of things drawn or pressed one after another: what one side has more
- *  of is told of as that, and the rest is still compared. */
+/** Lists of things drawn or pressed one after another. What is alike on both
+ *  sides is found first. Between that, things of one kind are taken for each
+ *  other, and what is left is only on its side. */
 function* list(rust: unknown[], here: unknown[], at: string): Generator<Difference> {
-  if (rust.length === here.length) {
-    for (const [i, one] of rust.entries()) {
-      const found = first(one, here[i], `${at}[${i}]`);
-      if (found) yield { ...found, at: `${found.at}${named(one)}` };
-    }
-    return;
-  }
+  if (rust.length === here.length && rust.every((one, i) => alike(one, here[i]))) return;
   // The longest run of both, one from the other.
   const longest = Array.from({ length: rust.length + 1 }, () => Array(here.length + 1).fill(0));
   for (let i = rust.length - 1; i >= 0; i--) {
@@ -61,11 +56,34 @@ function* list(rust: unknown[], here: unknown[], at: string): Generator<Differen
   }
   let [i, k] = [0, 0];
   while (i < rust.length || k < here.length) {
-    if (i < rust.length && k < here.length && alike(rust[i], here[k])) [i, k] = [i + 1, k + 1];
-    else if (k >= here.length || (i < rust.length && longest[i + 1]![k] >= longest[i]![k + 1]))
-      yield { at: `${at}[${i}] only in Rust`, rust: rust[i++] };
-    else yield { at: `${at}[${k}] only here`, here: here[k++] };
+    if (i < rust.length && k < here.length && alike(rust[i], here[k])) {
+      [i, k] = [i + 1, k + 1];
+      continue;
+    }
+    const [more, others]: [number[], number[]] = [[], []];
+    while ((i < rust.length || k < here.length) && !alike(rust[i] ?? null, here[k] ?? null)) {
+      const from = k >= here.length || (i < rust.length && longest[i + 1]![k] >= longest[i]![k + 1]);
+      if (from) more.push(i++);
+      else others.push(k++);
+    }
+    for (const i of more) {
+      const k = others.findIndex((k) => kind(rust[i]) === kind(here[k]));
+      const one = `${at}[${i}]`;
+      if (k < 0) yield { at: `${one} only in Rust`, rust: rust[i] };
+      else {
+        const [other] = others.splice(k, 1) as [number];
+        const found = first(rust[i], here[other], one);
+        if (found) yield { ...found, at: `${found.at}${named(rust[i])}` };
+        else yield { at: `${one} stands elsewhere${named(rust[i])}`, rust: i, here: other };
+      }
+    }
+    for (const k of others) yield { at: `${at}[${k}] only here`, here: here[k] };
   }
+}
+/** What sort of item, button or command it is. */
+function kind(of: unknown): string {
+  if (!of || typeof of !== "object" || Array.isArray(of)) return `${Array.isArray(of) ? of[0] : of}`;
+  return "action" in of ? kind(of.action) : Object.keys(of)[0]!;
 }
 /** What an item says, for whoever looks for it. */
 function named(item: unknown): string {

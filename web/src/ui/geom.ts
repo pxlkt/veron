@@ -206,3 +206,11 @@ export function clamp(v: number, low: number, high: number): number {
 export function toRadians(degrees: number): number {
   return (degrees * PI) / 180;
 }
+/** What an `f32` has of it. It matters where a number is told to the user. */
+export const single = Math.fround;
+export const sum = (a: number, b: number): number => single(single(a) + single(b));
+/** `{:.1}` in Rust, for a single: right between two, the even one. */
+export function tenths(v: number): string {
+  const [n, half] = [Math.floor(v * 10), (v * 10) % 1 === 0.5];
+  return ((half ? n + (n % 2) : Math.round(v * 10)) / 10).toFixed(1);
+}

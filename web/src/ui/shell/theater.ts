@@ -19,7 +19,20 @@ import {
   screenPose,
   seatFrame,
 } from "../environment.ts";
-import { M, type Matrix, OUTPUT, PI, type Pair, type Point, Pose, TAU, clamp } from "../geom.ts";
+import {
+  M,
+  type Matrix,
+  OUTPUT,
+  PI,
+  type Pair,
+  type Point,
+  Pose,
+  TAU,
+  clamp,
+  single,
+  sum,
+  tenths,
+} from "../geom.ts";
 import type { Glyph } from "../glyph.ts";
 import type { Facing } from "../layout.ts";
 import type { Spec } from "../mod.ts";
@@ -571,8 +584,7 @@ export function draw(r: Registry, a: number): Spec {
     ticket(c, t, d.now);
   } else {
     const [left, right, top, bottom] = [327, 480, 45, 136];
-    // Halves round as a single's do.
-    const size = `${Math.fround(WIDTH + t.size * STEP).toFixed(1)} m`;
+    const size = `${tenths(sum(WIDTH, single(t.size * single(STEP))))} m`;
     control.step(c, [left, top], control.TILE[0], "Size", size, (n) => ({ Size: n }));
     const curve = t.curve ? "Curved" : "Flat";
     control.tile(c, [right, top], "Curve", curve, on(t.bend), "Curve");

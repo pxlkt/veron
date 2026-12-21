@@ -13,6 +13,10 @@ bun run check    # types and tests
 bun run parity   # compare the interface and the rooms with veron's own
 ```
 
+The page plays a film of one's own or a test pattern. The pointer is the laser,
+X calls the taskbar, WASD looks around, holding Y brings the world round and
+space pauses. In a headset it is all as in veron.
+
 ## One source
 
 The Rust program is where things are decided. The client is made to follow it
@@ -23,7 +27,8 @@ with as little work as there can be:
 - **Rooms** are not modeled again. `sync` exports each world's mesh, plan,
   seats and screen from src/environment/world.rs.
 - **The interface** is written in TypeScript, one file for each Rust file
-  under the same name (`src/ui/shell/theater.rs` is `web/src/ui/theater.ts`),
+  under the same name (`src/ui/shell/theater.rs` is
+  `web/src/ui/shell/theater.ts`),
   with the same functions in the same order. Both draw through a `Canvas` with
   the same methods, so a change in one reads the same in the other.
 - **Parity** finds what was missed. veron writes down what it draws in many
@@ -32,3 +37,64 @@ with as little work as there can be:
   to change.
 
 web/src/contract.ts is what the interface and the renderer know of each other.
+
+## Changing the interface
+
+Change the Rust, run `bun run parity ui`, and do what it says:
+
+```
+cinema, 5.00 s, after {"Press":{"Open":"Theater"}}
+  theater items[22].Text.text "The Marquee · Take a seat"
+    Rust  "The Marquee · Take a seat"
+    here  "The Marquee · Pick a seat"
+    src/ui/shell/theater.rs, web/src/ui/shell/theater.ts
+```
+
+The same name is in the other file, a few lines from the same place. Tried with
+a number (`WIDTH`), a label and a new button in theater.rs, it told of all three
+at once, and each was the same one line in theater.ts. A run takes 20 seconds.
+What nothing in the states shows is not compared, so a new panel, tab or button
+that leads somewhere wants a step in `cases` of src/ui/shell/web.rs.
+
+| Rust | here |
+| --- | --- |
+| src/ui/shell/{theater,now,activity,share,taskbar,talk,canvas,control,pins,services,mod}.rs | web/src/ui/shell/ |
+| src/ui/{anim,highlight,mod}.rs | web/src/ui/ |
+| src/{geom,layout,registry,input,chrome,environment,icons,glyph}.rs, as far as theater goes by them | web/src/ui/ |
+| Pango, Cairo's part in canvas.rs | web/src/ui/pango.ts, web/src/ui/shell/canvas.ts |
+| pulldown-cmark, in talk.rs | web/src/ui/markdown.ts |
+| src/main.rs, src/vr.rs | web/src/app |
+
+Rooms, seats, screens, glyphs, previews and the names of environments are not
+in the TypeScript at all. They come with `sync`.
+
+`parity` compares, in this order:
+
+- every item, button, pose, highlight and request of each state, number for
+  number. Rust counts in singles, so to 2 in 10 000.
+- where each letter stands, to a pixel of the surface.
+- Cairo's pixels with the browser's. They are left side by side in
+  web/parity/ui, the difference on the right. Cairo hints letters, which has
+  them up to a pixel taller.
+
+Letters the font does not have (日本語, ☐) come from whatever font a machine
+has. They are told of and do not count.
+
+## What a guest does not have
+
+- of the taskbar: the launcher, pinned apps, the keyboard, notifications, the
+  control panel and with it the choice of what shows below the bar, and
+  carrying the bar about
+- dictation, captures, the porthole, game mode and the radial menu
+- `Cinema sound` is there and does nothing, as on a machine without its filter
+- the sounds of cues, which are the user's own files. Controllers do pulse.
+
+The states play calls, threads, shared windows and small windows too. Those
+are drawn as in veron, but nothing here tells of any yet.
+
+## Driving it from elsewhere
+
+Whatever a press does goes through `click(r, button)` in web/src/ui/shell/mod.ts,
+what the interface asks for comes out of `Shell.services`, and what it is told
+goes in by `Shell.told`, both in the companion's own words. A host can stand on
+the other side of the three.
