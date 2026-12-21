@@ -276,8 +276,48 @@ function deriveWorldVariants(worldVertEs3: string, worldFragEs3: string) {
   );
   const glassFn = penthouseSrc.slice(penthouseSrc.indexOf("vec3 penthouse(){"));
 
+  // Shared std140 UBO layout for all runtime room shaders (bound once per eye -> 0 uniform calls per draw!).
+  const EYE_UBO_DECL = [
+    "layout(std140) uniform EyeUbo {",
+    "    vec4 uClip[4];",
+    "    vec4 uParams;",
+    "    vec4 uEye;",
+    "    vec4 uHorizon;",
+    "    vec4 uScreen;",
+    "    vec4 uOrientation;",
+    "    vec4 uLight;",
+    "    vec4 uFogColor;",
+    "    vec4 uTowerWall;",
+    "    vec4 uTowerRefl;",
+    "    vec4 uTowerBand;",
+    "    vec4 uAsphalt;",
+    "    vec4 uTile;",
+    "    vec4 uBeaconColor;",
+    "    vec4 uLedColor;",
+    "};",
+  ].join("\n");
+
+  const useEyeUbo = (src: string): string =>
+    src
+      .replace(/struct Params\s*\{[^}]*\};\s*\n?/g, "")
+      .replace(/uniform Params p;\s*\n?/g, "")
+      .replace(/uniform vec3 u(?:HorizonRgb|FogColor|TowerWall|TowerRefl|TowerBand|Asphalt|Tile);\s*\n?/g, "")
+      .replace(/\bp\.clip\b/g, "uClip")
+      .replace(/\bp\.light\b/g, "uLight")
+      .replace(/\bp\.screen\b/g, "uScreen")
+      .replace(/\bp\.eye\b/g, "uEye")
+      .replace(/\bp\.orientation\b/g, "uOrientation")
+      .replace(/\buHorizonRgb\b/g, "uHorizon.rgb")
+      .replace(/\buFogColor\b/g, "uFogColor.rgb")
+      .replace(/\buTowerWall\b/g, "uTowerWall.rgb")
+      .replace(/\buTowerRefl\b/g, "uTowerRefl.rgb")
+      .replace(/\buTowerBand\b/g, "uTowerBand.rgb")
+      .replace(/\buAsphalt\b/g, "uAsphalt.rgb")
+      .replace(/\buTile\b/g, "uTile.rgb")
+      .replace("precision highp float;\n", `precision highp float;\n${EYE_UBO_DECL}\n`);
+
   // VRM3 vertex adapter for worldVert (unpacks normAux/meta into world.vert inputs).
-  const vrm2WorldVert = worldVertEs3
+  const vrm2WorldVertBake = worldVertEs3
     .replace(
       /layout\(location=1\)\s+in\s+vec3\s+normal;\s*\nlayout\(location=2\)\s+in\s+vec2\s+surface;/,
       [
@@ -295,11 +335,12 @@ function deriveWorldVariants(worldVertEs3: string, worldFragEs3: string) {
         "    vec2 surface = vec2(floor(meta.x * 255.0 + 0.5), normAux.w * 2.0);",
       ].join("\n"),
     );
+  const vrm2WorldVert = useEyeUbo(vrm2WorldVertBake);
 
   // UV-space baker vertex shader: rasterizes each chart into its atlas rect,
   // with optional sub-texel jitter so border texel centers are never missed by
   // top-left rasterization tie-breaking.
-  const bakeWorldVert = vrm2WorldVert
+  const bakeWorldVert = vrm2WorldVertBake
     .replace(
       "uniform Params p;",
       "uniform Params p;\nuniform vec2 uBakeJitter;",
@@ -481,10 +522,9 @@ function deriveWorldVariants(worldVertEs3: string, worldFragEs3: string) {
     "in float vAo;",
     "flat in int vMat;",
     "layout(location=0) out vec4 color;",
+    EYE_UBO_DECL,
     "uniform sampler2D uStaticMap;",
     "uniform sampler2D uFilm;",
-    "uniform vec4 uParams; // x=spillScale, y=blink",
-    "uniform vec4 uEye;",
     paletteDecl,
     matDeclsCinema,
     "void main(){",
@@ -556,7 +596,7 @@ function deriveWorldVariants(worldVertEs3: string, worldFragEs3: string) {
     "            vec3 refl = uHorizon.rgb * 0.36;",
     "            if (Vg.z > 0.0 && uParams.z < 4.0) {",
     "                vec2 hit = pane.xy + Vg.xy * ((pane.z - uParams.z) / Vg.z);",
-    "                vec2 guv = (hit - uScreen.xy) / vec2(uScreen.w, uExtra.w);",
+    "                vec2 guv = (hit - uScreen.xy) / vec2(uScreen.w, uOrientation.w);",
     "                if (max(abs(guv.x), abs(guv.y)) < 1.0) refl = textureLod(uFilm, 0.5 + guv * vec2(0.5, -0.5), 0.0).rgb * uParams.w;",
     "            }",
     "            lit = mix(lit, refl, 0.074 + 0.28 * pow(1.0 - abs(Vg.z), 3.0));",
@@ -576,13 +616,9 @@ function deriveWorldVariants(worldVertEs3: string, worldFragEs3: string) {
     "in float vAo;",
     "flat in int vMat;",
     "layout(location=0) out vec4 color;",
+    EYE_UBO_DECL,
     "uniform sampler2D uStaticMap;",
     "uniform sampler2D uFilm;",
-    "uniform vec4 uParams;  // x=spillScale, y=blink, z=screenZ, w=glow",
-    "uniform vec4 uEye;",
-    "uniform vec4 uHorizon; // rgb=horizon(), w=lamps",
-    "uniform vec4 uScreen;  // xyz=screenCenter, w=screenHalfW",
-    "uniform vec4 uExtra;   // w=screenHalfH",
     matDeclsPenthouse,
   ].join("\n");
 
@@ -627,7 +663,7 @@ function deriveWorldVariants(worldVertEs3: string, worldFragEs3: string) {
     "            vec3 locEye = uEye.xyz - uScreen.xyz;",
     "            vec3 r = reflect(rel - locEye, vec3(0.0, 1.0, 0.0));",
     "            if (r.z < -0.001 && rel.z > 0.0) {",
-    "                vec2 ruv = (rel.xy - r.xy * rel.z / r.z) / vec2(uScreen.w, uExtra.w);",
+    "                vec2 ruv = (rel.xy - r.xy * rel.z / r.z) / vec2(uScreen.w, uOrientation.w);",
     "                float shine = 1.0 - smoothstep(0.65, 1.48, max(abs(ruv.x), abs(ruv.y)));",
     "                if (shine > 0.0) {",
     "                    float ao = textureLod(uDeckAo, vec2((at.x + 7.0) * (1.0 / 14.0), (at.z + 5.0) * (1.0 / 9.0)), 0.0).r;",
@@ -1288,7 +1324,7 @@ function deriveWorldVariants(worldVertEs3: string, worldFragEs3: string) {
     walnutLutBakeFrag,
     marbleFieldBakeFrag,
     cinemaDetailFrag,
-    cinemaCurtainVert,
+    cinemaCurtainVert: useEyeUbo(cinemaCurtainVert),
     cinemaCurtainFrag,
     penthouseDeckFloorFrag,
     penthouseDeckFloorGlassFrag: withGlass(penthouseDeckFloorFrag),
@@ -1312,18 +1348,18 @@ function deriveWorldVariants(worldVertEs3: string, worldFragEs3: string) {
     penthouseBeddingGlassFrag: withGlass(penthouseBeddingFrag),
     penthousePrintFrag,
     penthousePrintGlassFrag: withGlass(penthousePrintFrag),
-    cinemaLensFrag,
-    towerVert,
-    towerFrag: towerFragBase,
-    towerGlassFrag: withGlass(towerFragBase),
-    streetsFrag: streetsFragBase,
-    streetsGlassFrag: withGlass(streetsFragBase),
-    bezelFrag: bezelFragBase,
-    bezelGlassFrag: withGlass(bezelFragBase),
+    cinemaLensFrag: useEyeUbo(cinemaLensFrag),
+    towerVert: useEyeUbo(towerVert),
+    towerFrag: useEyeUbo(towerFragBase),
+    towerGlassFrag: useEyeUbo(withGlass(towerFragBase)),
+    streetsFrag: useEyeUbo(streetsFragBase),
+    streetsGlassFrag: useEyeUbo(withGlass(streetsFragBase)),
+    bezelFrag: useEyeUbo(bezelFragBase),
+    bezelGlassFrag: useEyeUbo(withGlass(bezelFragBase)),
     domeBakeFrag,
     domeBakeRgbFrag,
-    domeRuntimeFrag,
-    domeRuntimeGlassFrag: withGlass(domeRuntimeFrag),
+    domeRuntimeFrag: useEyeUbo(domeRuntimeFrag),
+    domeRuntimeGlassFrag: useEyeUbo(withGlass(domeRuntimeFrag)),
   };
 }
 

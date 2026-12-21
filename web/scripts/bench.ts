@@ -541,7 +541,7 @@ window.__coldDone = (async () => {
     // after full JIT warmup so one-time compilation & CDP overhead cancel out.
     await chrome.call("HeapProfiler.enable");
     await chrome.call("Performance.enable");
-    await chrome.evalJson("window.__bench.runAllocLoop(120)");
+    await chrome.evalJson("window.__bench.runAllocLoop(500)");
     await chrome.call("HeapProfiler.collectGarbage");
     const m0 = await chrome.call<{ metrics: Array<{ name: string; value: number }> }>(
       "Performance.getMetrics",

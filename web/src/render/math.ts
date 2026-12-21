@@ -52,7 +52,10 @@ export function clipMatrix(
   scratchSeen: Float32Array,
 ): void {
   within(pose, viewPose, scratchSeen);
-  const [l, r, t, b] = fov;
+  const l = fov[0];
+  const r = fov[1];
+  const t = fov[2];
+  const b = fov[3];
   const x = 1 / (r - l);
   const y = 1 / (t - b);
   const px0 = 2 * x;
@@ -142,7 +145,7 @@ export function beamMatrix(
   const sx = yy * tz - yz * ty;
   const sy = yz * tx - yx * tz;
   const sz = yx * ty - yy * tx;
-  const len = Math.hypot(sx, sy, sz);
+  const len = Math.sqrt(sx * sx + sy * sy + sz * sz);
   let xx: number, xy: number, xz: number;
   if (len > 0.001) {
     xx = sx / len;
@@ -179,7 +182,10 @@ export function tipMatrix(
 }
 
 export function distToOrigin(pose: Matrix, ex: number, ey: number, ez: number): number {
-  return Math.hypot(pose[0][3] - ex, pose[1][3] - ey, pose[2][3] - ez);
+  const dx = pose[0][3] - ex;
+  const dy = pose[1][3] - ey;
+  const dz = pose[2][3] - ez;
+  return Math.sqrt(dx * dx + dy * dy + dz * dz);
 }
 
 /**
@@ -191,7 +197,10 @@ export function setThreeProjection(
   reversedZ: boolean,
   outElements: number[] | Float32Array,
 ): void {
-  const [l, r, t, b] = fov;
+  const l = fov[0];
+  const r = fov[1];
+  const t = fov[2];
+  const b = fov[3];
   const x = 1 / (r - l);
   const y = 1 / (t - b);
   outElements[0] = 2 * x; outElements[4] = 0;     outElements[8] = (r + l) * x;  outElements[12] = 0;
