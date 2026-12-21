@@ -7,7 +7,7 @@ use crate::hold::{Hold, Trail, middle};
 
 /// Face me brings a surface home that is this far from there, as an angle
 /// from the eyes.
-const ASTRAY: f32 = 0.8;
+pub const ASTRAY: f32 = 0.8;
 /// And one that is this far out, or that shows the user its edge.
 const FAR: f32 = 2.;
 const EDGE_ON: f32 = 0.2;

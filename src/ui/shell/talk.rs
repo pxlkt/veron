@@ -1,11 +1,11 @@
-//! What a thread in T3 Code says, set the way T3's dark theme shows it: the
+//! What a thread in T3 Code says, laid out the way T3 does: the
 //! user's messages in bubbles on the right, the agent's as Markdown down the
-//! lane. The measures and colors are those of T3's index.css and chat rows,
-//! in the same pixels.
+//! lane. The measures are those of T3's index.css and chat rows, in the
+//! same pixels. The colors are the shell's own.
 //!
 //! Setting takes a while for a long thread, so `Setter` does it away from the
 //! frame. A frame draws only the pieces that are in sight.
-use super::canvas::Rect;
+use super::canvas::{BRIGHT, BUTTON_RADIUS, DIM, HI, MINT, Rect};
 use anyhow::Result;
 use pangocairo::{
     cairo::{Context, Format, ImageSurface},
@@ -22,16 +22,6 @@ use std::{
     },
 };
 type Color = [f64; 4];
-/// neutral-100 at 90%, neutral-400, blue-400, and the bubble's neutral-950
-/// with 8% white.
-const TEXT: Color = [0.961, 0.961, 0.961, 0.9];
-const STRONG: Color = [0.961, 0.961, 0.961, 1.];
-pub const MUTED: Color = [0.631, 0.631, 0.631, 1.];
-const LINK: Color = [81. / 255., 162. / 255., 1., 1.];
-const BUBBLE: Color = [0.116, 0.116, 0.116, 1.];
-const CHIP: Color = [0.961, 0.961, 0.961, 0.1];
-const CODE: Color = [1., 1., 1., 0.045];
-const RULE: Color = [1., 1., 1., 0.08];
 const SIZE: f32 = 14.;
 const LEADING: f32 = 1.625;
 /// Between paragraphs, lists, quotes and code.
@@ -200,7 +190,7 @@ fn lay(c: &Context, words: &Words) -> pango::Layout {
             add(pango::AttrSize::new_size_absolute(units(words.size * 0.85)).into())
         }
         if style.link && !style.code {
-            let [r, g, b, _] = LINK.map(|v| (v * 65535.) as u16);
+            let [r, g, b, _] = MINT.map(|v| (v * 65535.) as u16);
             add(pango::AttrColor::new_foreground(r, g, b).into())
         }
     }
@@ -234,7 +224,7 @@ impl Page {
                 What::Words(words) => {
                     let layout = lay(c, words);
                     let [x, y] = words.at.map(f64::from);
-                    set(CHIP);
+                    set(HI);
                     let code = words.rich.spans.iter().filter(|s| s.1.chip());
                     for [cx, cy, w, h] in code.flat_map(|s| chips(&layout, &s.0)) {
                         // As tall as the text in it, not as its line.
@@ -332,7 +322,7 @@ impl Flow<'_> {
             size: SIZE,
             leading: LEADING,
             weight: pango::Weight::Normal,
-            color: TEXT,
+            color: BRIGHT,
             mono: false,
             align: Alignment::None,
         }
@@ -431,7 +421,7 @@ impl Flow<'_> {
                     events.next();
                     self.space(SPACE);
                     let y = self.top();
-                    self.fill([x, y, width, 1.], 0., MUTED);
+                    self.fill([x, y, width, 1.], 0., HI);
                     self.y += 1.;
                     self.space(SPACE);
                     continue;
@@ -467,7 +457,6 @@ impl Flow<'_> {
                         size: [20., 18., 16., 14., 14., 14.][level as usize - 1],
                         leading: 1.3,
                         weight: pango::Weight::Semibold,
-                        color: STRONG,
                         ..Self::body(rich, at, width)
                     };
                     self.y += self.set(words)[1];
@@ -480,8 +469,7 @@ impl Flow<'_> {
                     self.fresh = true;
                     self.blocks(events, x + 14.8, width - 14.8, lists);
                     self.margin = 0.;
-                    let [r, g, b, _] = TEXT;
-                    self.fill([x, y, 2., self.y - y], 0., [r, g, b, 0.35]);
+                    self.fill([x, y, 2., self.y - y], 0., DIM);
                     self.space(SPACE)
                 }
                 Tag::CodeBlock(kind) => {
@@ -535,11 +523,10 @@ impl Flow<'_> {
         let under = self.pieces.len();
         let mut inside = y + 12.8;
         if !language.is_empty() {
-            let [r, g, b, _] = STRONG;
             self.set(Words {
                 size: 11.,
                 mono: true,
-                color: [r, g, b, 0.72],
+                color: DIM,
                 ..Self::body(Rich::plain(language), [x + 14.4, y + 7.], width - 28.8)
             });
             inside = y + 34.
@@ -552,7 +539,7 @@ impl Flow<'_> {
             ..Self::body(rich, [x + 14.4, inside], width - 28.8)
         });
         self.y = inside + h + 12.8;
-        self.fill([x, y, width, self.y - y], 8., CODE);
+        self.fill([x, y, width, self.y - y], BUTTON_RADIUS, HI);
         let ground = self.pieces.pop().unwrap();
         self.pieces.insert(under, ground)
     }
@@ -664,7 +651,7 @@ impl Flow<'_> {
                 at += wide[k] + PAD
             }
             self.y += tall + 2. * pad;
-            self.fill([x, self.y, width, 1.], 0., RULE);
+            self.fill([x, self.y, width, 1.], 0., HI);
             self.y += 1.
         }
     }
@@ -702,11 +689,7 @@ impl Flow<'_> {
             r[0] += by
         }
         let left = by - BUBBLE_PAD;
-        self.fill(
-            [left, top, width - left, self.y - top],
-            BUBBLE_RADIUS,
-            BUBBLE,
-        );
+        self.fill([left, top, width - left, self.y - top], BUBBLE_RADIUS, HI);
         let ground = self.pieces.pop().unwrap();
         self.pieces.insert(from, ground);
         self.y += AFTER[0]
@@ -805,7 +788,7 @@ pub mod tests {
         }
         let bubbles: Vec<_> = (page.pieces.iter())
             .filter_map(|p| match p.what {
-                What::Box(r, _, color) if color == BUBBLE => Some(r),
+                What::Box(r, radius, _) if radius == BUBBLE_RADIUS => Some(r),
                 _ => None,
             })
             .collect();

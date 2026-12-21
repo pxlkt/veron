@@ -1,6 +1,6 @@
 //! What the now bar only hints at. Selecting a thread, the people in a call or
 //! what plays opens a small panel right on top of the pill it is on, with
-//! more of it: the thread's latest messages as T3 Code shows them (`talk`),
+//! more of it: the thread's latest messages laid out as in T3 Code (`talk`),
 //! everyone in the call, or the player at a size to look at. Selecting it
 //! again puts the panel away, and so does the end of what it shows.
 use super::{
@@ -16,15 +16,13 @@ const GAP: f32 = 8.;
 const RISE: f32 = 12.;
 const FRONT: f32 = 12.;
 const PAD: f32 = 12.;
-const RADIUS: f32 = 20.;
+const RADIUS: f32 = 22.;
 const HEADER: f32 = 36.;
 /// The lane messages are set in, the room beside it, and how much of them is
 /// in sight.
 const LANE: f32 = 340.;
 const MARGIN: f32 = 14.;
 const VIEW: [f32; 2] = [90., 210.];
-/// The taskbar does not show through.
-const BLACK: [f64; 4] = [0.02, 0.015, 0.03, 0.96];
 /// Below the messages of a thread that is working.
 const WORKING: f32 = 34.;
 const PEOPLE: f32 = 230.;
@@ -257,7 +255,7 @@ fn unix_time() -> f64 {
 }
 fn glass(size: [f32; 2]) -> Canvas {
     let mut c = Canvas::new(size[0], size[1]);
-    c.fill([0., 0., size[0], size[1]], RADIUS, BLACK);
+    c.fill([0., 0., size[0], size[1]], RADIUS, GLASS);
     c
 }
 fn draw_talk(talk: &Talk) -> (Canvas, [f32; 2]) {
@@ -300,7 +298,7 @@ fn draw_talk(talk: &Talk) -> (Canvas, [f32; 2]) {
             "Working for {}",
             lasted((unix_time() - since).max(0.) as u64)
         );
-        c.line([MARGIN, y, LANE, 24.], text, 14., Ink::Color(talk::MUTED))
+        c.line([MARGIN, y, LANE, 24.], text, 14., Ink::Dim)
     }
     c.clip(None);
     (c, size)

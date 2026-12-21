@@ -35,6 +35,8 @@ const UPRIGHT: Stance = Stance {
     forward: 0.03,
     tilt: 14.,
 };
+/// How low and how far out the separate keyboard opens.
+const HOME: [f32; 2] = [-0.74, 0.45];
 /// It rises this far as it opens.
 const RISE: f32 = 0.04;
 struct Stance {
@@ -68,9 +70,10 @@ impl Apart {
     }
 }
 /// Where the separate keyboard opens in the world's frame, for a user the
-/// world faces: where the taskbar's would.
+/// world faces: low and near, whatever is farther out.
 pub fn home() -> Matrix {
-    stance(0., DOCKED.y, taskbar::DEPTH - DOCKED.forward, 0.)
+    let [y, depth] = HOME;
+    stance(0., y, depth, 0.)
 }
 /// How the separate keyboard lies, docked, from where it stands upright.
 pub fn docked() -> Matrix {

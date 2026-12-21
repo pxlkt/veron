@@ -1119,8 +1119,11 @@ mod tests {
                 .iter()
                 .sum();
             assert!(out.sqrt() < 2.1, "{at:?}");
-            let bearing = (at[0] - x).atan2(z - at[2]);
-            assert!(bearing.abs() < 0.9, "{bearing}");
+            let way = |p: [f32; 3]| [p[0] - x, p[1] - y, p[2] - z];
+            let (p, q) = (way(at), way(Pose(home).origin()));
+            let len = |v| crate::geom::dot(v, v).sqrt();
+            let off = (crate::geom::dot(p, q) / (len(p) * len(q))).min(1.).acos();
+            assert!(off < grab::ASTRAY + 0.01, "{off}");
         }
     }
     #[test]
@@ -1473,8 +1476,9 @@ mod tests {
         // The taskbar comes along, a little below the gaze as the head
         // sees it, and nearer than the windows.
         let bar = Pose(taskbar::pose(&r.desktop)).within(lying);
+        let below = (-bar[1][3]).atan2(-bar[2][3]);
         assert!(
-            bar[1][3] < -0.25 && bar[1][3] > -0.5 && bar[0][3].abs() < 1e-4,
+            (0.4..0.6).contains(&below) && bar[0][3].abs() < 1e-4,
             "{bar:?}"
         );
         assert!(bar[2][3] < -0.5 && bar[2][3] > window[2][3]);

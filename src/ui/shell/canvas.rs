@@ -15,6 +15,9 @@ pub const BUTTON_RADIUS: f32 = 12.;
 pub const GLASS: [f64; 4] = [12. / 255., 9. / 255., 18. / 255., 0.42];
 pub const HI: [f64; 4] = [1., 1., 1., 0.09];
 pub const WHITE: [f64; 4] = [1.; 4];
+/// Text, and text that matters less.
+pub const BRIGHT: [f64; 4] = [1., 1., 1., 0.94];
+pub const DIM: [f64; 4] = [1., 1., 1., 0.58];
 pub const MINT: [f64; 4] = [0.243, 0.91, 0.839, 1.];
 /// A tile or button that is switched on.
 pub const MINT_GLASS: [f64; 4] = [0.243, 0.91, 0.839, 0.22];
@@ -46,8 +49,8 @@ pub enum Ink {
 impl Ink {
     fn set(self, c: &Context) {
         match self {
-            Ink::Bright => c.set_source_rgba(1., 1., 1., 0.94),
-            Ink::Dim => c.set_source_rgba(1., 1., 1., 0.58),
+            Ink::Bright => Ink::Color(BRIGHT).set(c),
+            Ink::Dim => Ink::Color(DIM).set(c),
             Ink::Alpha(a) => c.set_source_rgba(1., 1., 1., a),
             Ink::Color([r, g, b, a]) => c.set_source_rgba(r, g, b, a),
             Ink::Dark => c.set_source_rgb(DARK[0], DARK[1], DARK[2]),
