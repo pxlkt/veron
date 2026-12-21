@@ -60,21 +60,23 @@ impl Handle {
             Self::Porthole => s.porthole.stood(d.now),
         }
     }
-    /// Stand it there. The desktop's own surfaces go with the desktop from
-    /// then on.
-    fn stand(self, d: &mut Desktop, at: Matrix) {
+    /// Stand it there, or have it go there in `time`. The desktop's own
+    /// surfaces go with the desktop from then on.
+    fn stand(self, d: &mut Desktop, at: Matrix, time: f32) {
+        let now = d.now;
         let within = Pose(at).within(d.layout.frame());
         let s = &mut d.shell;
         match self {
             Self::Taskbar => {
                 let home = Pose(taskbar::home()).inverse();
-                s.dock.snap(Pose(within).then(home))
+                s.dock.set(now, Pose(within).then(home), time, Ease::Out)
             }
             Self::Keyboard => {
                 let docked = Pose(keyboard::docked()).inverse();
-                s.keyboard.apart.at.snap(Pose(within).then(docked))
+                let at = Pose(within).then(docked);
+                s.keyboard.apart.at.set(now, at, time, Ease::Out)
             }
-            Self::Porthole => s.porthole.stand(at),
+            Self::Porthole => s.porthole.stand(now, at, time),
         }
     }
 }
@@ -90,7 +92,8 @@ pub fn take(d: &mut Desktop, handle: Handle, hand: usize, ray: Matrix, length: f
     });
     d.cues.push((Cue::Pickup, hand, ray))
 }
-/// A held surface follows its laser until the grip lets go. Returns
+/// A held surface follows its laser until the grip lets go, and then comes to
+/// face the user from where it is. Returns
 /// whether one is held, which takes the pointer from everything else.
 pub fn hold(d: &mut Desktop, sample: &Sample) -> bool {
     let Some(mut grab) = d.shell.grab else {
@@ -99,6 +102,9 @@ pub fn hold(d: &mut Desktop, sample: &Sample) -> bool {
     let ray = sample.poses[grab.hand];
     if !sample.grips[grab.hand] {
         d.shell.grab = None;
+        let held = Pose(grab.trail.at).apply(grab.held.arm());
+        let at = grab.held.squared(held, d.layout.user(), middle);
+        grab.handle.stand(d, at, QUICK);
         let at = ray.unwrap_or(grab.trail.at);
         d.cues.push((Cue::Place, grab.hand, at));
         return true;
@@ -108,7 +114,8 @@ pub fn hold(d: &mut Desktop, sample: &Sample) -> bool {
         let user = d.layout.user();
         let push = crate::hold::push(sample.scroll[1], dt);
         let to = grab.held.follow(ray, push, user, middle);
-        grab.handle.stand(d, grab.trail.step(to, dt))
+        let at = grab.trail.step(to, dt);
+        grab.handle.stand(d, at, 0.)
     }
     grab.time = d.now;
     d.shell.grab = Some(grab);

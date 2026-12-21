@@ -489,6 +489,9 @@ pub struct Layout {
     pub heading: f32,
     pub lean: Lean,
     pub drag: Option<Drag>,
+    /// Groups just let go of, by a window of each: where they are shown on
+    /// the last bit of the way to where they stand, in the world's frame.
+    settling: Vec<(Id, Trail)>,
     /// Where the user's head really is in the room, once that is known.
     pub head: Option<Matrix>,
 }
@@ -502,6 +505,7 @@ impl Default for Layout {
             heading: 0.,
             lean: Lean::default(),
             drag: None,
+            settling: vec![],
             head: None,
         }
     }
@@ -704,10 +708,15 @@ impl Layout {
             let up = (rise - HOME_RISE).abs();
             yaw.hypot(1.7 * up) + 0.3 * up + if yaw < 0. { 1e-3 } else { 0. }
         };
+        let user = self.user();
+        let faced = |yaw: f32, rise: f32, depth: f32| {
+            let at = self.room(around(yaw, rise, depth));
+            Pose(Pose(at).facing(user.eyes, user.up)).within(self.frame())
+        };
         let others = self.others(g);
         for depth in [HOME, 1.6 * HOME, 2.4 * HOME] {
             let free = |[yaw, rise]: [f32; 2]| {
-                let at = around(yaw, rise, depth);
+                let at = faced(yaw, rise, depth);
                 let slabs = self.slabs(&Group { at, ..g.clone() });
                 (slabs.iter()).all(|a| !others.iter().any(|b| a.meets(b) || a.covers(b)))
             };
@@ -737,11 +746,11 @@ impl Layout {
                 near = 1.
             }
             let [yaw, rise] = toward(near);
-            return around(yaw, rise, depth);
+            return faced(yaw, rise, depth);
         }
         // Surrounded: in front all the same, clear of what stands there.
         self.cleared(&Group {
-            at: around(0., HOME_RISE, HOME),
+            at: faced(0., HOME_RISE, HOME),
             ..g.clone()
         })
     }
@@ -781,6 +790,9 @@ impl Layout {
             trail.pass(by);
             *at = Pose(*at).then(by)
         }
+        if let Some((_, trail)) = self.settling.iter_mut().find(|s| g.has(s.0)) {
+            trail.pass(Pose(g.at).within(self.groups[i].at))
+        }
         self.groups[i] = g
     }
     /// Take a window out of its group. The windows above it in its column
@@ -790,6 +802,7 @@ impl Layout {
             return;
         };
         let mut g = self.groups[n].clone();
+        self.settling.retain(|s| !g.has(s.0));
         let (c, i) = g.find(id).unwrap();
         g.cols[c].remove(i);
         g.tidy();
@@ -872,7 +885,10 @@ impl Layout {
                 Some(Drag::Bar { id, at, .. }) if g.has(id) => Some(at),
                 _ => None,
             };
-            let at = held.map_or(g.at, |at| Pose(at).within(self.frame()));
+            let at = match held {
+                Some(at) => Pose(at).within(self.frame()),
+                None => self.shown(g),
+            };
             let shape = self.shape(g);
             // The bar goes with the bottom window nearest the middle.
             let bar = (shape.cells.iter())
@@ -952,16 +968,57 @@ impl Layout {
         }
         out
     }
+    /// Where a group is shown: where it stands, or on its way there.
+    fn shown(&self, g: &Group) -> Matrix {
+        let settling = self.settling.iter().find(|s| g.has(s.0));
+        settling.map_or(g.at, |s| s.1.at)
+    }
+    /// What was just let go of comes to where it stands, `dt` seconds on.
+    pub fn settle(&mut self, dt: f32) {
+        let groups = &self.groups;
+        self.settling.retain_mut(|(id, trail)| {
+            let Some(g) = groups.iter().find(|g| g.has(*id)) else {
+                return false;
+            };
+            let at = trail.step(g.at, dt);
+            let off = |i: usize| (at[i][3] - g.at[i][3]).abs();
+            (0..3).any(|i| off(i) > 1e-4) || Pose(at).turn_to(g.at).1 > 1e-3
+        })
+    }
+    /// Where `g`, let go of at `at` in the room, comes to stand: facing the
+    /// user squarely and clear of the others. Sliding clear takes it round
+    /// them, so it is turned once more from there.
+    fn squared(&self, g: &Group, hold: &mut Hold, mut at: Matrix) -> Matrix {
+        let (frame, user, shape) = (self.frame(), self.user(), self.shape(g));
+        let turn = |h: &Hold, held, user| shape.turn(h, held, user);
+        let mut g = g.clone();
+        for _ in 0..12 {
+            let faced = hold.squared(Pose(at).apply(hold.arm()), user, turn);
+            g.at = Pose(faced).within(frame);
+            let clear = self.cleared(&g);
+            let slid = (0..3).any(|i| (clear[i][3] - g.at[i][3]).abs() > 1e-5);
+            g.at = clear;
+            at = self.room(clear);
+            if !slid {
+                break;
+            }
+        }
+        g.at
+    }
     /// Take hold of a window by its pill, or of its whole group (`bar`),
     /// where `ray` meets it, `length` along.
     pub fn pickup(&mut self, id: Id, bar: bool, ray: Matrix, length: f32) {
         let Some(tile) = self.tiles().into_iter().find(|t| t.id == id) else {
             return;
         };
+        let Some(i) = self.groups.iter().position(|g| g.has(id)) else {
+            return;
+        };
+        // It is taken as it is seen, also on its way to where it stands.
+        self.groups[i].at = self.shown(&self.groups[i]);
+        self.settling.retain(|s| !self.groups[i].has(s.0));
         self.drag = Some(if bar {
-            let Some(g) = self.groups.iter().find(|g| g.has(id)) else {
-                return;
-            };
+            let g = &self.groups[i];
             let at = self.room(g.at);
             let shape = self.shape(g);
             let turn = |h: &Hold, held, user| shape.turn(h, held, user);
@@ -1053,28 +1110,35 @@ impl Layout {
         }
         self.drag = Some(drag)
     }
+    /// Let go of what is held. It comes to face the user from where it is.
     pub fn release(&mut self) {
-        match self.drag {
+        let frame = self.frame();
+        match self.drag.take() {
             Some(Drag::Pill {
-                id, trail, hover, ..
+                id,
+                mut hold,
+                trail,
+                hover,
+                ..
             }) => {
-                self.drag = None;
                 if !hover.is_some_and(|zone| self.join(zone, id)) {
-                    self.stand(id, Pose(trail.at).within(self.frame()))
+                    let mut g = Group::solo(Pose(trail.at).within(frame), id);
+                    let from = g.at;
+                    g.at = self.squared(&g, &mut hold, trail.at);
+                    self.groups.push(g);
+                    self.settling.push((id, Trail::from(from)))
                 }
             }
-            Some(Drag::Bar { id, at, .. }) => {
-                self.drag = None;
-                let at = Pose(at).within(self.frame());
+            Some(Drag::Bar {
+                id, mut hold, at, ..
+            }) => {
                 if let Some(i) = self.groups.iter().position(|g| g.has(id)) {
-                    let g = Group {
-                        at,
-                        ..self.groups[i].clone()
-                    };
-                    self.groups[i].at = self.cleared(&g)
+                    self.groups[i].at = self.squared(&self.groups[i], &mut hold, at);
+                    let from = Pose(at).within(frame);
+                    self.settling.push((id, Trail::from(from)))
                 }
             }
-            _ => self.drag = None,
+            _ => {}
         }
     }
     /// Bring the windows in front of the user, who has just been faced.
@@ -1125,6 +1189,11 @@ mod tests {
     /// Time enough for what is held to catch up with the hand.
     const LONG: f32 = 9.;
     use std::f32::consts::PI;
+    /// Let go of what is held, and until it stands.
+    fn let_go(l: &mut Layout) {
+        l.release();
+        l.settle(LONG)
+    }
     fn near(a: [f32; 3], b: [f32; 3]) -> bool {
         (0..3).all(|i| (a[i] - b[i]).abs() < 1e-4)
     }
@@ -1157,7 +1226,7 @@ mod tests {
     fn carry(l: &mut Layout, id: Id, bar: bool, to: [f32; 3]) {
         pick(l, id, bar);
         l.motion(aim(l, to), 0., LONG, None);
-        l.release()
+        let_go(l)
     }
     fn join(l: &mut Layout, id: Id, zone: Zone) {
         if l.logical_size(id).is_none() {
@@ -1166,7 +1235,7 @@ mod tests {
         pick(l, id, false);
         assert!(l.zones().iter().any(|z| z.0 == zone), "{zone:?}");
         l.motion(aim(l, [0., 0., -1.]), 0., LONG, Some((zone, 1.)));
-        l.release();
+        let_go(l);
     }
     fn group(l: &Layout, id: Id) -> usize {
         l.groups.iter().position(|g| g.has(id)).unwrap()
@@ -1253,7 +1322,8 @@ mod tests {
             clear(&l)
         }
         let spot = |id| bearing(tile(&l, id).at);
-        assert_eq!(tile(&l, 1).at, around(0., HOME_RISE, HOME));
+        let (first, home) = (tile(&l, 1).at, around(0., HOME_RISE, HOME));
+        assert!(apart(first, home) < 1e-6 && Pose(first).turn_to(home).1 < 1e-3);
         assert!(
             spot(2)[0] > 0.7,
             "{:?}",
@@ -1316,7 +1386,7 @@ mod tests {
             None,
         );
         let at = tile(&l, 1).at;
-        assert!(Pose(at).turn_to(was).1 < 0.02);
+        assert!(Pose(at).turn_to(was).1 < 0.03);
         let way: [f32; 3] = std::array::from_fn(|i| at[i][3] - from[i]);
         assert!(dot(way, Pose(was).axis(2)).abs() < 2e-3, "left its plane");
         // To either side, behind, overhead and down low.
@@ -1341,7 +1411,7 @@ mod tests {
         l.motion(ray, -20., LONG, None);
         let at = tile(&l, 1).at;
         assert!(apart(at, [[0.; 4]; 3]) < 0.25);
-        l.release();
+        let_go(&mut l);
         // And it stays there: nothing lines it up with anything.
         assert!(near(Pose(tile(&l, 1).at).origin(), Pose(at).origin()));
         assert!(near(Pose(tile(&l, 1).at).axis(2), Pose(at).axis(2)))
@@ -1367,7 +1437,7 @@ mod tests {
                 let by = apart(now, l.room(tile(&l, id).at));
                 assert!(step < 3 || by < 1.8, "{id} {step} {by}")
             }
-            l.release()
+            let_go(&mut l)
         }
         for g in &l.groups {
             let at = l.room(g.at);
@@ -1437,13 +1507,68 @@ mod tests {
                             }
                         }
                     }
-                    l.release();
+                    let_go(&mut l);
                     for (id, (off, askew)) in best.into_iter().enumerate() {
-                        assert!(off < 0.02 && askew < 0.13, "{id} by {by}: {askew}")
+                        assert!(off < 0.02 && askew < 0.2, "{id} by {by}: {askew}")
                     }
                 }
             }
         }
+    }
+    #[test]
+    fn what_is_let_go_of_looks_at_the_user() {
+        // Lying a little off the middle of the world, looking ahead.
+        let eyes = [0.12, CENTER[1] - 0.1, 0.1];
+        let mut l = Layout {
+            head: Some(Pose::aimed(eyes, 0., 0.)),
+            ..Default::default()
+        };
+        l.set_size(1, DEFAULT);
+        assert!(askew(&l, 1) < 1e-3, "as it opens: {}", askew(&l, 1));
+        for by in [0., 0.02, 0.1, -0.3, 0.9] {
+            for bar in [false, true] {
+                let to = tile(&l, 1).at;
+                let to = Pose(to).about([0.; 3], [0., 1., 0.], by);
+                pick(&mut l, 1, bar);
+                l.motion(aim(&l, Pose(to).origin()), -0.2, LONG, None);
+                let_go(&mut l);
+                assert!(askew(&l, 1) < 1e-3, "{by}: {}", askew(&l, 1));
+                l.groups[0].at = around(0.2, -0.1, HOME)
+            }
+        }
+        // Of a group, the part before the user does.
+        l.set_size(2, DEFAULT);
+        join(&mut l, 2, Zone(1, Side::Right));
+        let look = |l: &mut Layout, id| {
+            let to = Pose(l.room(tile(l, id).at)).origin();
+            let way: [f32; 3] = std::array::from_fn(|i| to[i] - eyes[i]);
+            let rise = way[1].atan2(way[0].hypot(way[2]));
+            l.head = Some(Pose::aimed(eyes, way[0].atan2(-way[2]), rise))
+        };
+        for id in [1, 2, 1] {
+            for _ in 0..4 {
+                look(&mut l, id);
+                pick(&mut l, id, true);
+                let_go(&mut l)
+            }
+            assert!(askew(&l, id) < 1e-3, "{id}: {}", askew(&l, id))
+        }
+        // It gets there smoothly, from where the hand left it.
+        pick(&mut l, 2, false);
+        l.motion(aim(&l, [0.5, 0.6, -1.4]), 0., LONG, None);
+        let Some(Drag::Pill { trail, .. }) = l.drag else {
+            panic!()
+        };
+        l.release();
+        let mut last = l.room(tile(&l, 2).at);
+        assert!(apart(last, trail.at) < 1e-4);
+        for _ in 0..60 {
+            l.settle(1. / 90.);
+            let at = l.room(tile(&l, 2).at);
+            assert!(Pose(last).turn_to(at).1 < 0.05);
+            last = at
+        }
+        assert!(l.settling.is_empty() && askew(&l, 2) < 2e-3)
     }
     #[test]
     fn a_held_group_does_not_sway_with_the_head() {
@@ -1513,17 +1638,20 @@ mod tests {
         // Wanted almost on top of 1, it stands beside or above it instead.
         let seen = Pose(last).within(one);
         assert!(seen[0][3].abs() > 1.2 || seen[1][3].abs() > 0.8, "{seen:?}");
-        l.release();
+        let_go(&mut l);
         assert_eq!(tile(&l, 1).at, one, "what is not held stays put");
         // A hand's breadth nearer, it goes in front.
         pick(&mut l, 2, true);
         let hold = aim(&l, Pose(tile(&l, 2).at).origin());
-        l.motion(hold, -0.35, LONG, None);
+        l.motion(hold, -0.6, LONG, None);
         let to = Pose(one).translate_local(0.1, 0., 0.3);
         l.motion(aim(&l, Pose(to).origin()), 0., LONG, None);
-        l.release();
+        let_go(&mut l);
         let seen = Pose(tile(&l, 2).at).within(one);
-        assert!(seen[0][3].abs() < 0.3 && seen[1][3].abs() < 0.3 && seen[2][3] > APART);
+        assert!(
+            seen[0][3].abs() < 0.3 && seen[1][3].abs() < 0.3 && seen[2][3] > APART,
+            "{seen:?}"
+        );
         clear(&l)
     }
     /// The side edge of a window, at its middle.
@@ -1629,7 +1757,7 @@ mod tests {
                             hover,
                         );
                         clear(&l);
-                        l.release();
+                        let_go(&mut l);
                     }
                 }
                 assert_eq!(l.tiles().len(), count as usize);
@@ -1659,7 +1787,7 @@ mod tests {
             panic!()
         };
         assert!((apart(floating, ray) - 1.16).abs() < 1e-4);
-        l.release();
+        let_go(&mut l);
         // It lands where its zone stood.
         assert!(apart(tile(&l, 2).at, at) < 1e-4);
         assert!(near(Pose(tile(&l, 1).at).origin(), first));
@@ -1722,7 +1850,7 @@ mod tests {
         let left = Pose(tile(&l, 3).at).origin();
         pick(&mut l, 2, false);
         assert!(near(Pose(tile(&l, 3).at).origin(), left));
-        l.release();
+        let_go(&mut l);
         assert_eq!(l.groups.len(), 2);
         clear(&l);
     }
@@ -1786,7 +1914,7 @@ mod tests {
             Some((Zone(1, Side::Above), 1.)),
         );
         l.remove(1);
-        l.release();
+        let_go(&mut l);
         assert!(tile(&l, 2).bar.is_some());
     }
     /// A head at `at` looking along `azimuth`, pitched up by `pitch`.
@@ -1906,7 +2034,7 @@ mod tests {
         l.heading -= 1.2;
         assert!(apart(l.room(tile(&l, 1).at), held) < 1e-4);
         l.motion(ray, 0., LONG, None);
-        l.release();
+        let_go(&mut l);
         assert!(apart(l.room(tile(&l, 1).at), held) < 1.);
         assert!(apart(l.room(tile(&l, 2).at), other) > 1.);
         // Turned back, it is to the side, facing the user from there.

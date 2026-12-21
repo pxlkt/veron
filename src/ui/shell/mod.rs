@@ -309,7 +309,8 @@ fn stance(yaw: f32, y: f32, depth: f32, tilt: f32) -> Matrix {
 }
 pub fn update(r: &mut Registry, time: u32) {
     let now = time as f32 / 1000.;
-    r.desktop.now = now;
+    let since = (now - std::mem::replace(&mut r.desktop.now, now)).clamp(0., 0.05);
+    r.desktop.layout.settle(since);
     r.desktop.shell.poll(now);
     let events: Vec<_> = r.events().collect();
     for event in events {
@@ -1033,6 +1034,7 @@ mod tests {
             sample.grips[0] = false;
             frames(&mut r, &mut router, &sample, &mut time, 1);
             assert_eq!(r.desktop.cues.last().unwrap().0, Cue::Place);
+            frames(&mut r, &mut router, &sample, &mut time, 14);
         }
         // The world, and the windows that stand in it, stayed put.
         assert_eq!(r.desktop.layout.frame(), world);
@@ -1075,7 +1077,7 @@ mod tests {
             frames(r, &mut router, &sample, &mut time, 12);
             sample.grips[0] = false;
             sample.scroll[1] = 0.;
-            frames(r, &mut router, &sample, &mut time, 1);
+            frames(r, &mut router, &sample, &mut time, 14);
             click(r, Btn::Recenter);
             let left = surface(r, "taskbar").0;
             frames(r, &mut router, &Sample::default(), &mut time, 14);
@@ -1134,11 +1136,13 @@ mod tests {
             frames(&mut r, &mut router, &sample, &mut time, 1);
             sample.poses[0] = Some(Pose(from).translate_local(0.04, 0.03, 0.));
             frames(&mut r, &mut router, &sample, &mut time, 12);
+            let (held, _) = surface(&r, keyboard::APART);
+            assert!((apart(keys, held) - 0.05).abs() < 0.01);
+            assert!(Pose(keys).turn_to(held).1 < 0.05);
             sample.grips[0] = false;
-            frames(&mut r, &mut router, &sample, &mut time, 1);
+            frames(&mut r, &mut router, &sample, &mut time, 14);
             let (after, _) = surface(&r, keyboard::APART);
-            assert!((apart(keys, after) - 0.05).abs() < 0.01);
-            assert!(Pose(keys).turn_to(after).1 < 0.05);
+            assert!(Pose(after).within(lying)[2][2] > 0.3, "it faces them");
         }
         assert!(apart(surface(&r, "taskbar").0, bar) < 1e-5);
         // The taskbar's opens as well, and has nothing to do with it.

@@ -2,8 +2,9 @@
 //! The laser slides the point it holds straight over the plane the thing
 //! faced along, and that plane comes and goes with the hand and with the
 //! stick. Taken round the user it swings round them at the distance it has,
-//! and turns to face them: hardly at all at first, then about as fast as it
-//! goes round, with no point where that begins or ends. Reaching out
+//! and turns to face them: hardly at all at first, then wholly once it has
+//! gone some way. Let go of, it faces them squarely wherever it is
+//! (`Hold::squared`), and stands like that until it is taken again. Reaching out
 //! or in takes it farther or nearer by a share of how far it is, and what is
 //! shown trails the hand a little (`Trail`), so that a hand's tremor does not
 //! shake it.
@@ -23,11 +24,13 @@ const SOFT: f32 = 0.4;
 /// A wide thing slides on until its far end is in front, and this much
 /// farther, as an angle.
 const PAST: f32 = 0.1;
-/// What faces the user where it is taken is most askew once it has gone this
-/// far round them, as an angle from their eyes, and by half of this.
-const TURN: f32 = 0.25;
-/// Moves smaller than this turn even what is askew by less than their share.
-const STILL: f32 = 0.035;
+/// Gone this far round the user, as an angle from their eyes, what faced them
+/// where it was taken faces them again. Up to there it eases from sliding
+/// along its plane into turning with them.
+const SLIDE: f32 = 0.3;
+/// What was askew takes this many times that angle, where it is more, so that
+/// it comes round no faster than the hand would have it.
+const UNWIND: f32 = 3.;
 /// Straight overhead or underfoot nothing is level. A thing whose direction
 /// from the eyes has less than the first of these across it keeps the way
 /// round it has there, and one with more than the second is level.
@@ -127,6 +130,9 @@ pub struct Hold {
     way: [f32; 3],
     /// How far it was from facing the user then, as an angle.
     askew: f32,
+    /// The farthest it has gone round them since. Coming back does not turn
+    /// it askew again.
+    gone: f32,
 }
 impl Hold {
     /// `user` takes hold of what stands at `pose` where `ray` meets it,
@@ -156,6 +162,7 @@ impl Hold {
             gaze: user.gaze,
             way: between(user.eyes, held),
             askew: 0.,
+            gone: 0.,
         };
         hold.askew = hold.off(user, turn);
         hold
@@ -181,7 +188,18 @@ impl Hold {
         let gaze = trailing(self.gaze, user.gaze, GLANCE);
         let long = dot(gaze, gaze).sqrt().max(1e-3);
         self.gaze = gaze.map(|v| v / long);
+        let (a, b) = (self.way, between(self.eyes, held));
+        let side = cross(a, b);
+        let round = dot(side, side).sqrt().atan2(dot(a, b));
+        self.gone = self.gone.max(round);
         self.pose = self.under(self.turned(held, turn(self, held, user)), held);
+        self.pose
+    }
+    /// Let go of with the held point at `held`, it faces the user as they are
+    /// now, squarely.
+    pub fn squared(&mut self, held: [f32; 3], user: User, turn: impl Turn) -> Matrix {
+        (self.eyes, self.gaze) = (user.eyes, user.gaze);
+        self.pose = self.under(turn(self, held, user), held);
         self.pose
     }
     /// How straight a laser out of `back` is taken to meet the plane: as it
@@ -285,19 +303,12 @@ impl Hold {
         Pose(turn(self, held, user)).turn_to(self.start).1
     }
     /// How it is turned when it is held at `held` and to face the user would
-    /// be turned as `to`. Only sliding there, it would be askew by what it was plus the way it has gone round. It keeps
-    /// all of that where it was taken, and ever less of it from there on.
-    /// The more askew it was, the sooner that goes, so that many small moves
-    /// do not add up.
+    /// be turned as `to`. It keeps all of what it is off by where it was
+    /// taken, and ever less of it the farther it has gone from there.
     fn turned(&self, held: [f32; 3], to: Matrix) -> Matrix {
         let (axis, off) = Pose(to).turn_to(self.start);
-        let (a, b) = (self.way, between(self.eyes, held));
-        let side = cross(a, b);
-        let round = dot(side, side).sqrt().atan2(dot(a, b));
-        let near = round.hypot(STILL) - STILL;
-        let least = TURN * TURN + self.askew * self.askew;
-        let keeps = least / (least + 2. * self.askew * near + round * round);
-        Pose(to).about(held, axis, off * keeps)
+        let t = (self.gone / SLIDE.max(UNWIND * self.askew)).min(1.);
+        Pose(to).about(held, axis, off * (1. - t * t * (3. - 2. * t)))
     }
 }
 /// `at`, brought within `slack` of `to`.
@@ -342,7 +353,7 @@ mod tests {
             let at = hold.follow(turned(ray, turn), 0., USER, middle);
             let held = Pose(at).apply(hold.arm);
             assert!((held[0] - 0.2 + 1.5 * f32::tan(turn)).abs() < 1e-4 && held[2] == -1.5);
-            assert!(Pose(panel).turn_to(at).1 < turn * turn * 2., "{at:?}")
+            assert!(Pose(panel).turn_to(at).1 < turn * turn * 3.5, "{at:?}")
         }
         // Across the laser the hand's own way is the panel's, one to one.
         let moved = Pose(ray).translate_local(0.1, 0.1, 0.);
@@ -417,10 +428,11 @@ mod tests {
                 let step: f32 = (0..3).map(|k| (at[k][3] - last[k][3]).powi(2)).sum();
                 assert!(step.sqrt() < 0.05, "a jump at {i}");
                 assert!(Pose(last).turn_to(at).1 < 0.06, "a twist at {i}");
-                assert!(askew(at) < TURN / 2. + 0.01, "{} at {i}", askew(at));
+                // The most is on the way to where it has come round.
+                let most = if yaw > 1.2 * SLIDE { 1e-3 } else { 0.16 };
+                assert!(askew(at) < most, "{} at {i}", askew(at));
                 if yaw > 1.2 {
                     let [x, _, z] = Pose(at).origin();
-                    assert!(askew(at) < 0.06, "{} at {i}", askew(at));
                     assert!(wrap(-x.atan2(-z) - yaw).abs() < 0.03);
                     assert!((0.95..1.3).contains(&x.hypot(z)), "ran off at {i}")
                 }
@@ -432,23 +444,79 @@ mod tests {
         let up = hold.follow(Pose::aimed([0.; 3], 0.3, 1.2), 0., USER, middle);
         assert!(up[1][3] > 0.9 && askew(up) < 0.06, "{}", askew(up))
     }
+    /// A panel in front of the user turned about its middle, by so much.
+    fn skewed(by: f32) -> Matrix {
+        let at = Pose(LEVEL).translate_local(0., 0., -1.5);
+        Pose(at).about(Pose(at).origin(), [0., 1., 0.], by)
+    }
+    fn let_go(hold: &mut Hold, user: User) -> Matrix {
+        let held = Pose(hold.pose).apply(hold.arm);
+        hold.squared(held, user, middle)
+    }
     #[test]
-    fn many_small_moves_do_not_leave_it_edge_on() {
-        let mut at = Pose(LEVEL).translate_local(0., 0., -1.);
-        for i in 0..20 {
-            let ray = turned(LEVEL, i as f32 * 0.1);
-            let out = Pose(at).origin();
-            let mut hold = Hold::take(at, ray, dot(out, out).sqrt(), USER, middle);
-            at = hold.follow(turned(ray, 0.1), 0., USER, middle);
-            assert!(askew(at) < 1.5 * TURN, "{}", askew(at))
+    fn let_go_of_it_faces_the_user_from_wherever_it_is() {
+        for skew in [0., 0.2, 0.5] {
+            for by in [0f32, 0.02, 0.1, 0.3, 1.2] {
+                for (yaw, rise) in [(by, 0.), (0., by), (-by, -by / 2.4)] {
+                    let panel = skewed(skew);
+                    let (ray, far) = aim(Pose(panel).apply([0.3, -0.2, 0.]));
+                    let mut hold = Hold::take(panel, ray, far, USER, middle);
+                    // Taking hold moves nothing, however it stands.
+                    let still = hold.follow(ray, 0., USER, middle);
+                    assert!(apart(still, panel) < 1e-5);
+                    let ray = Pose(ray).about(Pose(ray).origin(), Pose(ray).axis(0), rise);
+                    hold.follow(turned(ray, yaw), 0., USER, middle);
+                    let held = Pose(hold.pose).apply(hold.arm);
+                    let at = let_go(&mut hold, USER);
+                    assert!(faces(at, USER) < 1e-3, "{skew} {yaw} {rise}");
+                    // The point held stays under the laser.
+                    let moved = between(held, Pose(at).apply(hold.arm));
+                    assert!(dot(moved, moved) < 1e-8)
+                }
+            }
         }
-        // One that faces away is not turned until it is moved.
-        let away = Pose(LEVEL).about([0.; 3], [0., 1., 0.], 1.2);
-        let away = std::array::from_fn(|i| [away[i][0], away[i][1], away[i][2], at[i][3]]);
-        let ray = Pose::aimed([0.; 3], at[0][3].atan2(-at[2][3]), 0.);
-        let out = at[0][3].hypot(at[2][3]);
-        let still = Hold::take(away, ray, out, USER, middle).follow(ray, 0., USER, middle);
-        assert!(Pose(still).turn_to(away).1 < 1e-2)
+        // Pulled close from a hand that is not at the eyes, too.
+        let (ray, far) = aim([0., 0., -1.5]);
+        let mut hold = Hold::take(skewed(0.), ray, far, USER, middle);
+        hold.follow(ray, -0.7, USER, middle);
+        assert!(faces(let_go(&mut hold, USER), USER) < 1e-3)
+    }
+    /// How far the front of a pose is from pointing at the user's eyes.
+    fn faces(at: Matrix, user: User) -> f32 {
+        let way = between(Pose(at).origin(), user.eyes);
+        let side = cross(way, Pose(at).axis(2));
+        dot(side, side).sqrt().atan2(dot(way, Pose(at).axis(2)))
+    }
+    fn apart(a: Matrix, b: Matrix) -> f32 {
+        let each = a.as_flattened().iter().zip(b.as_flattened());
+        each.map(|(a, b)| (a - b).abs()).fold(0., f32::max)
+    }
+    #[test]
+    fn what_stood_askew_comes_round_in_the_hand_and_stays() {
+        // Gone far enough it is square, and coming back does not undo that.
+        let mut hold = Hold::take(skewed(0.1), LEVEL, 1.5, USER, middle);
+        let at = hold.follow(turned(LEVEL, 0.31), 0., USER, middle);
+        assert!(faces(at, USER) < 1e-3);
+        assert!(faces(hold.follow(LEVEL, 0., USER, middle), USER) < 1e-3);
+        // A trembling hand turns nothing.
+        let mut hold = Hold::take(skewed(0.5), LEVEL, 1.5, USER, middle);
+        for i in 0..500 {
+            let ray = turned(LEVEL, 5e-4 * (i as f32 * 0.7).sin());
+            let at = hold.follow(ray, 0., USER, middle);
+            assert!(Pose(at).turn_to(skewed(0.5)).1 < 1e-3)
+        }
+    }
+    #[test]
+    fn it_faces_the_eyes_as_they_are_when_it_is_let_go() {
+        let mut hold = Hold::take(skewed(0.), LEVEL, 1.5, USER, middle);
+        let ray = turned(LEVEL, 0.1);
+        let still = hold.follow(ray, 0., USER, middle);
+        let user = User {
+            eyes: [0.2, 0., 0.],
+            ..USER
+        };
+        assert_eq!(hold.follow(ray, 0., user, middle), still);
+        assert!(faces(let_go(&mut hold, user), user) < 1e-3)
     }
     #[test]
     fn the_stick_pushes_along_the_laser_within_reach() {
@@ -488,7 +556,8 @@ mod tests {
     #[test]
     fn it_turns_evenly_wherever_it_is_held_and_carried() {
         const STEP: f32 = 0.01;
-        for (thing, side) in things().into_iter().zip([0.35, 0.5]) {
+        let [bar, window] = things();
+        for (thing, side) in [(bar, 0.35), (window, 0.5), (skewed(0.3), 0.3)] {
             for arm in [-side, 0., side] {
                 // Left, right, up and down.
                 for (across, by) in [(1f32, 1.2f32), (1., -1.2), (0., 1.), (0., -0.5)] {
@@ -507,7 +576,7 @@ mod tests {
                         let at = hold.follow(ray, 0., USER, middle);
                         let now = Pose(last).turn_to(at).1 / STEP;
                         let what = format!("{arm} {across} {by} at {i}: {rate} to {now}");
-                        assert!(now < 2.4, "it whips round, {what}");
+                        assert!(now < 2.8, "it whips round, {what}");
                         assert!((now - rate).abs() < 0.25, "it steps, {what}");
                         (last, rate) = (at, now)
                     }

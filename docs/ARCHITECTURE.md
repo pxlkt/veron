@@ -135,7 +135,7 @@ Normal toplevels are offered 1440 × 810 logical pixels. At 1200 pixels per
 meter that gives 1.20 × 0.675 m at 1.5 m distance. Transient dialogs keep
 their own sizes. The center starts at (0, 1.45, 0) facing −Z in standing space.
 
-Windows stand anywhere, at any distance, and once let go
+Windows stand anywhere, at any distance, and once they stand
 nothing turns them, lines them up or puts them back (src/layout.rs). A
 new window opens 1.5 m away a little below eye level, facing you, or as near
 to there as it can be seen whole without covering another: to the right,
@@ -149,15 +149,18 @@ laser counts for three times the distance the thing is at, so 15 cm takes a
 window from 1.5 m to well over 2, and never for less than itself. Toward 30°
 off straight at that plane, the point passes into swinging round at the
 distance it has there.
-How a thing is turned follows from where the held point is and nothing else:
-it faces you, less a share of how askew it was when it was taken, and that
-share falls away smoothly the farther round you the point has gone. So there
-is no angle at which turning begins or ends, a small move hardly turns it,
-and it can go to your side, behind you or overhead. Looking around while
-holding it does not turn it; your eyes have to move 25 cm first. The
-taskbar and the separate keyboard keep their tilt while they turn. What is
-shown trails the hand by about 0.1 s (`Trail`), which keeps a hand's tremor
-out of it; let go, it stays where it is seen.
+Whatever you let go of looks straight at your eyes from where you put it, and
+stands like that until it is taken again: one touch squares it. In the hand it
+gets there on the way. It keeps what it is off by where it was taken, and ever
+less of that the farther round you it has gone (`SLIDE`), so a small move
+hardly turns it, there is no jump, and it can go to your side, behind you or
+overhead. Coming back does not turn it askew again. Let go, it comes round the
+rest of the way about the point you held (`Hold::squared`), in about 0.2 s. If
+it has to slide clear of another window, it faces you from there. Looking
+around while holding it does not turn it; your eyes have to move 25 cm first.
+What nobody touches never turns, wherever you go. The taskbar, the separate
+keyboard and the window into the real world do the same. What is shown trails
+the hand by about 0.1 s (`Trail`), which keeps a hand's tremor out of it.
 
 The one rule kept is that windows do not go through or cover one another
 where they stand together. Two windows, pill and bar included, have to be

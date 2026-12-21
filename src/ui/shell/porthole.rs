@@ -50,7 +50,8 @@ struct Sizing {
     size: [f32; 2],
 }
 pub struct Porthole {
-    /// Where it stands in the room. It glides only to turn for Face me.
+    /// Where it stands in the room. It glides only to turn to the user,
+    /// let go of or for Face me.
     at: Glide,
     size: [f32; 2],
     show: Tween,
@@ -106,9 +107,9 @@ impl Porthole {
             place: Placement::flat(self.at.at(now), self.size.map(|v| v * scale)),
         })
     }
-    /// A hand puts it there.
-    pub fn stand(&mut self, at: Matrix) {
-        self.at.snap(at)
+    /// A hand puts it there, or lets it go there in `time`.
+    pub fn stand(&mut self, now: f32, at: Matrix, time: f32) {
+        self.at.set(now, at, time, Ease::Out)
     }
     pub fn stood(&self, now: f32) -> Matrix {
         self.at.at(now)
@@ -496,11 +497,12 @@ mod tests {
             }
             s.grips[1] = false;
             s.scroll[1] = 0.;
-            frames(r, &mut router, &mut time, &s, 2);
+            frames(r, &mut router, &mut time, &s, 30);
             assert!(r.desktop.shell.grab.is_none());
-            // Let go, it is left as it was put, facing the user.
-            assert_eq!(stood(r), last);
-            assert!(askew(last, eyes) < 0.4, "{}", askew(last, eyes));
+            // Let go, it is left where it was put, facing the user.
+            let at = stood(r);
+            assert!(apart(Pose(at).origin(), Pose(last).origin()) < 0.01);
+            assert!(askew(at, eyes) < 2e-3, "{}", askew(at, eyes));
         };
         let spot = |x: f32, y: f32| Pose(Pose(window).translate_local(x, y, 0.4)).origin();
         // Above the window, clear of its top, and in front of it.
@@ -549,7 +551,7 @@ mod tests {
         s.poses[1] = Some(Pose(s.poses[1].unwrap()).translate_local(0.3, 0.1, 0.));
         frames(&mut r, &mut router, &mut time, &s, 40);
         s.grips[1] = false;
-        frames(&mut r, &mut router, &mut time, &s, 2);
+        frames(&mut r, &mut router, &mut time, &s, 30);
         let to = Pose(Pose(at).translate_local(0.3, 0.1, 0.)).origin();
         assert!(apart(Pose(stood(&r)).origin(), to) < 0.06);
         assert_eq!(r.desktop.shell.porthole.size, size);
