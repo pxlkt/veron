@@ -7,14 +7,28 @@ import { type Align, type Context, UNIT, type Weight } from "./shell/canvas.ts";
 
 export const FONT = "Google Sans Flex";
 export const CODE_FONT = "Google Sans Code";
-/** Device pixels in a mockup pixel. */
-const scale = () => UNIT * PIXELS_PER_METER;
+/** Load the fonts from where the page has them. Nothing may be set before. */
+export async function load(flex: string, code: string, italic: string): Promise<void> {
+  const faces = [
+    new FontFace(FONT, `url(${flex})`, { weight: "1 1000" }),
+    new FontFace(CODE_FONT, `url(${code})`, { weight: "300 800" }),
+    new FontFace(CODE_FONT, `url(${italic})`, { weight: "300 800", style: "italic" }),
+  ];
+  for (const face of faces) document.fonts.add(await face.load());
+}
+/** Device pixels in a mockup pixel, across and down. They are a little apart
+ *  where a surface comes to a broken number of them. */
+const scale = (c: Context): Pair => {
+  const { a, d } = c.getTransform();
+  return [a, d];
+};
+const usual = (): Pair => [UNIT * PIXELS_PER_METER, UNIT * PIXELS_PER_METER];
 /** Points in a pixel: the shape of a letter goes by its size in points. */
 const POINTS = 0.75;
 const WEIGHTS: Record<Weight, number> = { Medium: 500, Light: 300 };
 const ELLIPSIS = "…";
 /** Letters the font joins into one. */
-const JOINED = /ffi|ffl|fi|fl|ff/;
+const JOINED = /ff[bhijklt]|f[bfhijklt]|t[ft]/;
 
 /** A font, how large its letters are, and for which size they are shaped. */
 export interface Face {
@@ -24,6 +38,15 @@ export interface Face {
   size: number;
   shape: number;
 }
+const flex = (size: number, weight: number, [, down]: Pair): Face => ({
+  family: FONT,
+  weight,
+  italic: false,
+  size,
+  shape: size * down * POINTS,
+});
+/** The browser shapes letters for the size it is given, so it is given that
+ *  one, and what it says and draws is scaled. */
 const css = (f: Face): string =>
   `${f.italic ? "italic " : ""}${f.weight} ${f.shape}px "${f.family}"`;
 /** Letters that are one, and where they stand. */
@@ -44,8 +67,9 @@ const letters = new Intl.Segmenter("en", { granularity: "grapheme" });
 /** The letters of `text` and how far each reaches, kerning included. */
 function clusters(text: string, face: Face): Cluster[] {
   const out: Cluster[] = [];
-  for (const part of text.split(new RegExp(`(${JOINED.source})`))) {
-    const parts = JOINED.test(part) ? [part] : [...letters.segment(part)].map((v) => v.segment);
+  const joins = face.family === FONT;
+  for (const part of joins ? text.split(new RegExp(`(${JOINED.source})`)) : [text]) {
+    const parts = joins && JOINED.test(part) ? [part] : [...letters.segment(part)].map((v) => v.segment);
     for (const text of parts) {
       const last = out.at(-1);
       out.push({ text, at: last ? last.at + last.text.length : 0, wide: 0 });
@@ -72,8 +96,8 @@ function reach(family: string): Pair {
   let known = reaches.get(family);
   if (!known) {
     const size = 1000;
-    const c = measuring({ family, weight: 400, italic: false, size, shape: size });
-    const m = c.measureText("x");
+    const face = { family, weight: 400, italic: false, size, shape: size };
+    const m = measuring(face).measureText("x");
     known = [m.fontBoundingBoxAscent / size, m.fontBoundingBoxDescent / size];
     reaches.set(family, known);
   }
@@ -94,20 +118,15 @@ export function layLine(
   px: number,
   align: Align,
   weight: Weight,
+  scale = usual(),
 ): Line {
-  const key = JSON.stringify([text, width, height, px, align, weight]);
+  const key = JSON.stringify([text, width, height, px, align, weight, scale]);
   const known = lines.get(key);
   if (known) return known;
-  const face: Face = {
-    family: FONT,
-    weight: WEIGHTS[weight],
-    italic: false,
-    size: px,
-    shape: px * scale() * POINTS,
-  };
+  const face = flex(px, WEIGHTS[weight], scale);
   // Letters keep to whole pixels of the surface.
   const whole = (text: string) =>
-    clusters(text, face).map((v) => ({ ...v, wide: Math.round(v.wide * scale()) / scale() }));
+    clusters(text, face).map((v) => ({ ...v, wide: Math.round(v.wide * scale[1]) / scale[1] }));
   const length = (all: Cluster[]) => all.reduce((sum, v) => sum + v.wide, 0);
   let set = whole(text.replace(/[\r\n\u2028\u2029]+/g, " "));
   if (length(set) > width) {
@@ -139,16 +158,22 @@ export function showLine(
   align: Align,
   weight: Weight,
 ): void {
-  const line = layLine(text, [w, h], px, align, weight);
+  const line = layLine(text, [w, h], px, align, weight, scale(c));
   for (const [text, at] of line.glyphs) show(c, text, line.face, x + at, y + line.baseline);
+}
+/** `show_text` in Rust: the regular font from here on. */
+export function showText(c: Context, text: string, px: number, x: number, y: number): void {
+  show(c, text, flex(px, 400, scale(c)), x, y);
 }
 function show(c: Context, text: string, face: Face, x: number, y: number): void {
   if (!text.trim()) return;
   c.save();
   c.textRendering = "geometricPrecision";
   c.font = css(face);
-  c.translate(x, y);
-  c.scale(face.size / face.shape, face.size / face.shape);
+  const scale = face.size / face.shape;
+  // The browser lifts level text to whole pixels, and Cairo does not. This is
+  // not level, by less than there is to see.
+  c.transform(scale, 1e-3, 0, scale, x, y);
   c.fillText(text, 0, 0);
   c.restore();
 }
@@ -185,7 +210,7 @@ interface Row {
 }
 /** Whether a line may end between these two. */
 function breaks(before: string, after: string): boolean {
-  if (/\s$/.test(before) && before !== "\u{a0}") return !/^\s/.test(after);
+  if (/\s$/.test(before) && before !== "\u{a0}") return !/^[^\S\u{a0}]/u.test(after);
   if (/^[\s\u{a0}]/u.test(after) || before === "\u{a0}") return false;
   if (/[-‐–]$/.test(before)) return /^\p{L}/u.test(after);
   if (before === "/") return /^\p{L}/u.test(after);

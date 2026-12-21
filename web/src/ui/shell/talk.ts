@@ -186,7 +186,7 @@ export function draw(page: Page, c: Context, [x, y, , h]: Rect, from: number): v
 }
 /** How much room the text takes. `bun run parity` has no browser to ask, and
  *  goes by what Rust measured. */
-let measure = (words: Words): Pair => pango.extents(lay(words));
+export let measure = (words: Words): Pair => pango.extents(lay(words));
 export function measureWith(other: typeof measure): void {
   measure = other;
 }

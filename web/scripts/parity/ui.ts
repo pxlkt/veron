@@ -7,6 +7,7 @@ import { type Gallery, use } from "../../src/ui/icons.ts";
 import * as talk from "../../src/ui/shell/talk.ts";
 import { type Case, play } from "./ui/play.ts";
 import { type Difference, differences } from "./ui/compare.ts";
+import { pictures } from "./ui/pictures.ts";
 
 const ROOT = resolve(import.meta.dir, "../../..");
 const GENERATED = join(ROOT, "web/generated/ui");
@@ -77,7 +78,7 @@ export async function parity(): Promise<boolean> {
   for (const words of unmeasured.slice(0, 3))
     console.log(`Text Rust did not measure: ${print(words)}`);
   console.log(`${looks} states, ${items} items, ${count} differences`);
-  return count === 0;
+  return (await pictures()) && count === 0;
 }
 function tell(where: string, { at, rust, here }: Difference): void {
   console.log(`${where}\n  ${at}`);

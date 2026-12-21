@@ -229,15 +229,27 @@ export class Canvas {
       c.rect(x, y, w, h);
       c.clip();
     };
-    /** Centered in its place where the shapes differ. */
-    const cover = ([x, y, w, h]: Rect, { image, size: [iw, ih] }: Picture, a: number, fit: Fit) => {
+    /** Centered in its place where the shapes differ, and filled in, as the
+     *  edge of a clip is not smooth. */
+    const cover = (
+      r: Rect,
+      radius: number,
+      { image, size: [iw, ih] }: Picture,
+      a: number,
+      fit: Fit,
+    ) => {
+      const [x, y, w, h] = r;
       const [wide, tall] = [w / iw, h / ih];
       const scale = fit === "Fill" ? Math.max(wide, tall) : Math.min(wide, tall);
       const [dx, dy] = [w - iw * scale, h - ih * scale];
       const at = fit === "Corner" ? [x, y + dy] : [x + dx / 2, y + dy / 2];
       c.globalAlpha = a;
       c.imageSmoothingQuality = "high";
-      c.drawImage(image, at[0]!, at[1]!, iw * scale, ih * scale);
+      const paint = c.createPattern(image, "no-repeat")!;
+      paint.setTransform(new DOMMatrix([scale, 0, 0, scale, at[0]!, at[1]!]));
+      round(r, radius);
+      c.fillStyle = paint;
+      c.fill();
     };
     let clip: Rect | null = null;
     for (const item of this.items) {
@@ -282,33 +294,24 @@ export class Canvas {
       } else if ("Art" in item) {
         const [r, radius, path, alpha, fit] = item.Art;
         const picture = gallery.art(path);
-        if (picture) {
-          round(r, radius);
-          c.clip();
-          cover(r, picture, alpha, fit);
-        }
+        if (picture) cover(r, radius, picture, alpha, fit);
       } else if ("Preview" in item) {
         const [r, name] = item.Preview;
         const picture = gallery.preview(name);
-        if (picture) {
-          round(r, BUTTON_RADIUS);
-          c.clip();
-          cover(r, picture, 1, "Fill");
-        }
+        if (picture) cover(r, BUTTON_RADIUS, picture, 1, "Fill");
       } else {
         const [r, app, alpha] = item.Icon;
         const picture = gallery.icon(app);
-        round(r, BUTTON_RADIUS);
-        c.clip();
-        if (picture) cover(r, picture, alpha, "Fill");
+        if (picture) cover(r, BUTTON_RADIUS, picture, alpha, "Fill");
         else {
           // No icon: a tinted tile with the app's initial.
           const [x, y, w, h] = r;
           c.fillStyle = rgba([0.23, 0.24, 0.41, alpha]);
-          c.fillRect(x, y, w, h);
+          round(r, BUTTON_RADIUS);
+          c.fill();
           c.fillStyle = rgba([1, 1, 1, alpha]);
-          c.font = `400 ${h * 0.55}px "${pango.FONT}"`;
-          c.fillText(([...app][0] ?? "?").toUpperCase(), x + w * 0.27, y + h * 0.72);
+          const initial = ([...app][0] ?? "?").toUpperCase();
+          pango.showText(c, initial, h * 0.55, x + w * 0.27, y + h * 0.72);
         }
       }
       c.restore();
