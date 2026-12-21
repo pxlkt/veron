@@ -1,10 +1,11 @@
 //! Dictation: what the microphone hears is typed into the focused window.
 //! Recognition runs in a worker process (`worker`); this side follows it
 //! with a small state machine and turns committed text into keys.
+mod faces;
 mod gate;
 pub mod worker;
 use serde::{Deserialize, Serialize};
-use std::collections::VecDeque;
+use std::{collections::VecDeque, path::PathBuf};
 use worker::Worker;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -63,15 +64,60 @@ const LEVEL_DECAY: f32 = 0.75;
 const HESITATIONS: [&str; 7] = ["um", "umm", "uh", "uhh", "uhm", "er", "erm"];
 const SENTENCE_END: [char; 3] = ['.', '?', '!'];
 
+/// How the user wants what they say written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Style {
+    /// "Colon three" is :3.
+    pub smileys: bool,
+    /// Sentences start with a capital letter.
+    pub capitals: bool,
+}
+impl Default for Style {
+    fn default() -> Self {
+        Self {
+            smileys: true,
+            capitals: true,
+        }
+    }
+}
+/// A word without the punctuation round it.
+fn bare(word: &str) -> &str {
+    word.trim_matches(|c: char| !c.is_alphanumeric())
+}
+fn ends_sentence(word: &str) -> bool {
+    word.trim_end_matches(['"', '”', '\'', '’', ')'])
+        .ends_with(SENTENCE_END)
+}
+/// `word` without the capital it has for opening a sentence. "I" and words
+/// with more capitals than that one have them wherever they stand.
+fn lowered(word: &str) -> String {
+    let own = bare(word).split(['\'', '’']).next() == Some("I")
+        || word.chars().filter(|c| c.is_uppercase()).count() > 1;
+    if own {
+        word.into()
+    } else {
+        word.to_lowercase()
+    }
+}
 /// Turns committed text into the characters to type. Words are typed whole,
 /// with single spaces between everything said in one recording.
 #[derive(Default)]
 struct Typist {
+    style: Style,
     /// How much of the utterance's committed text has been typed.
     seen: String,
     last: Option<char>,
     /// A dropped hesitation opened the sentence, so the next word does.
     capitalize: bool,
+    /// The next word does not open a sentence.
+    within: bool,
+    /// A word that may be the first half of a smiley, and the one before it.
+    held: Option<String>,
+    before: String,
+    /// The last word had a comma, which is not typed if a smiley follows:
+    /// it is only the breath taken before saying one.
+    comma: bool,
     keys: VecDeque<char>,
 }
 impl Typist {
@@ -103,38 +149,99 @@ impl Typist {
             self.word(word)
         }
         self.seen = if last {
+            self.finish();
             String::new()
         } else {
             committed[..shared + whole].into()
         }
     }
     fn word(&mut self, word: &str) {
-        let bare = word.trim_matches(|c: char| !c.is_alphanumeric());
-        if HESITATIONS.contains(&bare.to_lowercase().as_str()) {
-            self.capitalize |= bare.starts_with(char::is_uppercase);
+        let plain = bare(word).to_lowercase();
+        if HESITATIONS.contains(&plain.as_str()) {
+            self.capitalize |= bare(word).starts_with(char::is_uppercase);
             // The sentence it closed still ends.
             let end = word.chars().last().filter(|c| SENTENCE_END.contains(c));
-            if let Some(end) = end
-                && self.last.is_some_and(char::is_alphanumeric)
-            {
-                self.push(end)
+            if let Some(end) = end {
+                self.release();
+                (self.comma, self.within) = (false, false);
+                if self.last.is_some_and(char::is_alphanumeric) {
+                    self.push(end)
+                }
             }
             return;
         }
-        if self.last.is_some() {
-            self.push(' ')
+        if self.style.smileys {
+            let face = match self.held.take() {
+                Some(first) => {
+                    let face = faces::face(&bare(&first).to_lowercase(), &plain);
+                    if face.is_none() {
+                        self.text(&first)
+                    }
+                    face
+                }
+                None => None,
+            };
+            if let Some(face) = face.or_else(|| faces::joined(&plain, &self.before)) {
+                self.comma = false;
+                self.space();
+                face.chars().for_each(|c| self.push(c));
+                self.before.clear();
+                self.within &= !ends_sentence(word);
+                return;
+            }
+            if faces::opens(&plain, &self.before) && !ends_sentence(word) {
+                self.held = Some(word.into());
+                return;
+            }
         }
-        for (i, c) in word.chars().enumerate() {
+        self.text(word)
+    }
+    /// Type a word as it is.
+    fn text(&mut self, word: &str) {
+        self.breathe();
+        self.space();
+        self.before = bare(word).to_lowercase();
+        let ends = ends_sentence(word);
+        let opens = !std::mem::replace(&mut self.within, !ends);
+        let lower = (opens && !self.style.capitals).then(|| lowered(word));
+        let word = lower.as_deref().unwrap_or(word);
+        let short = word.strip_suffix(',').filter(|_| self.style.smileys);
+        self.comma = short.is_some();
+        let capital = self.capitalize && self.style.capitals;
+        for (i, c) in short.unwrap_or(word).chars().enumerate() {
             let c = match c {
                 '‘' | '’' => '\'',
                 '“' | '”' => '"',
                 '–' | '—' => '-',
-                c if i == 0 && self.capitalize => c.to_ascii_uppercase(),
+                c if i == 0 && capital => c.to_ascii_uppercase(),
                 c => c,
             };
             self.push(c)
         }
         self.capitalize = false
+    }
+    fn space(&mut self) {
+        if self.last.is_some() {
+            self.push(' ')
+        }
+    }
+    /// Type the comma that was waiting for the next word.
+    fn breathe(&mut self) {
+        if std::mem::take(&mut self.comma) {
+            self.push(',')
+        }
+    }
+    /// The held word did not begin a smiley.
+    fn release(&mut self) {
+        if let Some(word) = self.held.take() {
+            self.text(&word)
+        }
+    }
+    /// Nothing more is said in this sentence: type what was waiting.
+    fn finish(&mut self) {
+        self.release();
+        self.breathe();
+        self.within = false
     }
     fn push(&mut self, c: char) {
         self.last = Some(c);
@@ -142,7 +249,9 @@ impl Typist {
     }
     /// A new recording starts wherever the cursor is by then.
     fn rest(&mut self) {
-        (self.seen, self.last, self.capitalize) = Default::default()
+        self.finish();
+        (self.seen, self.last, self.capitalize) = Default::default();
+        self.before.clear()
     }
 }
 /// The worker's state as far as its messages have told.
@@ -223,8 +332,28 @@ pub struct Dictation {
     pub spawn: Option<fn() -> anyhow::Result<Worker>>,
     worker: Option<Worker>,
     pub session: Session,
+    /// Where the style is kept.
+    path: Option<PathBuf>,
 }
 impl Dictation {
+    /// Take up the style the user chose before.
+    pub fn load(&mut self, path: PathBuf) {
+        self.session.typist.style = std::fs::read(&path)
+            .ok()
+            .and_then(|v| serde_json::from_slice(&v).ok())
+            .unwrap_or_default();
+        self.path = Some(path)
+    }
+    pub fn style(&self) -> Style {
+        self.session.typist.style
+    }
+    /// Write this way from the next word on.
+    pub fn restyle(&mut self, style: Style) {
+        self.session.typist.style = style;
+        if let Some(path) = &self.path {
+            crate::files::save(path, &style)
+        }
+    }
     pub fn toggle(&mut self) -> Option<Effect> {
         if self.worker.as_ref().is_none_or(Worker::closed) {
             self.worker = match self.spawn.map(|spawn| spawn()) {
@@ -392,6 +521,78 @@ mod tests {
             text: "it works um. Umbrella".into(),
         });
         assert_eq!(typed(&mut s), " it works. Umbrella")
+    }
+    /// What is typed for `said`, however it arrives.
+    fn written(style: Style, said: &str) -> String {
+        let mut whole = Session::default();
+        whole.typist.style = style;
+        whole.handle(Message::Final { text: said.into() });
+        let whole = typed(&mut whole);
+        let mut s = Session::default();
+        s.typist.style = style;
+        for (i, _) in said.match_indices(' ') {
+            s.handle(text(&said[..=i], ""));
+        }
+        s.handle(Message::Final { text: said.into() });
+        assert_eq!(typed(&mut s), whole);
+        whole
+    }
+    #[test]
+    fn smileys_can_be_said() {
+        let on = |said| written(Style::default(), said);
+        assert_eq!(on("I like this so much colon 3"), "I like this so much :3");
+        assert_eq!(on("Good night, colon, three."), "Good night :3");
+        assert_eq!(on("Great, smiley face. It works."), "Great :) It works.");
+        assert_eq!(on("See you Winkyface"), "See you ;)");
+        assert_eq!(on("Semicolon three. Heart emoji!"), ";3 <3");
+        assert_eq!(on("Oh no, sad um face, but fine"), "Oh no :( but fine");
+        // Words that only begin like one, or speak of one.
+        assert_eq!(on("I am happy, sad and"), "I am happy, sad and");
+        assert_eq!(on("So happy. Face it, cat,"), "So happy. Face it, cat,");
+        assert_eq!(on("So happy, um. Yes"), "So happy. Yes");
+        assert_eq!(on("He drew a smiley face."), "He drew a smiley face.");
+        let off = Style {
+            smileys: false,
+            ..Default::default()
+        };
+        assert_eq!(written(off, "Hi, colon three"), "Hi, colon three")
+    }
+    #[test]
+    fn sentences_can_start_in_lowercase() {
+        let lower = |said| {
+            let style = Style {
+                capitals: false,
+                ..Default::default()
+            };
+            written(style, said)
+        };
+        assert_eq!(
+            lower("Hello there. How is Sam?"),
+            "hello there. how is Sam?"
+        );
+        assert_eq!(
+            lower("I’m here. I am. USB works."),
+            "I'm here. I am. USB works."
+        );
+        assert_eq!(lower("Um, so this. Uh, Yes."), "so this. yes.");
+        assert_eq!(lower("Nice, colon three. Thanks"), "nice :3 thanks")
+    }
+    #[test]
+    fn the_style_is_kept() {
+        let dir = std::env::temp_dir().join(format!("veron-style-{}", std::process::id()));
+        let path = dir.join("dictation.json");
+        let mut d = Dictation::default();
+        d.load(path.clone());
+        assert_eq!(d.style(), Style::default());
+        let style = Style {
+            smileys: false,
+            capitals: false,
+        };
+        d.restyle(style);
+        let mut d = Dictation::default();
+        d.load(path);
+        assert_eq!(d.style(), style);
+        std::fs::remove_dir_all(dir).unwrap()
     }
     #[test]
     fn the_wire_format_round_trips() {

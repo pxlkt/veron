@@ -52,6 +52,15 @@
           }
         },
         {
+          "path": "/user/hand/left/input/thumbstick",
+          "mode": "joystick",
+          "inputs": {
+            "position": {
+              "output": "/actions/desktop/in/turn_scroll"
+            }
+          }
+        },
+        {
           "path": "/user/hand/right/input/thumbstick",
           "mode": "joystick",
           "inputs": {

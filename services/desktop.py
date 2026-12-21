@@ -10,6 +10,7 @@ of the protocol is src/ui/shell/services.rs. argv[1] is the sounds directory.
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import threading
@@ -24,6 +25,7 @@ import pictures
 from audio import Audio, Sounds
 from discord import Discord
 from media import Media
+from microphones import Microphones
 from notices import Notices
 from steam import Steam
 from t3 import Threads
@@ -93,6 +95,7 @@ def main():
     discord = Discord(emit)
     threads = Threads(emit)
     audio = Audio(emit)
+    microphones = Microphones()
     sounds = Sounds(Path(sys.argv[1]))
     steam = Steam(emit)
 
@@ -117,6 +120,7 @@ def main():
         "threads": lambda arg: threads.connect(),
         "cinema": audio.cinema,
         "positions": audio.place,
+        "dictating": microphones.dictating,
         "games": lambda arg: steam.tell(),
         "play": lambda arg: steam.play(arg["id"], arg["anyway"]),
     }
@@ -141,6 +145,7 @@ def main():
             media.update()
             discord.refresh()
             audio.refresh()
+            microphones.refresh()
             time.sleep(0.5)
 
     threading.Thread(target=commands, daemon=True).start()
@@ -148,9 +153,12 @@ def main():
     threading.Thread(target=discord.run, daemon=True).start()
     threading.Thread(target=threads.run, daemon=True).start()
     pictures.prune()
+    # systemd ends this along with veron; what was changed is still put back.
+    signal.signal(signal.SIGTERM, lambda *_: loop.quit())
     try:
         loop.run()
     finally:
+        microphones.close()
         audio.close()
 
 

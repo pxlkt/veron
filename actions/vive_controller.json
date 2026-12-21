@@ -52,20 +52,23 @@
           }
         },
         {
+          "path": "/user/hand/left/input/trackpad",
+          "mode": "trackpad",
+          "inputs": {
+            "position": {
+              "output": "/actions/desktop/in/turn_scroll"
+            },
+            "click": {
+              "output": "/actions/desktop/in/voice"
+            }
+          }
+        },
+        {
           "path": "/user/hand/right/input/trackpad",
           "mode": "trackpad",
           "inputs": {
             "position": {
               "output": "/actions/desktop/in/turn_scroll"
-            }
-          }
-        },
-        {
-          "path": "/user/hand/left/input/trackpad",
-          "mode": "button",
-          "inputs": {
-            "click": {
-              "output": "/actions/desktop/in/voice"
             }
           }
         },

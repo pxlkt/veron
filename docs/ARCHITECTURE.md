@@ -45,8 +45,10 @@ python-gobject and PipeWire with pipewire-pulse (`pactl`, `pw-cat`).
 Without it the desktop still runs, with an empty launcher and no sound.
 
 The now bar below the taskbar shows what plays, the call in Discord's desktop
-app and the threads of T3 Code. Both apps are asked once, when Connect is
-pressed on their pill. Discord asks in its own window, for StreamKit, which is
+app and the threads of T3 Code. The **Discord calls** and
+**T3 Code threads** tiles of the control panel turn each on and off, which
+`~/.config/veron/taskbar.json` remembers, and connect to them the first time.
+Discord asks in its own window, for StreamKit, which is
 one of the few apps it lets see calls. T3 Code asks on a page in the browser,
 and gives leave to read for 30 days. The tokens are in `~/.local/state/veron`.
 Discord puts mute and deafen back as they were when veron ends.
@@ -167,7 +169,7 @@ the others make it.
   Release elsewhere to stand it there on its own.
 - Grip the bar, or anywhere on a window, to move its group; it stays held
   where the laser met it. The grip never reaches the client, and neither
-  does a trigger pressed while holding. The right stick or pad pushes and
+  does a trigger pressed while holding. Either stick or pad pushes and
   pulls it.
 - Use either trigger on the three round pill buttons. Minimize takes the
   window out of the world, freeing its space while its group closes up: it
@@ -241,14 +243,16 @@ fits the film to its flat screen and stays fixed when the desktop moves.
 
 Select **Penthouse Deck** in Rooms for a 6.96 m screen at the railing
 and three loungers above the city. The middle lounger is the home seat.
-The headrest moves out of view while the footrest and arms remain visible.
 Choose **Day**, **Sunset** or **Night** beside the seat map. The whole
 penthouse eases between them, starting at sunset and keeping the choice
 for the session. The film lights the penthouse most strongly at night.
 
 **Living Room** has three sofa seats facing a 3.16 m TV. **Bedroom**
 has three places on the bed, with a 2.74 m TV pitched down from the
-ceiling. Lie back on a pillow and hold Y to center the screen and controls.
+ceiling. Its bed faces the way you do and the room stays level, so you look
+up at the screen, while the other rooms lean back with the desktop. The
+chairs of the deck and The Marquee stand 0.2 m back, which leaves room for
+your head.
 The deck, living room, kitchen and bedroom share one building. The other
 screens stay dark.
 
@@ -256,7 +260,7 @@ Each physical world in src/environment/world.rs supplies a plan, a preview
 and a geometry builder. The plan (`Plan`) is its perimeter, its
 stage and every seat with its shape and where its eyes are, in meters, made
 from the same numbers as the geometry, so the picture on the panel is the
-room. The compositor caches the indexed mesh, the chairs apart.
+room. The compositor caches the indexed mesh.
 Both eyes and screenshots draw it with their own perspective and depth.
 At most once every 32 ms, src/swatch.comp filters the window into a
 32 × 18 field of overlapping colour averages. Room surfaces sample that
@@ -304,8 +308,8 @@ src/glass.comp blurs the panorama and the nearest window behind it.
 | Either trigger | Left click, and press shell buttons |
 | Grip tap, either hand | Right click; holding the grip still grabs |
 | Grip, either hand | Grab pills, windows and their group bars, the taskbar or a panel by any bare part, the separate keyboard; carry an app icon |
-| Right stick left/right | Snap turn by 30°, or choose a game in the launcher's Games tab |
-| Right stick up/down | Scroll, turn the launcher's pages, or push and pull a held group |
+| Either stick left/right | Snap turn by 30°, or choose a game in the launcher's Games tab |
+| Either stick up/down | Scroll, turn the launcher's pages, or push and pull a held group |
 | A | Dictation on and off |
 | B, held | Radial menu at that controller |
 | X | In theater, call the taskbar back or send it away |
@@ -334,11 +338,11 @@ desktop stays where it is.
 
 - The launcher lists the session's visible .desktop entries. Its search
   field brings up its own keys. Its pages stack top to bottom, with their
-  dots down the right side, and slide with the right stick's up and down or
+  dots down the right side, and slide with a stick's up and down or
   a trigger-drag up or down the grid, the pages following the laser one to
   one. A press that does not move the laser by about 3.5° opens the app.
 - The launcher's Games tab lists the installed Steam games, the last played
-  first, with the pictures Steam has cached. The right stick's left and
+  first, with the pictures Steam has cached. A stick's left and
   right, or a press, chooses one (the stick does not snap turn there), and
   Play starts it here while Steam stays on the desktop. Steam's own entry
   for a game, in the Apps tab or on the taskbar, does the same. A game's
@@ -433,8 +437,13 @@ desktop stays where it is.
   Backspace and Enter buttons at its end. Backspace held repeats at the
   rate clients are told (`REPEAT_DELAY`, `REPEAT_RATE` in
   src/compositor.rs). The caption stays while a laser is on it, so the
-  buttons can be reached after dictation stops. Dictation has no control
-  panel tile: A turns it on and off, and its failures are notifications.
+  buttons can be reached after dictation stops. While it listens, other
+  apps' microphones are muted (services/microphones.py), so a call does not
+  hear what is typed. A turns dictation on and off, and its failures are
+  notifications. Two tiles of the control panel say how it writes, kept in
+  `~/.config/veron/dictation.json`: **Smileys** (src/dictation/faces.rs)
+  types “colon three” as :3 and “smiley face” as :), and **Capitals** starts
+  sentences with one.
   `veron --install` downloads the models, and `veron --get-speech` only those,
   to `~/.local/share/veron/speech`.
   Without a Parakeet model dictation says so and stays off; without Silero it runs
@@ -462,7 +471,7 @@ desktop stays where it is.
   needs write access to /dev/uinput.
 - When a client asks for fullscreen, a prompt offers theater mode. Kept as
   a window, it is fullscreen within its own window. In
-  theater the window fits the room’s screen (5.5 m wide in The Marquee).
+  theater the window fits the room’s screen (6.7 m wide in The Marquee).
   Its audio plays unpanned, and Cinema sound routes it through
   services/cinema.conf, a
   PipeWire filter chain with a convolution room and a gentle compressor.
@@ -514,8 +523,8 @@ brings it in and out.
   eases off as the hand speeds up. The last trigger hand takes
   priority when both hit. Either trigger sends click. A quick still grip tap
   right-clicks where the grip went down; a click lands where it was pressed.
-  Scroll uses the right stick or pad: gentle for a light push, easing in,
-  and capped at 600 px/s. The face buttons are bound per
+  Scroll uses either stick or pad: gentle for a light push, gliding to a
+  start and a stop, and capped at 600 px/s. The face buttons are bound per
   controller in actions/; the generic binding is a template for compatible
   paths.
 

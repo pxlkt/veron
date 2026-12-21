@@ -77,7 +77,7 @@ const FRAME: Duration = Duration::from_millis(32);
 /// The theater screen's picture as the light it casts.
 pub const FILM: [u32; 2] = [32, 18];
 
-/// A world in place of the ambient sky, as seen from one of its seats.
+/// A world in place of the ambient sky.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Room {
     pub world: World,
@@ -87,8 +87,6 @@ pub struct Room {
     pub amount: f32,
     /// Where it stands.
     pub frame: Matrix,
-    /// The seat taken, or None for a free camera showing every chair.
-    pub seat: Option<usize>,
     /// How dark it has gone while the seat is changed.
     pub blink: f32,
 }
@@ -207,7 +205,7 @@ impl Clock {
         }
         let fade = ((seconds - self.switch) / SWITCH).clamp(0., 1.);
         Sky {
-            room: s.theater.world(d.now, d.layout.frame()),
+            room: s.theater.world(d.now, d.layout.stands()),
             environment,
             previous: self.previous,
             fade: fade * fade * (3. - 2. * fade),

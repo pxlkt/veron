@@ -2,7 +2,10 @@
 //! steps away and the room goes dark. Its panel picks the environment and
 //! the screen's size, curve, lights and glow.
 use super::*;
-use crate::environment::{Room, World};
+use crate::{
+    environment::{Room, World},
+    layout::{Facing, Lean},
+};
 /// The screen hangs this far away and this far above the center point.
 const DEPTH: f32 = 3.2;
 const RISE: f32 = 0.34;
@@ -154,8 +157,12 @@ impl Theater {
     pub fn active(&self) -> bool {
         self.transition.target() > 0.
     }
-    /// The room round the viewer, who is at the origin of `frame`.
-    pub fn world(&self, now: f32, frame: Matrix) -> Option<Room> {
+    /// The room round the viewer, for a desktop that `stands` round them. It
+    /// leans back with the desktop, or stays level.
+    pub fn world(&self, now: f32, mut stands: Facing) -> Option<Room> {
+        if self.room.level() {
+            stands.lean = Lean::default()
+        }
         let amount = self.amount(now) * self.immersion.value(now);
         let (seat, blink) = self.seated(now);
         let viewer = self.room.seat_frame(seat);
@@ -167,8 +174,7 @@ impl Theater {
                 0.
             },
             amount,
-            frame: Pose(frame).then(Pose(viewer).inverse()),
-            seat: Some(seat),
+            frame: Pose(stands.frame()).then(Pose(viewer).inverse()),
             blink,
         })
     }
@@ -469,7 +475,7 @@ pub fn apply(r: &mut Registry) {
     let immersion = t.immersion.value(now);
     let screen = t.room.screen();
     let [half_width, half_height] = screen.half;
-    let (hall, blink) = match t.world(now, l.frame()) {
+    let (hall, blink) = match t.world(now, l.stands()) {
         Some(room) => (room.frame, room.blink * room.amount),
         None => (l.frame(), 0.),
     };
@@ -799,15 +805,14 @@ mod tests {
     use super::*;
     #[test]
     fn face_me_keeps_the_picture_and_pointer_in_the_resting_view() {
-        use crate::{geom::Placement, layout::Facing};
+        use crate::geom::Placement;
         let mut t = Theater::default();
         t.begin(0., 1);
         for world in World::ALL {
             t.click(3., Btn::Scene(Scene::Room(world)));
             let screen = world.screen();
             let head = Pose::aimed([0.17, 1.2, -0.1], 0.71, screen.angles[1]);
-            let frame = Facing::toward(head).unwrap().frame();
-            let room = t.world(4., frame).unwrap();
+            let room = t.world(4., Facing::toward(head).unwrap()).unwrap();
             let picture = Pose(room.frame).then(screen.pose());
             let in_head = Pose(Pose(picture).within(head));
             let [x, y, z] = in_head.origin();
@@ -827,10 +832,37 @@ mod tests {
         }
     }
     #[test]
+    fn in_bed_the_room_stays_level_and_its_screen_is_up() {
+        let mut t = Theater::default();
+        t.begin(0., 1);
+        t.click(3., Btn::Scene(Scene::Room(World::Bedroom)));
+        // Sitting up, looking ahead or already up at the screen, and lying.
+        for pitch in [0., 0.6, 1.25] {
+            let head = Pose::aimed([0.2, 0.9, 0.4], 0.8, pitch);
+            let stands = Facing::toward(head).unwrap();
+            let room = Pose(t.world(4., stands).unwrap().frame);
+            let up = room.axis(1);
+            assert!(near(up, [0., 1., 0.]), "{pitch}: {up:?}");
+            // Its foot is where the user faces, and the screen over them.
+            let ahead = Pose::aimed([0.2, 0.9, 0.4], 0.8, 0.);
+            assert!(near(room.axis(2), Pose(ahead).axis(2)));
+            let screen = room.then(World::Bedroom.screen().pose());
+            let [x, y, z] = Pose(Pose(screen).within(ahead)).origin();
+            assert!(x.abs() < 1e-3 && y > 2. && (-1. ..0.).contains(&z));
+        }
+        // Another room leans back with who lies in it.
+        t.click(5., Btn::Scene(Scene::Room(World::Cinema)));
+        let stands = Facing::toward(Pose::aimed([0.; 3], 0., 1.2)).unwrap();
+        assert!(Pose(t.world(6., stands).unwrap().frame).axis(1)[1] < 0.5)
+    }
+    fn near(a: [f32; 3], b: [f32; 3]) -> bool {
+        (0..3).all(|i| (a[i] - b[i]).abs() < 1e-4)
+    }
+    #[test]
     fn penthouse_time_eases_and_survives_room_changes() {
         let mut t = Theater::default();
         t.begin(0., 1);
-        let frame = crate::geom::Pose::aimed([0.; 3], 0., 0.);
+        let frame = Facing::toward(Pose::aimed([0.; 3], 0., 0.)).unwrap();
         let deck = Btn::Scene(Scene::Room(World::Deck));
         t.click(3., deck);
         assert_eq!(t.world(3., frame).unwrap().time, 1.);

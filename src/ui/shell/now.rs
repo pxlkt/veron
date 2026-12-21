@@ -1,10 +1,13 @@
 //! The now bar: pills just below the taskbar, one for each thing going on.
 //! What is on the theater screen, a call in Discord, threads in T3 Code, and
-//! whatever else plays. With nothing going on there is no bar.
+//! whatever else plays. With nothing going on there is no bar. Discord and
+//! T3 Code are let in and turned off in the control panel.
 use super::{
     services::{Access, Call, CallAction, MediaAction, Player, Status, Thread, Threads},
     *,
 };
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
 /// Surfaces of the pills start with this.
 pub const KEY: &str = "now.";
 const HEIGHT: f32 = 44.;
@@ -43,8 +46,7 @@ enum View {
         cinema: services::Cinema,
     },
     Call(Call),
-    /// T3 Code's, and its icon.
-    Threads(Threads, String),
+    Threads(Threads),
     Player(Player),
 }
 impl View {
@@ -70,7 +72,78 @@ pub struct State {
     pub players: Vec<Player>,
     pub call: Call,
     pub threads: Threads,
+    pub shown: Shown,
+    /// Where `shown` is kept.
+    path: Option<PathBuf>,
     pills: Vec<Pill>,
+}
+/// An app that shows what goes on in it once the user lets it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Source {
+    Calls,
+    Threads,
+}
+impl Source {
+    pub fn app(self) -> &'static str {
+        match self {
+            Self::Calls => "Discord",
+            Self::Threads => "T3 Code",
+        }
+    }
+}
+/// Which of them the user wants below the taskbar.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Shown {
+    pub calls: bool,
+    pub threads: bool,
+}
+impl Default for Shown {
+    fn default() -> Self {
+        Self {
+            calls: true,
+            threads: true,
+        }
+    }
+}
+impl State {
+    /// Take up what the user chose before. Without a file, all is shown.
+    pub fn load(&mut self, path: PathBuf) {
+        let read = std::fs::read(&path).ok();
+        self.shown = read
+            .and_then(|v| serde_json::from_slice(&v).ok())
+            .unwrap_or_default();
+        self.path = Some(path)
+    }
+    /// How far getting to see it is, and whether it is wanted.
+    pub fn source(&self, source: Source) -> (Access, bool) {
+        match source {
+            Source::Calls => (self.call.state, self.shown.calls),
+            Source::Threads => (self.threads.state, self.shown.threads),
+        }
+    }
+}
+/// Its tile in the control panel was pressed: let it be asked for leave, or
+/// show it or not from then on.
+pub fn press(s: &mut Shell, source: Source) {
+    match s.now.source(source).0 {
+        Access::Closed | Access::Asking => {}
+        Access::Locked => s.send(match source {
+            Source::Calls => Request::Call(CallAction::Connect),
+            Source::Threads => Request::Threads {},
+        }),
+        Access::Nothing | Access::Live => {
+            let shown = &mut s.now.shown;
+            let on = match source {
+                Source::Calls => &mut shown.calls,
+                Source::Threads => &mut shown.threads,
+            };
+            *on = !*on;
+            if let Some(path) = &s.now.path {
+                crate::files::save(path, &s.now.shown)
+            }
+        }
+    }
 }
 /// What is going on, in the order the pills stand.
 fn going_on(r: &Registry) -> Vec<View> {
@@ -86,28 +159,17 @@ fn going_on(r: &Registry) -> Vec<View> {
             cinema: s.theater.cinema.clone(),
         })
     }
-    if s.now.call.state != Access::Nothing {
-        out.push(View::Call(s.now.call.clone()))
+    let (call, threads) = (&s.now.call, &s.now.threads);
+    if s.now.shown.calls && call.state == Access::Live {
+        out.push(View::Call(call.clone()))
     }
-    let threads = &s.now.threads;
-    let shown = match threads.state {
-        Access::Nothing => false,
-        Access::Live => !threads.items.is_empty(),
-        Access::Locked | Access::Asking => true,
-    };
-    if shown {
-        let t3 = s
-            .launcher
-            .apps
-            .iter()
-            .find(|a| a.name.starts_with("T3 Code"));
-        let icon = t3.map_or("t3code", |a| &a.icon);
+    if s.now.shown.threads && threads.state == Access::Live && !threads.items.is_empty() {
         let mut threads = threads.clone();
         // The docked keyboard leaves room for the first alone.
         if s.open == Some(Panel::Keyboard) {
             threads.items.truncate(1)
         }
-        out.push(View::Threads(threads, icon.into()))
+        out.push(View::Threads(threads))
     }
     let others = s
         .now
@@ -386,31 +448,9 @@ impl View {
                 transport(&mut row, p)
             }
             Self::Call(call) => draw_call(&mut row, call),
-            Self::Threads(threads, icon) => {
-                if threads.state == Access::Live {
-                    return list(&threads.items);
-                }
-                ask(
-                    &mut row,
-                    icon,
-                    "T3 Code",
-                    "Threads",
-                    threads.state,
-                    Btn::Threads,
-                )
-            }
+            Self::Threads(threads) => return list(&threads.items),
         }
         row.finish()
-    }
-}
-/// An app that has yet to let veron see what goes on in it.
-fn ask(row: &mut Row, icon: &str, app: &str, note: &str, state: Access, connect: Btn) {
-    row.icon(icon.into());
-    if state == Access::Asking {
-        row.lines(128., app.into(), format!("Allow it in {app}"), None)
-    } else {
-        row.lines(72., app.into(), note.into(), None);
-        row.words(76., HI, Ink::Bright, "Connect", Some(connect))
     }
 }
 const AMBER: [f64; 4] = [1., 0.727, 0., 1.];
@@ -442,10 +482,6 @@ fn list(threads: &[Thread]) -> (Canvas, [f32; 2]) {
     (c, size)
 }
 fn draw_call(row: &mut Row, call: &Call) {
-    if call.state != Access::Live {
-        let connect = Btn::Call(CallAction::Connect);
-        return ask(row, "discord", "Discord", "In a call", call.state, connect);
-    }
     // Whoever talks is among the faces shown.
     let mut people: Vec<_> = call.people.iter().collect();
     if people.len() > FACES {
@@ -606,6 +642,42 @@ pub mod tests {
         at(&mut r, 1016);
         at(&mut r, 2000);
         assert_eq!(shown(&r), ["now.threads"])
+    }
+    #[test]
+    fn apps_are_let_in_and_turned_off_in_the_control_panel_only() {
+        let mut r = Registry::default();
+        let path = std::env::temp_dir().join(format!("veron-now-{}.json", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        r.desktop.shell.now.load(path.clone());
+        let look = |r: &mut Registry, ms: u32| {
+            at(r, ms);
+            at(r, ms + 900);
+            shown(r)
+        };
+        // Neither asks for anything below the taskbar.
+        for state in [Access::Closed, Access::Locked, Access::Asking] {
+            r.desktop.shell.now.call = Call { state, ..call(2) };
+            r.desktop.shell.now.threads = Threads {
+                state,
+                ..threads(&[("Fix it", Status::Working)])
+            };
+            assert!(look(&mut r, 0).is_empty());
+            // Pressing the tile then hides nothing.
+            click(&mut r, Btn::Source(Source::Calls));
+            assert_eq!(r.desktop.shell.now.shown, Shown::default())
+        }
+        r.desktop.shell.now.call = call(2);
+        r.desktop.shell.now.threads = threads(&[("Fix it", Status::Working)]);
+        assert_eq!(look(&mut r, 1000), ["now.call", "now.threads"]);
+        click(&mut r, Btn::Source(Source::Threads));
+        assert_eq!(look(&mut r, 2000), ["now.call"]);
+        // It is still off the next time.
+        let mut again = State::default();
+        again.load(path.clone());
+        assert!(again.shown.calls && !again.shown.threads);
+        click(&mut r, Btn::Source(Source::Threads));
+        assert_eq!(look(&mut r, 3000), ["now.call", "now.threads"]);
+        std::fs::remove_file(path).unwrap()
     }
     #[test]
     fn pills_stand_apart_below_the_taskbar_and_make_way_for_the_keyboard() {

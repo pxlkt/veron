@@ -124,14 +124,6 @@ pub struct Pins {
     /// 1 while an icon is in the hand.
     pub holding: Tween,
 }
-/// `~/.config/veron/pinned.json`, or its place under `XDG_CONFIG_HOME`.
-pub fn path() -> Option<PathBuf> {
-    let var = |name| std::env::var_os(name).filter(|v| !v.is_empty());
-    let config = var("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .or_else(|| Some(PathBuf::from(var("HOME")?).join(".config")))?;
-    Some(config.join("veron/pinned.json"))
-}
 impl Pins {
     /// A missing or invalid file means nothing is pinned.
     pub fn load(path: PathBuf) -> Self {
@@ -149,26 +141,13 @@ impl Pins {
             ..Default::default()
         }
     }
-    fn save(&self) {
-        let Some(path) = &self.path else { return };
-        let write = || -> Result<()> {
-            if let Some(dir) = path.parent() {
-                std::fs::create_dir_all(dir)?
-            }
-            // Written aside and renamed, so a crash never leaves half a list.
-            let aside = path.with_extension("json.new");
-            std::fs::write(&aside, serde_json::to_vec_pretty(&self.ids)?)?;
-            Ok(std::fs::rename(aside, path)?)
-        };
-        if let Err(e) = write() {
-            eprintln!("pinned apps: {}: {e}", path.display())
-        }
-    }
     fn change(&mut self, edit: impl FnOnce(&mut Vec<String>)) {
         let before = self.ids.clone();
         edit(&mut self.ids);
-        if self.ids != before {
-            self.save()
+        if self.ids != before
+            && let Some(path) = &self.path
+        {
+            crate::files::save(path, &self.ids)
         }
     }
     /// Pinned icons on show, without `key`.

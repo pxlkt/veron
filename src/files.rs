@@ -1,5 +1,9 @@
 //! Where veron's own files are, installed or in a checkout, and the user's.
-use std::{path::PathBuf, sync::OnceLock};
+use anyhow::Result;
+use std::{
+    path::{Path, PathBuf},
+    sync::OnceLock,
+};
 
 /// One of the files veron comes with, by its path in the repository. An
 /// installed `bin/veron` has them in `share/veron` beside `bin`; one built in
@@ -14,6 +18,30 @@ pub fn at(name: &str) -> PathBuf {
         installed.unwrap_or_else(|| env!("CARGO_MANIFEST_DIR").into())
     })
     .join(name)
+}
+/// One of the user's settings, under `~/.config/veron`, or its place under
+/// `XDG_CONFIG_HOME`.
+pub fn config(name: &str) -> Option<PathBuf> {
+    let var = |name| std::env::var_os(name).filter(|v| !v.is_empty());
+    let config = var("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .or_else(|| Some(PathBuf::from(var("HOME")?).join(".config")))?;
+    Some(config.join("veron").join(name))
+}
+/// Keep a setting. It is written aside and renamed, so a crash never leaves
+/// half of it.
+pub fn save(path: &Path, value: &impl serde::Serialize) {
+    let write = || -> Result<()> {
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?
+        }
+        let aside = path.with_extension("json.new");
+        std::fs::write(&aside, serde_json::to_vec_pretty(value)?)?;
+        Ok(std::fs::rename(aside, path)?)
+    };
+    if let Err(e) = write() {
+        eprintln!("settings: {}: {e}", path.display())
+    }
 }
 /// Something of the user's, under `~/.local/share/veron`, or its place under
 /// `XDG_DATA_HOME`.

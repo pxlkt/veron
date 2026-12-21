@@ -130,8 +130,12 @@ pub enum Btn {
     /// For the player with this id.
     Media(u32, services::MediaAction),
     Call(services::CallAction),
-    /// Ask T3 Code to show its threads.
-    Threads,
+    /// Let an app show what goes on in it below the taskbar, or not.
+    Source(now::Source),
+    /// Write "colon three" as :3 in dictation, or not.
+    Smileys,
+    /// Start dictated sentences with a capital, or not.
+    Capitals,
     Cinema,
     Exit,
     /// End veron, after asking.
@@ -553,7 +557,16 @@ pub(crate) fn click(r: &mut Registry, b: Btn) {
         }
         Btn::Media(id, action) => s.send(Request::Media { id, action }),
         Btn::Call(action) => s.send(Request::Call(action)),
-        Btn::Threads => s.send(Request::Threads {}),
+        Btn::Source(source) => now::press(s, source),
+        Btn::Smileys | Btn::Capitals => {
+            let mut style = s.dictation.style();
+            let value = match b {
+                Btn::Smileys => &mut style.smileys,
+                _ => &mut style.capitals,
+            };
+            *value = !*value;
+            s.dictation.restyle(style)
+        }
         Btn::Close(id) => r.command(Command::Close(id)),
         Btn::PutAway => keyboard::put_away(&mut r.desktop),
         Btn::Grip | Btn::Surface(_) | Btn::Apart => {}
@@ -1615,10 +1628,6 @@ mod tests {
             }
             pass(&mut r, None, "now.threads", time)?
         }
-        r.desktop.shell.now.call.state = services::Access::Locked;
-        r.desktop.shell.now.threads.state = services::Access::Asking;
-        pass(&mut r, None, "now.call", 5990)?;
-        pass(&mut r, None, "now.threads", 5995)?;
         r.desktop.shell.now = Default::default();
         pass(&mut r, Some(Panel::Notifications), "notifications", 6000)?;
         r.desktop.shell.theater.begin(6., 0);

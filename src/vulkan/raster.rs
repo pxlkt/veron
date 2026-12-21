@@ -7,7 +7,6 @@
 //! 32-bit floats, which keeps sheets a millimeter apart distinct at any
 //! distance.
 use super::*;
-use std::ops::Range;
 
 const SAMPLES: vk::SampleCountFlags = vk::SampleCountFlags::TYPE_4;
 const DEPTH: vk::Format = vk::Format::D32_SFLOAT;
@@ -391,24 +390,17 @@ impl Geometry {
             count: indices.len() as u32,
         })
     }
-    /// Draw all of it but the indices in `without`.
-    unsafe fn draw(&self, d: &Device, cmd: vk::CommandBuffer, without: Range<u32>) {
+    unsafe fn draw(&self, d: &Device, cmd: vk::CommandBuffer) {
         unsafe {
             d.cmd_bind_vertex_buffers(cmd, 0, &[self.vertices.buffer], &[0]);
             d.cmd_bind_index_buffer(cmd, self.indices.buffer, 0, vk::IndexType::UINT32);
-            for part in [0..without.start, without.end..self.count] {
-                if !part.is_empty() {
-                    d.cmd_draw_indexed(cmd, part.len() as u32, 1, part.start, 0, 0)
-                }
-            }
+            d.cmd_draw_indexed(cmd, self.count, 1, 0, 0, 0)
         }
     }
 }
 /// A room lit by the screen, before the sky fades over it.
 pub struct WorldDraw<'a> {
     pub geometry: &'a Arc<Geometry>,
-    /// Indices left out of the picture.
-    pub without: Range<u32>,
     pub film: &'a Arc<Image>,
     pub clip: [[f32; 4]; 4],
     /// House lights, screen glow, visibility during a blink and time of day.
@@ -668,7 +660,7 @@ impl Viewport {
                     words.extend(w.eye);
                     words.extend(w.orientation);
                     d.cmd_push_constants(cmd, p.layout, STAGES, 0, &constants(&bits(&words))?);
-                    w.geometry.draw(d, cmd, w.without.clone());
+                    w.geometry.draw(d, cmd);
                 }
                 if let Some((bytes, film)) = &sky {
                     bind(p.sky);
@@ -687,7 +679,7 @@ impl Viewport {
                     }
                     show(&draw.mesh.skin);
                     d.cmd_push_constants(cmd, p.layout, STAGES, 0, &constants(&bits(&words))?);
-                    draw.mesh.geometry.draw(d, cmd, 0..0)
+                    draw.mesh.geometry.draw(d, cmd)
                 }
                 let mut bound = None;
                 for sheet in *sheets {

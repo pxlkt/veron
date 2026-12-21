@@ -3,15 +3,13 @@
 Discord lets only approved applications see and control calls. Its own
 StreamKit overlay is one, and the overlays for Linux (Discover among them)
 connect as it; so does this. Discord asks the user once, when they press
-Connect on the call's pill, and the token it gives is kept in FILE.
+Connect in the control panel, and the token it gives is kept in FILE.
 """
 import base64
 import json
 import os
-import re
 import socket
 import struct
-import subprocess
 import sys
 import threading
 import time
@@ -29,7 +27,6 @@ FILE = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state") / 
 INTERVAL = 3
 PEOPLE = ("VOICE_STATE_CREATE", "VOICE_STATE_UPDATE", "VOICE_STATE_DELETE",
           "SPEAKING_START", "SPEAKING_STOP")
-PROGRAM = re.compile(r"discord", re.I)
 
 
 class Socket:
@@ -119,15 +116,15 @@ def connect():
     return None
 
 
-def listening():
-    """Whether Discord has a microphone open, as it does in a call."""
-    try:
-        streams = json.loads(subprocess.check_output(
-            ["pactl", "-f", "json", "list", "source-outputs"], text=True, timeout=1))
-    except (OSError, ValueError, subprocess.SubprocessError):
-        return False
-    return any(PROGRAM.search(s["properties"].get("application.process.binary", ""))
-               for s in streams)
+def running():
+    """Whether something listens where Discord does."""
+    for port in PORTS:
+        try:
+            socket.create_connection(("127.0.0.1", port), timeout=1).close()
+            return True
+        except OSError:
+            continue
+    return False
 
 
 def exchange(code):
@@ -192,9 +189,9 @@ class Discord:
 
     def follow(self):
         """One connection, from start to end. Without leave to see calls,
-        only say that there is one."""
+        only say whether it can be asked for."""
         if not self.token and not self.wanted.is_set():
-            self.tell("locked" if listening() else "")
+            self.tell("locked" if running() else "closed")
             return
         wanted = self.wanted.is_set()
         self.wanted.clear()

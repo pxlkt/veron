@@ -38,7 +38,8 @@ const FULL_LEVEL: f32 = 0.3;
 
 pub type Worker = Link<Request, Message>;
 pub fn spawn() -> Result<Worker> {
-    let mut command = Command::new(std::env::current_exe()?);
+    // This very program, also after its file was replaced by a newer build.
+    let mut command = Command::new("/proc/self/exe");
     command.arg(FLAG);
     Link::spawn("dictation", command, Request::Quit)
 }
@@ -143,6 +144,9 @@ impl Engine {
         }
     }
 }
+/// The microphone's stream: services/microphones.py knows it by its name, and
+/// it does not take over a mute remembered from another app's.
+const STREAM: &str = r#"{ node.name = "veron-dictation", state.restore-props = false }"#;
 /// The default PipeWire source as 16 kHz mono frames.
 struct Microphone {
     child: Child,
@@ -155,7 +159,8 @@ impl Microphone {
         let mut child = Command::new("pw-cat")
             .args(["--record", "--raw", "--format", "f32", "--channels", "1"])
             .args(["--rate", &rate, "--latency", &latency])
-            .args(["--media-role", "Communication", "-"])
+            .args(["--media-role", "Communication"])
+            .args(["--properties", STREAM, "-"])
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .spawn()

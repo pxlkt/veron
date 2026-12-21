@@ -86,8 +86,14 @@ fn main() -> Result<()> {
         ui::shell::services::Services::start(name, xdisplay.as_deref())
             .map_err(|e| eprintln!("desktop services: {e}"))
             .ok();
-    if let Some(path) = ui::shell::pins::path() {
+    if let Some(path) = files::config("pinned.json") {
         app.server.registry.desktop.shell.pins = ui::shell::pins::Pins::load(path)
+    }
+    if let Some(path) = files::config("taskbar.json") {
+        app.server.registry.desktop.shell.now.load(path)
+    }
+    if let Some(path) = files::config("dictation.json") {
+        app.server.registry.desktop.shell.dictation.load(path)
     }
     app.server.registry.desktop.shell.dictation.spawn = Some(dictation::worker::spawn);
     app.server.registry.desktop.shell.game.open = Some(Box::new(|| {

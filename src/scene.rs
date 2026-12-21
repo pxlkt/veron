@@ -185,7 +185,6 @@ fn paint(
         let [yaw, pitch, roll] = screen.angles;
         vulkan::WorldDraw {
             geometry: hall.geometry(),
-            without: room.seat.map_or(0..0, |seat| hall.chair(seat)),
             film: &scene.film,
             clip: view.clip(room.frame).0,
             screen: [a, b, c, screen.half[0]],
@@ -825,7 +824,6 @@ pub mod tests {
                 time: 0.,
                 amount: 1.,
                 frame: lit.frame,
-                seat: None,
                 blink: 0.,
             });
             let mut scene = world(lit, &film, vec![]);

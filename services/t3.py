@@ -1,9 +1,9 @@
 """What the threads in T3 Code are up to, from its MCP server on this machine.
 
 T3 lets any local app read its threads once the user agrees, by OAuth: veron
-opens T3's approval page when they press Connect on the pill, and keeps the
+opens T3's approval page when they press Connect in the control panel, and keeps the
 token in FILE. It asks only to read. The token lasts a month, or until it is
-revoked in T3, and then the pill asks again.
+revoked in T3, and then the control panel offers Connect again.
 """
 import base64
 import hashlib
@@ -260,7 +260,7 @@ class Threads:
         if not url:
             self.server = None
             self.wanted.clear()
-            self.tell("")
+            self.tell("" if self.token else "closed")
             return
         if not self.token:
             if not self.wanted.is_set():

@@ -137,7 +137,7 @@ class DiscordTest(unittest.TestCase):
         self.fake = FakeDiscord()
         self.addCleanup(self.fake.listener.close)
         for name, value in dict(FILE=self.file, PORTS=[self.fake.port], INTERVAL=0.05,
-                                exchange=lambda code: "token for " + code, listening=lambda: True).items():
+                                exchange=lambda code: "token for " + code, running=lambda: True).items():
             patch.object(discord, name, value).start()
         patch.object(discord.pictures, "fetch", lambda url: "").start()
         self.addCleanup(patch.stopall)

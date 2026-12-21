@@ -18,6 +18,9 @@ pub(super) const SCREEN: Screen = Screen {
 const WIDTH: f32 = 1.08;
 const FOOT: f32 = 1.74;
 const HEAD: f32 = 0.44;
+/// A lounger stands this far back from the eyes of whoever lies in it, which
+/// leaves room for their head before its rest.
+const BEHIND: f32 = 0.2;
 pub(super) fn plan() -> Plan {
     let seats = (-1..=1)
         .map(|i| {
@@ -27,14 +30,16 @@ pub(super) fn plan() -> Plan {
                 row: 'A',
                 number: (i + 2) as u8,
                 eye: [x, 0., 0.],
-                shape: vec![
+                shape: [
                     [x - w, -FOOT],
                     [x + w, -FOOT],
                     [x + w, 0.],
                     [x + w - 0.08, HEAD],
                     [x - w + 0.08, HEAD],
                     [x - w, 0.],
-                ],
+                ]
+                .map(|[x, z]| [x, BEHIND + z])
+                .to_vec(),
             }
         })
         .collect();
@@ -49,12 +54,9 @@ pub(super) fn plan() -> Plan {
 pub(super) fn build(b: &mut Builder, world: World) {
     for seat in &World::Deck.plan().seats {
         let start = b.indices.len() as u32;
-        let back = lounge(b, seat.eye[0]);
+        lounge(b, seat.eye[0]);
         if world == World::Deck {
-            b.chairs.push(Chair {
-                footprint: start..b.indices.len() as u32,
-                hide_from: back,
-            });
+            b.chairs.push(start..b.indices.len() as u32)
         }
     }
     interior::build(b, world);
@@ -67,29 +69,62 @@ pub(super) fn build(b: &mut Builder, world: World) {
     b.block(Tower, [0., -53.15, 3.], [13.72, 103.9, 15.7]);
     skyline(b);
 }
-fn lounge(b: &mut Builder, x: f32) -> u32 {
+fn lounge(b: &mut Builder, x: f32) {
     for side in [-1., 1.] {
         let a = x + side * (WIDTH / 2. - 0.04);
-        for z in [-1.53, 0.04] {
+        for z in [-1.53, 0.04].map(|z| BEHIND + z) {
             b.block(Metal, [a, -0.85, z], [0.065, 0.30, 0.09]);
         }
-        b.rounded(Teak, [a, -0.73, -0.76], [0.08, 0.12, 1.96], 0.018, 0.);
-        for z in [-0.74, 0.04] {
+        b.rounded(
+            Teak,
+            [a, -0.73, BEHIND - 0.76],
+            [0.08, 0.12, 1.96],
+            0.018,
+            0.,
+        );
+        for z in [-0.74, 0.04].map(|z| BEHIND + z) {
             b.block(Metal, [a, -0.57, z], [0.04, 0.3, 0.05]);
         }
-        b.rounded(Teak, [a, -0.4, -0.35], [0.08, 0.055, 0.94], 0.018, 0.);
+        b.rounded(
+            Teak,
+            [a, -0.4, BEHIND - 0.35],
+            [0.08, 0.055, 0.94],
+            0.018,
+            0.,
+        );
     }
-    b.block(Metal, [x, -0.74, -0.76], [0.95, 0.08, 1.88]);
-    for z in [-1.23, -0.32] {
+    b.block(Metal, [x, -0.74, BEHIND - 0.76], [0.95, 0.08, 1.88]);
+    for z in [-1.23, -0.32].map(|z| BEHIND + z) {
         b.rounded(Linen, [x, -0.59, z], [0.90, 0.22, 0.90], 0.08, 0.);
     }
-    // Leave the footrest and armrests in view when seated.
-    let back = b.indices.len() as u32;
-    b.rounded(Teak, [x, -0.21, 0.195], [0.93, 0.86, 0.065], 0.025, 0.5);
-    b.rounded(Linen, [x, -0.18, 0.09], [0.90, 0.78, 0.18], 0.08, 0.5);
-    b.rounded(Jade, [x, -0.36, -0.17], [0.73, 0.27, 0.24], 0.10, 0.35);
-    b.rounded(Linen, [x, 0.055, 0.096], [0.68, 0.21, 0.17], 0.08, 0.5);
-    back
+    b.rounded(
+        Teak,
+        [x, -0.21, BEHIND + 0.195],
+        [0.93, 0.86, 0.065],
+        0.025,
+        0.5,
+    );
+    b.rounded(
+        Linen,
+        [x, -0.18, BEHIND + 0.09],
+        [0.90, 0.78, 0.18],
+        0.08,
+        0.5,
+    );
+    b.rounded(
+        Jade,
+        [x, -0.36, BEHIND - 0.17],
+        [0.73, 0.27, 0.24],
+        0.10,
+        0.35,
+    );
+    b.rounded(
+        Linen,
+        [x, 0.055, BEHIND + 0.096],
+        [0.68, 0.21, 0.17],
+        0.08,
+        0.5,
+    );
 }
 fn drum(b: &mut Builder, m: Material, [x, y, z]: Point, r: f32, h: f32) {
     b.grid(m, [32, 3], |i, j| {

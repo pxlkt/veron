@@ -66,8 +66,9 @@ impl World {
     pub fn screen(self) -> Screen {
         match self {
             Self::Cinema => Screen {
-                center: [0., 0.34, -3.2],
-                half: [2.75, 2.75 * 9. / 16.],
+                // Just before the masking, inside the brass and the curtains.
+                center: [0., 0.38, -4.1],
+                half: [3.35, 3.35 * 9. / 16.],
                 angles: [0.; 3],
             },
             Self::Deck => penthouse::SCREEN,
@@ -75,15 +76,16 @@ impl World {
             Self::Bedroom => penthouse::canopy(),
         }
     }
-    /// The desktop frame at this seat, in model coordinates. Face me
-    /// already carries the desktop with the head. Remove the seat's own
-    /// recline when placing the building around that frame.
+    /// The viewer in this seat, level and facing the way it does, in model
+    /// coordinates.
     pub fn seat_frame(self, seat: usize) -> Matrix {
-        let [yaw, pitch, _] = self.screen().angles;
-        let rest = Pose::aimed(self.plan().seats[seat].eye, yaw, pitch);
-        crate::layout::Facing::toward(rest)
-            .expect("level screen bearing")
-            .frame()
+        let yaw = self.screen().angles[0];
+        Pose::aimed(self.plan().seats[seat].eye, yaw, 0.)
+    }
+    /// Whether the room stays level when the desktop leans back. In bed the
+    /// screen is overhead, and it is the viewer who looks up.
+    pub fn level(self) -> bool {
+        self == Self::Bedroom
     }
     pub fn thumbnail(self) -> &'static [u8] {
         match self {
@@ -97,11 +99,6 @@ impl World {
         let mesh = self.mesh();
         Ok(Hall {
             geometry: Arc::new(Geometry::new(gpu, &mesh.vertices, &mesh.indices)?),
-            chairs: mesh
-                .chairs
-                .into_iter()
-                .map(|chair| chair.hidden())
-                .collect(),
         })
     }
     fn mesh(self) -> Builder {
@@ -135,29 +132,13 @@ pub struct Seat {
 /// A world's geometry on the GPU.
 pub struct Hall {
     geometry: Arc<Geometry>,
-    /// Where each seat's chair is among the indices.
-    chairs: Vec<Range<u32>>,
 }
 impl Hall {
     pub fn geometry(&self) -> &Arc<Geometry> {
         &self.geometry
     }
-    /// Omit just the parts which would intersect the viewer.
-    pub fn chair(&self, seat: usize) -> Range<u32> {
-        self.chairs[seat].clone()
-    }
 }
 
-/// Put the part nearest the head last so it can be skipped in a single draw split.
-struct Chair {
-    footprint: Range<u32>,
-    hide_from: u32,
-}
-impl Chair {
-    fn hidden(&self) -> Range<u32> {
-        self.hide_from..self.footprint.end
-    }
-}
 /// Surface palette in world.vert and penthouse.glsl. The second attribute is the amount of
 /// light reaching a vertex, for shadows at seams and under cushions.
 #[derive(Clone, Copy)]
@@ -208,7 +189,8 @@ pub type Point = [f32; 3];
 struct Builder {
     vertices: Vec<Vertex>,
     indices: Vec<u32>,
-    chairs: Vec<Chair>,
+    /// Where each seat's chair is among the indices.
+    chairs: Vec<Range<u32>>,
 }
 impl Builder {
     fn grid(
@@ -327,8 +309,7 @@ mod tests {
             let [low, high] = bounds(plan.outline.iter().copied());
             let mut taken = std::collections::BTreeSet::new();
             for (seat, chair) in plan.seats.iter().zip(&mesh.chairs) {
-                let chair =
-                    &mesh.indices[chair.footprint.start as usize..chair.footprint.end as usize];
+                let chair = &mesh.indices[chair.start as usize..chair.end as usize];
                 let points: Vec<_> = chair.iter().map(corner).collect();
                 // The chair stands where its seat is drawn, as large.
                 let built = bounds(points.iter().map(|p| [p[0], p[2]]));
@@ -349,16 +330,6 @@ mod tests {
                 assert!(Pose(Pose(world.screen().pose()).inverse()).apply(seat.eye)[2] > 0.);
                 assert!(taken.insert((seat.row, seat.number)))
             }
-            // Neither the room nor the visible part of the seat crowds the viewer.
-            let rest = (0..mesh.indices.len() as u32).filter(|&i| {
-                i >= mesh.chairs[plan.home].hidden().end
-                    || i < mesh.chairs[plan.home].hidden().start
-            });
-            let near = rest.map(|i| corner(&mesh.indices[i as usize]));
-            let [x, y, z] = plan.seats[plan.home].eye;
-            assert!(near.into_iter().all(|p| (p[0] - x).abs() > 0.2
-                || (p[2] - z).abs() > 0.3
-                || (p[1] - y).abs() > 0.32));
         }
     }
     // Optional local film still for exporting shots. The default is a
@@ -396,13 +367,11 @@ mod tests {
             let mut viewport = Viewport::new(&Raster::new(&gpu, size)?)?;
             let mut sky = Clock::default().sky(&Desktop::default(), false);
             sky.shade = 0.36;
-            let home = room.plan().home;
             sky.room = Some(Room {
                 world: room,
                 time,
                 amount: 1.,
                 frame: sky.frame,
-                seat: Some(home),
                 blink: 0.,
             });
             sky.glow = Some(Glow {
@@ -481,8 +450,6 @@ mod tests {
                     {
                         continue;
                     }
-                    let offseat = matches!(angle, "lounge" | "balcony" | "preview");
-                    scene.sky.room.as_mut().unwrap().seat = (!offseat).then_some(home);
                     if preview {
                         at[0] = -3.65;
                         at[1] += 0.39;

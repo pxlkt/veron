@@ -130,6 +130,8 @@ pub enum Request {
     Cinema(bool),
     /// Stereo position per client process, -1 left to 1 right.
     Positions(BTreeMap<u32, f32>),
+    /// Whether dictation listens, which mutes other apps' microphones.
+    Dictating(bool),
     /// Look for Steam's games again.
     Games {},
     /// Play a game, `anyway` when its saves could not be synced.
@@ -250,10 +252,13 @@ pub struct Player {
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Access {
+    /// Nothing goes on.
     #[default]
     #[serde(rename = "")]
     Nothing,
-    /// There is something, but the app has not been asked to show it.
+    /// The app does not run, and has not been asked to show anything.
+    Closed,
+    /// The app has not been asked to show anything.
     Locked,
     /// The app is asking the user.
     Asking,
@@ -450,6 +455,7 @@ mod tests {
         assert_eq!(line(Request::Call(CallAction::Mute)), r#"{"call":"mute"}"#);
         assert_eq!(line(Request::Threads {}), r#"{"threads":{}}"#);
         assert_eq!(line(Request::Quit {}), r#"{"quit":{}}"#);
+        assert_eq!(line(Request::Dictating(true)), r#"{"dictating":true}"#);
         assert_eq!(line(Request::Games {}), r#"{"games":{}}"#);
         let play = Request::Play {
             id: 10,

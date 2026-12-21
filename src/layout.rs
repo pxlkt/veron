@@ -452,12 +452,14 @@ impl Layout {
     /// The world's frame: the center point, facing the heading, leaning.
     /// The environment and the windows are fixed in it.
     pub fn frame(&self) -> Matrix {
+        self.stands().frame()
+    }
+    pub fn stands(&self) -> Facing {
         Facing {
             center: self.center,
             heading: self.heading,
             lean: self.lean,
         }
-        .frame()
     }
     /// Where a place in the world's frame is in the room.
     pub fn room(&self, at: Matrix) -> Matrix {

@@ -249,6 +249,15 @@ impl Router {
                 self.left = hand == 0
             }
         }
+        // The hand that scrolls points, too, unless something is held.
+        let idle = self.capture.is_none() && !s.clicks.contains(&true);
+        if let Some(hand) = s.stick
+            && idle
+            && s.poses[hand].is_some()
+            && s.scroll[1].abs() > crate::input::SCROLL_REST.max(s.scroll[0].abs())
+        {
+            self.left = hand == 0
+        }
         shell::shortcuts(self, r, s, clients);
         let shell = self.capture.is_none() && shell::route(self, r, s, clients);
         let consumed = shell || self.controls(r, s, time, clients);

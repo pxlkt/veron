@@ -226,12 +226,8 @@ fn suite(b: &mut Builder, world: World) {
             0.005,
             0.,
         );
-        let end = b.indices.len() as u32;
         if world == World::Bedroom {
-            b.chairs.push(Chair {
-                footprint: start..end,
-                hide_from: end,
-            });
+            b.chairs.push(start..b.indices.len() as u32)
         }
     }
     // The duvet rolls over the sides, with a folded linen cuff and a throw.
@@ -375,7 +371,6 @@ fn lounge_room(b: &mut Builder, world: World) {
             0.132,
             0.,
         );
-        let hide_from = b.indices.len() as u32;
         cushion(
             b,
             Pad,
@@ -393,10 +388,7 @@ fn lounge_room(b: &mut Builder, world: World) {
             0.,
         );
         if world == World::Living {
-            b.chairs.push(Chair {
-                footprint: start..b.indices.len() as u32,
-                hide_from,
-            });
+            b.chairs.push(start..b.indices.len() as u32)
         }
     }
     for side in [-1., 1.] {

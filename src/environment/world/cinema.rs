@@ -24,6 +24,9 @@ const STAGE: [f32; 3] = [5.2, -3.66, 0.88];
 const ARM: [f32; 2] = [0.276, 0.084];
 const CUSHION: [f32; 2] = [-0.16, 0.53];
 const SHELL: [f32; 2] = [0.61, 0.33];
+/// A chair stands this far back from the eyes of whoever sits in it, which
+/// leaves room for their head before its rest.
+const BEHIND: f32 = 0.2;
 
 fn bays() -> impl Iterator<Item = f32> {
     (0..5).map(|bay| bay as f32 * 2. - 2.8)
@@ -51,7 +54,7 @@ pub(super) fn plan() -> Plan {
                 row: (b'A' + r as u8) as char,
                 number: col as u8 + 1,
                 eye: [x, floor + EYES, z],
-                shape: footprint().map(|[a, b]| [x + a, z + b]).collect(),
+                shape: footprint().map(|[a, b]| [x + a, z + BEHIND + b]).collect(),
             }
         })
         .collect();
@@ -111,11 +114,8 @@ fn seating(b: &mut Builder, plan: &Plan) {
     for seat in &plan.seats {
         let start = b.indices.len() as u32;
         let [x, y, z] = seat.eye;
-        chair(b, x, y - EYES, z);
-        b.chairs.push(Chair {
-            footprint: start..b.indices.len() as u32,
-            hide_from: start,
-        })
+        chair(b, x, y - EYES, z + BEHIND);
+        b.chairs.push(start..b.indices.len() as u32)
     }
     for [z, floor] in (0..ROWS).map(row) {
         b.block(Carpet, [0., floor - 0.25, z - 0.15], [10.4, 0.5, 1.04]);

@@ -1,10 +1,11 @@
 //! Control panel, opened from the clock: desktop environment and a grid of
-//! tiles: Recenter, Do not disturb, Passthrough and Brightness. Dictation has
-//! no tile: A turns it on and off. Quitting veron takes two presses, since
+//! tiles: Recenter, Do not disturb, Passthrough, Brightness, and the apps that
+//! show what goes on in them below the taskbar. A turns
+//! dictation on and off; here is how it writes. Quitting veron takes two presses, since
 //! every app in it goes along. Theater reuses the tiles.
-use super::*;
+use super::{services::Access, *};
 const WIDTH: f32 = 330.;
-const HEIGHT: f32 = 346.;
+const HEIGHT: f32 = 554.;
 const TILT: f32 = 12.;
 /// It stands above the clock, right of the taskbar's middle.
 const RIGHT: f32 = 0.24;
@@ -57,7 +58,7 @@ pub fn draw(d: &Desktop, a: f32) -> Spec {
         }
         c.hit(swatch, BUTTON_RADIUS, Btn::Desktop(e))
     }
-    let (left, right, top, bottom) = (16., 169., 108., 198.);
+    let (left, right, top, middle, bottom) = (16., 169., 108., 198., 288.);
     tile(
         &mut c,
         [left, top],
@@ -83,7 +84,7 @@ pub fn draw(d: &Desktop, a: f32) -> Spec {
     };
     tile(
         &mut c,
-        [left, bottom],
+        [left, middle],
         "Passthrough",
         real,
         Some(on),
@@ -91,13 +92,49 @@ pub fn draw(d: &Desktop, a: f32) -> Spec {
     );
     step(
         &mut c,
-        [right, bottom],
+        [right, middle],
         TILE[0],
         "Brightness",
         &format!("{}%", 100 - state.darker * (STEP * 100.) as i32),
         Btn::Brightness,
     );
-    let quit = [left, bottom + TILE[1] + 10., right + TILE[0] - left, 36.];
+    for (x, label, source) in [
+        (left, "Discord calls", now::Source::Calls),
+        (right, "T3 Code threads", now::Source::Threads),
+    ] {
+        let (value, on) = match s.now.source(source) {
+            (Access::Closed, _) => ("Not running".into(), None),
+            (Access::Locked, _) => ("Connect".into(), None),
+            (Access::Asking, _) => (format!("Allow it in {}", source.app()), None),
+            (_, true) => ("On".into(), Some(1.)),
+            (_, false) => ("Off".into(), Some(0.)),
+        };
+        tile(&mut c, [x, bottom], label, &value, on, Btn::Source(source))
+    }
+    let heading = bottom + TILE[1] + 8.;
+    c.line([16., heading, 298., 22.], "Dictation", 12., Ink::Dim);
+    let writing = heading + 28.;
+    let style = s.dictation.style();
+    for (x, label, value, on, b) in [
+        (
+            left,
+            "Smileys",
+            "“colon three” is :3",
+            style.smileys,
+            Btn::Smileys,
+        ),
+        (
+            right,
+            "Capitals",
+            "Start sentences",
+            style.capitals,
+            Btn::Capitals,
+        ),
+    ] {
+        let on = if on { 1. } else { 0. };
+        tile(&mut c, [x, writing], label, value, Some(on), b)
+    }
+    let quit = [left, writing + TILE[1] + 10., right + TILE[0] - left, 36.];
     if state.asking(d.now) {
         c.primary(quit, "Quit and close every app?", Btn::Quit)
     } else {

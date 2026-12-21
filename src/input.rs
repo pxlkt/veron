@@ -1,7 +1,7 @@
 use crate::{
     compositor::Server,
     gamepad::{Controls, Kind, Quest},
-    registry::{Action, Event, Matrix},
+    registry::{Action, Event, Id, Matrix},
 };
 use anyhow::{Context, Result, ensure};
 use openvr_sys::*;
@@ -21,7 +21,9 @@ pub struct Sample {
     /// Where each hand really is this frame, which the drawn laser starts
     /// from.
     pub hands: [Option<Matrix>; 2],
+    /// The stick pushed farther, right and down, and the hand it is in.
     pub scroll: [f32; 2],
+    pub stick: Option<usize>,
     pub grips: [bool; 2],
     /// Each hand's trigger.
     pub clicks: [bool; 2],
@@ -176,8 +178,9 @@ impl Actions {
         )?;
         Ok(b.bActive && b.bState)
     }
-    /// A vector or single-axis action; inactive reads as zero.
-    fn analog(&self, handle: u64) -> Result<[f32; 2]> {
+    /// A vector or single-axis action, from either hand or only from `hand`;
+    /// inactive reads as zero.
+    fn analog(&self, handle: u64, hand: Option<usize>) -> Result<[f32; 2]> {
         let mut a: InputAnalogActionData_t = unsafe { std::mem::zeroed() };
         sample_status(
             unsafe {
@@ -187,7 +190,7 @@ impl Actions {
                     handle,
                     &mut a,
                     size_of_val(&a) as _,
-                    0,
+                    hand.map_or(0, |i| self.hands[i]),
                 )
             },
             "analog",
@@ -236,8 +239,13 @@ impl Actions {
                 }
             }
         }
-        let [x, y] = self.analog(self.handles[2])?;
-        sample.scroll = [x, -y];
+        for hand in 0..2 {
+            let [x, y] = self.analog(self.handles[2], Some(hand))?;
+            let [a, b] = sample.scroll;
+            if x.hypot(y) > a.hypot(b) {
+                (sample.scroll, sample.stick) = ([x, -y], Some(hand))
+            }
+        }
         let (click, grab, radial) = (
             Action::Click as usize,
             Action::Grab as usize,
@@ -261,8 +269,8 @@ impl Actions {
             for (q, &h) in Quest::ALL.into_iter().zip(&self.pad) {
                 let value = match q.kind() {
                     Kind::Button => [f32::from(u8::from(self.digital(h, None)?)), 0.],
-                    Kind::Trigger => [self.analog(h)?[0], 0.],
-                    Kind::Stick => self.analog(h)?,
+                    Kind::Trigger => [self.analog(h, None)?[0], 0.],
+                    Kind::Stick => self.analog(h, None)?,
                 };
                 sample.pad.set(q, value)
             }
@@ -273,17 +281,43 @@ impl Actions {
 use crate::geom::logical;
 /// Stick scrolling in apps: nothing below `SCROLL_REST`; past it the speed
 /// rises with the square of the deflection up to `SCROLL_TOP` pixels a
-/// second, and eases in over `SCROLL_RAMP` seconds when it starts, so a
-/// light push reads slowly.
-const SCROLL_REST: f32 = 0.15;
+/// second, so a light push reads slowly.
+pub const SCROLL_REST: f32 = 0.15;
 const SCROLL_TOP: f32 = 600.;
-const SCROLL_RAMP: f32 = 0.4;
-/// How fast the stick at `v` scrolls, in pixels a second, `held` seconds
-/// after it began.
-fn scroll_speed(v: f32, held: f32) -> f32 {
+/// How fast the stick at `v` scrolls, in pixels a second.
+fn scroll_speed(v: f32) -> f32 {
     let push = ((v.abs() - SCROLL_REST) / (1. - SCROLL_REST)).clamp(0., 1.);
-    let ramp = crate::ui::anim::Ease::InOut.at(held / SCROLL_RAMP);
-    v.signum() * SCROLL_TOP * push * push * ramp.max(0.1)
+    v.signum() * SCROLL_TOP * push * push
+}
+/// Scrolling has weight: its speed follows the stick's within about this
+/// many seconds, and glides out as long when the stick is let go.
+const SCROLL_EASE: f32 = 0.12;
+/// Slower than this many pixels a second, a glide is over.
+const SCROLL_STOP: f32 = 8.;
+#[derive(Default)]
+struct Glide {
+    speed: f32,
+    /// The window it scrolls. It does not go over to another.
+    over: Option<Id>,
+}
+impl Glide {
+    /// How far to scroll `over` in the next `dt` seconds with the stick at
+    /// `v`, or `None` where nothing moves. The same way at any frame rate.
+    fn step(&mut self, over: Option<Id>, v: f32, dt: f32) -> Option<f32> {
+        if over != self.over {
+            (self.over, self.speed) = (over, 0.)
+        }
+        over?;
+        let to = scroll_speed(v);
+        let left = (-dt / SCROLL_EASE).exp();
+        let by = to * dt + (self.speed - to) * SCROLL_EASE * (1. - left);
+        self.speed = to + (self.speed - to) * left;
+        if to == 0. && self.speed.abs() < SCROLL_STOP {
+            self.speed = 0.;
+            return None;
+        }
+        Some(by)
+    }
 }
 /// A One Euro filter on a hand's pose. Held still, the laser is smoothed
 /// hard so the tremor of a hand does not shake it; moving, the smoothing
@@ -374,8 +408,10 @@ pub struct Pointer {
     steady: [Steady; 2],
     buttons: [bool; Action::ALL.len()],
     grips: [bool; 2],
-    /// When the stick began scrolling the app, and the last frame's time.
-    scroll: Option<u32>,
+    scroll: Glide,
+    /// Whether the app has yet to be told that scrolling stopped.
+    scrolling: bool,
+    /// The last frame's time.
     last: u32,
     router: crate::ui::Router,
     /// Whether the left button went to the client.
@@ -545,23 +581,19 @@ impl Pointer {
         self.buttons = sample.buttons;
         self.grips = sample.grips;
         let mut frame = AxisFrame::new(time).source(AxisSource::Continuous);
-        let v = sample.scroll[1];
-        let active = !consumed && v.abs() > SCROLL_REST;
         let dt = (time.wrapping_sub(self.last) as f32 / 1000.).min(0.1);
         self.last = time;
-        if active {
-            let since = *self.scroll.get_or_insert(time);
-            let held = time.wrapping_sub(since) as f32 / 1000.;
-            frame = frame.value(Axis::Vertical, (scroll_speed(v, held) * dt) as f64)
-        } else if self.scroll.is_some() {
+        let over = hit.as_ref().filter(|_| !consumed).map(|h| h.1);
+        let by = self.scroll.step(over, sample.scroll[1], dt);
+        if let Some(by) = by {
+            frame = frame.value(Axis::Vertical, by as f64)
+        } else if self.scrolling {
             frame = frame.stop(Axis::Vertical)
         }
-        if active || self.scroll.is_some() {
+        if by.is_some() || self.scrolling {
             pointer.axis(s, frame)
         }
-        if !active {
-            self.scroll = None
-        }
+        self.scrolling = by.is_some();
         pointer.frame(s);
     }
 }
@@ -609,16 +641,40 @@ mod tests {
         assert_eq!(steady.update(Some(LEVEL), 227 * 11), Some(LEVEL));
     }
     #[test]
-    fn the_stick_scrolls_gently_at_first_and_never_too_fast() {
-        // Nothing at rest, a slow start, and a capped top speed.
-        assert_eq!(scroll_speed(0.1, 1.), 0.);
-        assert!(scroll_speed(0.4, 1.) < 60.);
-        assert!(scroll_speed(1., 0.) < 0.15 * SCROLL_TOP);
-        assert!(scroll_speed(1., 0.2) < scroll_speed(1., 0.4));
-        assert_eq!(scroll_speed(1., 5.), SCROLL_TOP);
-        assert_eq!(scroll_speed(-1., 5.), -SCROLL_TOP);
+    fn the_stick_scrolls_gently_and_never_too_fast() {
+        assert_eq!(scroll_speed(0.1), 0.);
+        assert!(scroll_speed(0.4) < 60.);
+        assert_eq!(scroll_speed(1.), SCROLL_TOP);
+        assert_eq!(scroll_speed(-1.), -SCROLL_TOP);
         // Harder pushes scroll faster.
-        let speeds: Vec<f32> = (2..=10).map(|i| scroll_speed(i as f32 / 10., 1.)).collect();
+        let speeds: Vec<f32> = (2..=10).map(|i| scroll_speed(i as f32 / 10.)).collect();
         assert!(speeds.windows(2).all(|w| w[0] < w[1]));
+    }
+    #[test]
+    fn scrolling_starts_and_stops_softly_at_any_frame_rate() {
+        // Half a second of the stick held down, then let go.
+        let scrolled = |rate: usize| {
+            let (mut glide, dt) = (Glide::default(), 1. / rate as f32);
+            let steps: Vec<f32> = (0..2 * rate)
+                .map_while(|i| glide.step(Some(1), if i < rate / 2 { 1. } else { 0. }, dt))
+                .collect();
+            assert!(steps.len() < rate * 3 / 2, "it comes to rest");
+            // No frame moves much more or less than the one before it.
+            let most = SCROLL_TOP * dt * 1.01;
+            let jerk = most * dt / SCROLL_EASE;
+            assert!(steps[0] < jerk && steps[steps.len() - 1] < 0.05 * most);
+            for w in steps.windows(2) {
+                assert!((w[1] - w[0]).abs() < jerk && w[1] <= most)
+            }
+            steps.iter().sum::<f32>()
+        };
+        assert!((scrolled(72) - scrolled(120)).abs() < 3.);
+        // Off the window, or onto another, it ends there.
+        let mut glide = Glide::default();
+        assert!(glide.step(Some(1), 1., 0.1).is_some());
+        assert_eq!(glide.step(Some(2), 0., 0.1), None);
+        assert!(glide.step(Some(2), 1., 0.1).is_some());
+        assert_eq!(glide.step(None, 1., 0.1), None);
+        assert_eq!(glide.step(Some(2), 0., 0.1), None);
     }
 }

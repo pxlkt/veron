@@ -1753,7 +1753,7 @@ fn a_seat_is_taken_on_the_plan() -> Result<()> {
         assert!(dark > 0.7, "{dark}");
         let sky = app.backend.world().sky;
         let room = sky.room.unwrap();
-        assert_eq!((room.seat, room.blink), (Some(seat), 0.));
+        assert_eq!(room.blink, 0.);
         // The viewer's eyes are where that seat's are, facing the way it
         // does, and the picture hangs where the room has its screen.
         let eyes = Pose(sky.frame).within(room.frame);

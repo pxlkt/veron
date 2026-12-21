@@ -60,6 +60,8 @@ impl Key {
 pub struct State {
     pub show: Tween,
     caption: Tween,
+    /// Whether the services were told that dictation listens.
+    listening: bool,
     /// While a held key repeats: what it types, and when it next does.
     repeat: Option<(u16, f32)>,
 }
@@ -109,6 +111,13 @@ pub fn update(r: &mut Registry) {
         .any(|(ray, _)| crate::ui::touch(&d.frame, *ray).is_some_and(|t| t.spec.key == KEY));
     let (now, s) = (d.now, &mut d.shell);
     let on = s.dictation.active();
+    let listening = s.dictation.session.phase == Phase::Listening;
+    if listening != s.voice.listening
+        && let Some(services) = &s.services
+    {
+        services.send(services::Request::Dictating(listening));
+        s.voice.listening = listening
+    }
     s.voice.show.toggle(now, on, QUICK, Ease::Out);
     let room = s.open.is_none() && s.theater.screen.is_none();
     let wanted = on || aimed || s.voice.repeat.is_some();
