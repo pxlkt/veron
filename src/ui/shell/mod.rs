@@ -392,6 +392,8 @@ pub fn update(r: &mut Registry, time: u32) {
     } else {
         r.desktop.environment
     };
+    porthole::update(&mut r.desktop);
+    let s = &mut r.desktop.shell;
     s.shade = (1. - DIM_SKY * s.dim) * s.theater.house_lights(now) * s.control.brightness(now);
     r.arrange()
 }
@@ -439,6 +441,7 @@ pub fn surfaces(r: &Registry) -> Vec<Spec> {
     // What only shows something lets the laser through.
     let shown = out.len();
     out.extend(screenshot::draw(d));
+    out.extend(game::toast(d));
     for spec in &mut out[shown..] {
         spec.solid = false
     }
@@ -553,7 +556,10 @@ pub(crate) fn click(r: &mut Registry, b: Btn) {
         Btn::Brightness(d) => s.control.step(now, d),
         Btn::Recenter => recenter(&mut r.desktop),
         Btn::Answer(id, yes) => theater::answer(r, id, yes),
-        Btn::Exit => theater::exit(r),
+        Btn::Exit => {
+            games::quit(r);
+            theater::exit(r)
+        }
         Btn::Quit => s.quitting |= s.control.quit(now),
         Btn::Tab(_)
         | Btn::Scene(_)
@@ -1537,6 +1543,7 @@ mod tests {
             fade: 1.,
             shade: 1.,
             glow: None,
+            real: false,
             seconds: 3.,
             frame: [[1., 0., 0., 0.], [0., 1., 0., y], [0., 0., 1., 0.]],
         };

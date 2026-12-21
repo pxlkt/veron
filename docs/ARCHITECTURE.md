@@ -244,7 +244,7 @@ theater's screen (`ZOrder::Room`) stands in the room.
 Sclimmer uses the mockup shader with two baked scenes, pxlkt and aurora,
 a 55-second morph each way and continuous rotation. Undertow, Orrery and
 Lanterns use spherical directions with reduced contrast in front. Black
-clears the eyes and draws no sky.
+clears the eyes and draws no sky. Passthrough is the real world, see below.
 
 The control panel picks the desktop environment and the theater panel picks
 theater's own, which goes back when theater ends. Switching cross-fades.
@@ -299,11 +299,16 @@ too: it stands rigid where it was put, and the head, snap turns, theater and
 SteamVR recentering leave it there. Nothing dims it. A grip carries it like
 any window (src/hold.rs): round the user at the distance it has, turning to
 face them, and the stick pushes it behind the windows or pulls it in front,
-which depth alone decides. Face me turns it to the user where it stands. It
-keeps its pill and resize handle in theater. It
+which depth alone decides. Face me turns it to the user where it stands. In
+theater its pill and resize handle come and go with the taskbar. It
 opens and closes as an iris, as half a green is a green tint and not half a
 view. It needs SteamVR 2.19 and Steam Link 2.1 on the headset; without them
 the window says so.
+
+Passthrough is an environment too, for the desktop and for theater's Ambient
+tab: the sky is the real world. It opens from straight ahead as an iris
+(src/iris.frag), for the same reason. Screenshots leave it black, as do
+headsets that do not show it, and then a notice says why.
 
 SteamVR shows the headset's cameras wherever the picture is pure green
 (src/resolve.frag). veron turns that on in its own section of SteamVR's
@@ -330,7 +335,7 @@ src/glass.comp blurs the panorama and the nearest window behind it.
 | Either stick up/down | Scroll, also the launcher's games, turn its pages, or push and pull a held group |
 | A | Dictation on and off |
 | B, held | Radial menu at that controller |
-| X | In theater, call the taskbar back or send it away |
+| X | In theater, call the taskbar back or send it away; without it the lasers leave the picture alone |
 | Y, held half a second | Face me: bring the desktop round in front of you, leaning back with you when you lie back |
 | Knock the controllers together twice | In theater, game mode on or off; a game from the Games tab starts with it on |
 
@@ -366,7 +371,7 @@ desktop stays where it is.
   has a small banner under the categories you made in Steam; the stick's up
   and down or a trigger-drag scrolls there, and a press brings that game to
   the top. Games that are not installed are dimmed, and Install opens Steam's
-  dialog on the desktop. The pictures are those Steam has cached. What is
+  dialog, which SteamVR shows in its menu. The pictures are those Steam has cached. What is
   hidden in Steam is left out, and so are games never played, categorized or
   looked at in the library, as only Steam can read the list of all you own.
   Categories Steam fills by itself are not on disk either. Steam's own entry
@@ -374,8 +379,9 @@ desktop stays where it is.
   windows (Proton's class, `steam_app_<app ID>`) are only ever on theater's
   screen, in game mode, in place of anything there: the newest shows,
   whether it is fullscreen, borderless or neither, and nothing is asked.
-  Exit minimizes the game; its taskbar icon brings it back, or turns to its
-  next window. Theater ends with the game, 1.5 s after its last window, as
+  Exit quits the game: all its windows are asked to close, as their × would,
+  and a notice says so when one is still there after 10 s. Its taskbar icon
+  turns to its next window. Theater ends with the game, 1.5 s after its last window, as
   many trade one for another to change mode.
 - services/steam.py starts the game itself, on veron's X11 display, with
   the Proton chosen in Steam and the game's launch options, and changes no
@@ -424,12 +430,13 @@ desktop stays where it is.
   A window belongs to the app whose .desktop ID or `StartupWMClass` matches
   its app ID or X11 class; a window of no known app gets an icon that
   cannot be pinned.
-- Hold B anywhere for the radial menu: it opens just beyond the controller
-  whose B it is, facing you, and stays there. Move that controller (or
-  push the stick) toward a wedge (Screenshot on top, Copy left, Keyboard
+- Hold B anywhere for the radial menu: it opens on the laser, 12 cm beyond
+  the controller whose B it is, tilted as the controller is, and stays there.
+  Turn or move that controller (or push the stick) toward a wedge (Screenshot on top, Copy left, Keyboard
   at the bottom, Paste right) and let go; a trigger picks too. Only the direction counts,
   however far the hand goes; within 3 cm of where it opened nothing is
-  picked. Copy and Paste go to the window the laser was on when the menu
+  picked. A controller pointing far aside opens it turned no more than 55° from
+  facing you. Copy and Paste go to the window the laser was on when the menu
   opened, or else to the focused window, as Ctrl+C or Ctrl+V, so a
   terminal that wants Ctrl+Shift+C does not copy. Which hand's B it was
   comes from reading the action per hand; the default bindings put it on
@@ -494,19 +501,21 @@ desktop stays where it is.
   until its × or a double knock closes it; until then the lasers work and the
   pad rests. `~/.config/veron/game.json` keeps that it was read. The game's
   rumble plays on the controllers, its strong motor on the left hand and its
-  weak motor on the right. Knock twice or leave
+  weak motor on the right. A pill says so when it turns on or off. Knock twice or leave
   theater to give the controllers back. The game's inputs are the
   `/actions/game` set in actions/, active only in game mode. The user
   needs write access to /dev/uinput.
 - When a client asks for fullscreen, a prompt offers theater mode. Kept as
   a window, it is fullscreen within its own window. In
   theater the window fits the room’s screen (6.7 m wide in The Marquee).
+  With the taskbar away theater is only for watching: lasers pass the
+  picture by, so a stray hand does not bring up a player's controls.
   Its audio plays unpanned, and Cinema sound routes it through
   services/cinema.conf, a
   PipeWire filter chain with a convolution room and a gentle compressor.
   Windows opened in theater, and open windows whose taskbar icon is
   clicked there, stand in an arc above the taskbar. Each app lays itself
-  out at 720 × 450 and is shown 64 cm wide, so it reads large. Leaving
+  out at 640 × 400 and is shown 56 cm wide, so it reads large. Leaving
   theater, pulled windows fly back to their spots and every mini window
   gets its own size back; those opened in theater open on the desktop.
 

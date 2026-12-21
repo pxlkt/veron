@@ -32,6 +32,7 @@ glyphs! {
     Enter "material/keyboard_return",
     Eye "material/visibility",
     Forward10 "material/forward_10",
+    Gamepad "material/stadia_controller",
     HangUp "material/call_end",
     Headset "material/headset_mic",
     HeadsetOff "material/headset_off",

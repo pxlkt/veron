@@ -239,12 +239,13 @@ impl App {
         self.events.dispatch(Duration::ZERO, s)?;
         self.display.dispatch_clients(s)?;
         s.refresh();
+        let sky = self.backend.wants_real();
         let headset = &mut self.backend.headset;
         let d = &mut s.registry.desktop;
         d.shell.head = headset.as_ref().and_then(Headset::head);
         let floor = headset.as_ref().and_then(Headset::floor);
         d.shell.porthole.anchor(floor);
-        let wanted = d.shell.porthole.showing(d.now);
+        let wanted = d.shell.porthole.showing(d.now) || sky;
         d.shell.porthole.live = headset.as_mut().is_some_and(|h| h.passthrough(wanted));
         // The hands act on the frame they were shown, the last one, and
         // this frame already shows what they did: nothing held trails its

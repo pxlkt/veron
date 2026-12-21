@@ -333,7 +333,8 @@ vec3 lanterns(vec3 d,float az,float el,float t){
 // Colour of environment `scene` along `d`, a unit direction in the desktop's
 // own frame: -Z ahead, +Y up. Scene numbers follow `Environment`.
 vec3 environment(uint scene,vec3 d,float seconds){
-    if(scene==4u)return vec3(0.);
+    // Black, and the real world, which iris.frag draws.
+    if(scene>=4u)return vec3(0.);
     float az=atan(d.x,-d.z), el=asin(clamp(d.y,-1.,1.));
     if(scene==0u){
         // The flat picture wraps the front of the sphere and fades out

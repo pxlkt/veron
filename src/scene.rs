@@ -25,7 +25,7 @@ const STEP: f32 = 2e-4;
 /// Controllers keep this much of their brightness when the environment is
 /// fully dimmed, so the hands are never lost.
 const PROP_FLOOR: f32 = 0.45;
-/// While the real world shows through a window, no other color is this much
+/// While the real world shows through anywhere, no other color is this much
 /// greener than it is red or blue, in linear light: just under what Steam
 /// Link begins to see through (`vr::passthrough::THRESHOLD`).
 const GUARD: f32 = crate::vr::passthrough::THRESHOLD - 0.03;
@@ -177,12 +177,16 @@ fn paint(
     real: Fill,
 ) -> Result<()> {
     let sky = &scene.sky;
-    let guard = match (scene.porthole, &real) {
-        (Some(_), Fill::Real) => GUARD,
-        _ => 0.,
-    };
     let frame = Pose(view.pose).within(sky.frame);
     let params = sky.eye(frame, view.fov, seconds);
+    // A picture to keep has neither: the cameras are not in its reach.
+    let live = matches!(real, Fill::Real);
+    let iris = sky.iris(frame, view.fov).filter(|_| live);
+    let guard = if live && (scene.porthole.is_some() || iris.is_some()) {
+        GUARD
+    } else {
+        0.
+    };
     let amount = sky.immersion();
     let room = scene.room.as_ref().zip(sky.room).map(|(hall, room)| {
         let [x, y, z] = Pose(Pose(view.pose).within(room.frame)).origin();
@@ -271,6 +275,7 @@ fn paint(
             params: &params,
             film: &scene.film,
         }),
+        iris: iris.as_ref().map(|v| &v[..]),
         fixed: &fixed,
         meshes: &meshes,
         sheets: &sheets,
@@ -303,6 +308,7 @@ pub mod tests {
             fade: 1.,
             shade: 1.,
             glow: None,
+            real: true,
             seconds: 0.,
             frame: LEVEL,
         }
@@ -537,7 +543,11 @@ pub mod tests {
             if scene.animated() {
                 assert!(brightness(&left) > 2., "{}", scene.name());
             } else {
-                assert_eq!(brightness(&left), 0.);
+                let all = match scene {
+                    Environment::Passthrough => [0, 255, 0, 255],
+                    _ => [0, 0, 0, 255],
+                };
+                assert!(left.as_chunks::<4>().0.iter().all(|p| *p == all));
             }
             // Whichever way the head turns there is environment: up, down
             // and behind are drawn like ahead, with no edge to look past.
@@ -860,6 +870,84 @@ pub mod tests {
         scene.porthole = None;
         draw(&mut viewport, &v, &scene, 0., &[], &[])?;
         assert_eq!(px(&viewport.texture.pixels()?, 100, 100), [0, 255, 0]);
+        Ok(())
+    }
+    /// As an environment the real world opens from ahead until it is all
+    /// around, and is never a half-faded green.
+    #[test]
+    #[ignore = "requires Vulkan"]
+    fn the_real_world_is_an_environment() -> Result<()> {
+        use crate::{environment::Room, vr::passthrough::THRESHOLD};
+        let gpu = Gpu::new()?;
+        let size = [200, 200];
+        let mut viewport = Viewport::new(&Raster::new(&gpu, size)?)?;
+        let film = solid(&gpu, FILM, [0; 4])?;
+        let ahead = eye([0., 1.5, 0.], 0., 0.);
+        let window = Quad {
+            image: solid(&gpu, [8, 8], [0, 255, 0, 255])?,
+            place: Placement::flat(Pose(ahead).translate_local(0., 0., -1.), [0.4, 0.4]),
+            alpha: 1.,
+            order: ZOrder::Window,
+        };
+        let hall = Arc::new(crate::environment::World::Cinema.build(&gpu)?);
+        // How much of the picture is the real world, and whether the rest is
+        // clear of it.
+        let mut seen = |sky: Sky, yaw: f32, name: &str| -> Result<f32> {
+            let mut scene = world(sky, &film, vec![window.clone()]);
+            scene.room = sky.room.map(|_| hall.clone());
+            let v = View {
+                pose: eye([0., 1.5, 0.], yaw, 0.),
+                fov: [-1., 1., 1., -1.],
+            };
+            draw(&mut viewport, &v, &scene, 0., &[], &[])?;
+            let rgba = viewport.texture.pixels()?;
+            png(name, size, &rgba)?;
+            let pixels = rgba.as_chunks::<4>().0;
+            let real = pixels.iter().filter(|p| p[..3] == [0, 255, 0]).count();
+            let half = |p: &&[u8; 4]| {
+                let k = keyed([p[0], p[1], p[2]]);
+                k > THRESHOLD && k < 0.95
+            };
+            // Only the pixels of its own edge are between the two.
+            assert!(pixels.iter().filter(half).count() < 900, "{name}");
+            Ok(real as f32 / pixels.len() as f32)
+        };
+        let whole = Sky {
+            previous: Environment::Lanterns,
+            ..sky(Environment::Passthrough)
+        };
+        // The window is as green, stands in front and is not seen through.
+        let window = 0.4_f32.powi(2) / 4.;
+        assert!((seen(whole, 0., "real-ahead")? - (1. - window)).abs() < 0.01);
+        assert_eq!(seen(whole, std::f32::consts::PI, "real-behind")?, 1.);
+        let opening = Sky { fade: 0.2, ..whole };
+        let some = seen(opening, 0., "real-opening")?;
+        assert!((0.1..0.6).contains(&some), "{some}");
+        assert_eq!(seen(opening, std::f32::consts::PI, "real-to-come")?, 0.);
+        let closing = Sky {
+            previous: Environment::Passthrough,
+            fade: 0.8,
+            ..sky(Environment::Lanterns)
+        };
+        assert!((seen(closing, 0., "real-closing")? - some).abs() < 0.01);
+        // Not on a headset without it, and not in a room.
+        let missing = Sky {
+            real: false,
+            ..whole
+        };
+        assert!((seen(missing, 0., "real-missing")? - window).abs() < 0.01);
+        let room = |amount| Sky {
+            room: Some(Room {
+                world: crate::environment::World::Cinema,
+                time: 0.,
+                amount,
+                frame: whole.frame,
+                blink: 0.,
+            }),
+            ..whole
+        };
+        assert!(!room(1.).wants_real() && seen(room(1.), 0., "real-room")? < window + 0.01);
+        assert!(seen(room(0.8), 0., "real-to-room")? < some + 0.05);
         Ok(())
     }
     /// The rooms have plants, and light from a green picture. The bare film

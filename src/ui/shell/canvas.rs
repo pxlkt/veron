@@ -331,7 +331,13 @@ impl Canvas {
         self.items.push(Item::Shape(path, color))
     }
     pub fn preview(&mut self, r: Rect, e: Environment) {
-        self.items.push(Item::Preview(r, e.name(), e.thumbnail()))
+        match e.thumbnail() {
+            Some(picture) => self.items.push(Item::Preview(r, e.name(), picture)),
+            None => {
+                self.fill(r, BUTTON_RADIUS, HI);
+                self.glyph(Glyph::Eye, r, 26., Ink::Bright)
+            }
+        }
     }
     pub fn room_preview(&mut self, r: Rect, room: crate::environment::World) {
         self.items

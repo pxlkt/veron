@@ -20,6 +20,11 @@ pub const KEY: &str = "porthole";
 pub const PILL: &str = "porthole.pill";
 const HANDLE: &str = "porthole.handle";
 const TITLE: &str = "Passthrough";
+const MISSING: &str = "Steam Link isn’t showing passthrough";
+const NEEDS: &str = "It needs the Steam Link beta on the headset";
+/// The headset gets this long to say that it shows the real world.
+const PATIENCE: f32 = 3.;
+const MISSING_ID: u64 = 1 << 42;
 /// It opens this far to the side of the middle and this far away, nearer
 /// than windows do.
 const SIDE: f32 = 0.5;
@@ -49,8 +54,12 @@ pub struct Porthole {
     at: Glide,
     size: [f32; 2],
     show: Tween,
-    /// Whether the headset shows the real world in it.
+    /// Whether the headset shows the real world, in it and as the
+    /// environment.
     pub live: bool,
+    /// Since when the environment is the real world without the headset
+    /// showing it, until the user has been told.
+    blind: Option<f32>,
     /// Raw tracking space in the room, which SteamVR moves when it is
     /// recentered.
     floor: Option<Matrix>,
@@ -63,6 +72,7 @@ impl Default for Porthole {
             size: SIZE,
             show: Tween::default(),
             live: false,
+            blind: None,
             floor: None,
             sizing: None,
         }
@@ -169,7 +179,7 @@ pub fn sizing(d: &mut Desktop, sample: &Sample) -> bool {
 /// The corner's handle comes in as either laser nears it.
 pub fn near(d: &mut Desktop, sample: &Sample, clients: [Option<Client>; 2]) {
     let p = &d.shell.porthole;
-    if !p.open() {
+    if !p.open() || d.shell.theater.watching() {
         return;
     }
     let handle = chrome::handle_pose(p.at.at(d.now), p.size);
@@ -182,6 +192,30 @@ pub fn near(d: &mut Desktop, sample: &Sample, clients: [Option<Client>; 2]) {
         d.highlights.near.push(corner)
     }
 }
+/// Tell the user when the environment they picked is one the headset does not
+/// show, once it has had the time to say otherwise.
+pub fn update(d: &mut Desktop) {
+    let (now, s) = (d.now, &mut d.shell);
+    let p = &mut s.porthole;
+    if s.environment != Environment::Passthrough || p.live {
+        p.blind = None;
+        return;
+    }
+    let since = *p.blind.get_or_insert(now);
+    if now - since < PATIENCE {
+        return;
+    }
+    // Told once for each time it is picked.
+    p.blind = Some(f32::INFINITY);
+    let notice = services::Notice {
+        id: MISSING_ID,
+        icon: "camera-video".into(),
+        message: MISSING.into(),
+        note: NEEDS.into(),
+        ..Default::default()
+    };
+    s.notifications.push(notice, now, s.control.dnd)
+}
 /// The window's face, then its pill and its resize handle.
 pub fn draw(d: &Desktop) -> Vec<Spec> {
     let (p, now) = (&d.shell.porthole, d.now);
@@ -190,9 +224,10 @@ pub fn draw(d: &Desktop) -> Vec<Spec> {
     }
     let at = p.at.at(now);
     let mut out = vec![pane(p, now)];
-    // Its controls dim like any window's, but stay in theater, where the
-    // hole stays too.
-    let alpha = p.show.value(now) * d.shell.veil();
+    // The hole stays in theater. Its controls dim like any window's, and
+    // there come and go with the taskbar.
+    let bar = d.shell.bar.show.value(now).clamp(0., 1.);
+    let alpha = p.show.value(now) * d.shell.veil() * bar;
     let lit = |part| {
         let amount = d.highlights.amount(Lit::Shell(Btn::Porthole(part)), now);
         chrome::step(amount)
@@ -237,7 +272,9 @@ pub fn draw(d: &Desktop) -> Vec<Spec> {
     let pose = chrome::handle_pose(at, p.size);
     let size = [chrome::HANDLE; 2];
     control(HANDLE, pose, size, shown, format!("{lights:?}"), draw);
-    if p.open() {
+    if d.shell.theater.watching() {
+        out[0].solid = false
+    } else if p.open() {
         let region = |rect, radius, part| Region {
             rect,
             radius,
@@ -262,13 +299,8 @@ fn pane(p: &Porthole, now: f32) -> Spec {
     let mut c = Canvas::new(w, h);
     c.fill([0., 0., w, h], 12., [0.055, 0.047, 0.075, 1.]);
     let y = h / 2. - 24.;
-    c.text([0., y, w, 24.], "Steam Link isn’t showing passthrough", 14.);
-    c.label(
-        [0., y + 26., w, 20.],
-        "It needs the Steam Link beta on the headset",
-        11.,
-        Ink::Dim,
-    );
+    c.text([0., y, w, 24.], MISSING, 14.);
+    c.label([0., y + 26., w, 20.], NEEDS, 11., Ink::Dim);
     let mut spec = c.finish(KEY, p.at.at(now), p.show.value(now));
     (spec.material, spec.order) = (Material::Plain, ZOrder::Window);
     spec.scale = p.scale(now);
@@ -315,7 +347,7 @@ mod tests {
         for _ in 0..count {
             *time += 16;
             router.deliver(r, s, *time, [None; 2]);
-            update(r, *time);
+            super::super::update(r, *time);
             crate::ui::prepare(r)
         }
     }
@@ -331,6 +363,22 @@ mod tests {
         frames(&mut r, &mut router, &mut time, &Sample::default(), 30);
         assert!(r.desktop.shell.porthole.open());
         (r, router, time)
+    }
+    #[test]
+    fn an_environment_the_headset_does_not_show_is_told_once() {
+        let (mut r, mut router, mut time) = (Registry::default(), Router::default(), 0);
+        let said = |r: &Registry| r.desktop.shell.notifications.items().len();
+        let mut go = |r: &mut Registry, count| {
+            frames(r, &mut router, &mut time, &Sample::default(), count);
+        };
+        click(&mut r, Btn::Desktop(Environment::Passthrough));
+        go(&mut r, 100);
+        assert_eq!(said(&r), 0, "it may still say so");
+        go(&mut r, 400);
+        assert_eq!(said(&r), 1);
+        r.desktop.shell.porthole.live = true;
+        go(&mut r, 400);
+        assert_eq!(said(&r), 1)
     }
     #[test]
     fn nothing_but_a_hand_moves_it() {
@@ -580,9 +628,17 @@ mod tests {
         assert_eq!(closing[29], 0.);
     }
     #[test]
-    fn in_theater_it_is_still_moved_sized_and_closed() {
+    fn in_theater_its_controls_come_and_go_with_the_taskbar() {
         let (mut r, mut router, mut time) = opened();
+        r.desktop.shell.porthole.live = true;
         r.desktop.shell.theater.begin(r.desktop.now, 1);
+        frames(&mut r, &mut router, &mut time, &Sample::default(), 200);
+        // Only the hole is left, and a laser goes through it.
+        let drawn = draw(&r.desktop);
+        assert!(drawn[1..].iter().all(|s| s.alpha == 0.));
+        assert!(crate::ui::touch(&drawn, aim(&r, 0.1, 0.1)).is_none());
+        assert!(r.desktop.shell.porthole.seen(r.desktop.now).is_some());
+        r.desktop.shell.theater.menu = true;
         frames(&mut r, &mut router, &mut time, &Sample::default(), 200);
         let drawn = draw(&r.desktop);
         assert!(drawn[1].alpha > 0.99);

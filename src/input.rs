@@ -485,7 +485,7 @@ impl Pointer {
                     .windows
                     .iter()
                     .filter_map(|(&id, w)| {
-                        if !s.registry.shown(id) {
+                        if !s.registry.reachable(id) {
                             return None;
                         }
                         // Where the laser meets the window's picture, in

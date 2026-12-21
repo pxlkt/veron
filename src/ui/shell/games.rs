@@ -55,6 +55,9 @@ const REST: f32 = 0.3;
 const REPEAT: f32 = 0.28;
 /// Theater waits this long for a game's next window.
 const NEXT: f32 = 1.5;
+/// A game that has been asked to quit gets this long before the user is told
+/// that it is still there.
+const QUIT: f32 = 10.;
 /// Notices about games are numbered from here, clear of the other ones.
 const FIRST_ID: u64 = 1 << 41;
 
@@ -84,6 +87,8 @@ pub struct State {
     /// theater is still waiting for the game's next.
     screen: Option<Id>,
     gone: Option<f32>,
+    /// The game asked to quit, and when.
+    quitting: Option<(u32, f32)>,
 }
 impl State {
     /// Take a new list, with the same game still chosen.
@@ -248,18 +253,21 @@ pub fn progress(s: &mut Shell, now: f32, progress: Progress) {
     if progress.trouble == Trouble::None || seen {
         return;
     }
-    let game = state.items.iter().find(|g| g.id == progress.id);
-    let notice = services::Notice {
-        id: FIRST_ID + progress.id as u64,
+    let notice = notice(s, progress.id, progress.note);
+    s.notifications.push(notice, now, s.control.dnd)
+}
+fn notice(s: &Shell, id: u32, message: String) -> services::Notice {
+    let game = s.launcher.games.items.iter().find(|g| g.id == id);
+    services::Notice {
+        id: FIRST_ID + id as u64,
         app: game.map(|g| g.name.clone()).unwrap_or_default(),
         icon: (s.launcher.apps.iter())
-            .find(|a| a.game == Some(progress.id))
+            .find(|a| a.game == Some(id))
             .map(|a| a.icon.clone())
             .unwrap_or_default(),
-        message: progress.note,
+        message,
         ..Default::default()
-    };
-    s.notifications.push(notice, now, s.control.dnd)
+    }
 }
 /// The game a window of this class belongs to. Proton, which every game that
 /// opens in veron runs with, names its windows after the game.
@@ -275,7 +283,7 @@ pub fn game_of(r: &Registry, id: Id) -> Option<u32> {
 pub fn show(r: &mut Registry, id: Id) {
     r.minimize(id, false);
     let state = &mut r.desktop.shell.launcher.games;
-    (state.screen, state.gone) = (Some(id), None);
+    (state.screen, state.gone, state.quitting) = (Some(id), None, None);
     let t = &r.desktop.shell.theater;
     if t.screen == Some(id) && t.active() {
         return r.command(Command::Focus(Some(id)));
@@ -316,6 +324,14 @@ pub fn update(r: &mut Registry) {
         *gone = None;
         theater::exit(r)
     }
+    let state = &mut r.desktop.shell.launcher.games;
+    if let Some((game, _)) = state.quitting.take_if(|(_, then)| now - *then > QUIT)
+        && r.windows.keys().any(|&id| game_of(r, id) == Some(game))
+    {
+        let s = &mut r.desktop.shell;
+        let notice = notice(s, game, "It didn’t close. It’s on your taskbar.".into());
+        s.notifications.push(notice, now, s.control.dnd)
+    }
 }
 /// The taskbar's icon for an app with these windows was pressed. A game
 /// comes back on the screen, or turns to its next window there. Returns
@@ -332,6 +348,23 @@ pub fn front(r: &mut Registry, ids: &[Id]) -> bool {
         show(r, next)
     }
     next.is_some()
+}
+/// The user leaves theater, which quits the game on the screen: its windows
+/// are asked to close, as by their close buttons. One that stays, to ask
+/// about saving or because it does not listen, is on the taskbar, and after
+/// a while the user is told.
+pub fn quit(r: &mut Registry) {
+    let screen = r.desktop.shell.theater.screen;
+    let Some(game) = screen.and_then(|id| game_of(r, id)) else {
+        return;
+    };
+    r.desktop.shell.launcher.games.quitting = Some((game, r.desktop.now));
+    let ids: Vec<_> = r.windows.keys().copied().collect();
+    for id in ids {
+        if game_of(r, id) == Some(game) {
+            r.command(Command::Close(id))
+        }
+    }
 }
 /// Theater ends: put every game window away.
 pub fn leave(r: &mut Registry) {

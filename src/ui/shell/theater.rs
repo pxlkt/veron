@@ -29,15 +29,16 @@ const LIGHTS_UP: f32 = 0.78;
 const GLOW: f32 = 0.55;
 /// The glow reaches this far past the screen's edges.
 const GLOW_REACH: f32 = 1.5;
-/// Mini windows stand in an arc above the taskbar, their bottoms level,
+/// Mini windows stand in an arc behind the taskbar, their titles just over
+/// its top edge as the user sees it, their bottoms level,
 /// this wide and this far apart along the arc. Apps lay themselves out at
 /// `MINI_SIZE`, a small window, which is shown large.
-pub const MINI_WIDTH: f32 = 0.64;
-const MINI_PITCH: f32 = 0.66;
-pub const MINI_SIZE: [i32; 2] = [720, 450];
-const MINI_BOTTOM: f32 = -0.4;
+pub const MINI_WIDTH: f32 = 0.56;
+const MINI_PITCH: f32 = 0.58;
+pub const MINI_SIZE: [i32; 2] = [640, 400];
+const MINI_BOTTOM: f32 = -0.45;
 const MINI_BEHIND: f32 = 0.2;
-const MINI_TILT: f32 = 8.;
+const MINI_TILT: f32 = 16.;
 /// A window pulled down from the desktop flies to its spot this long.
 const PULL: f32 = 0.6;
 /// Changing seats is a blink: this long, and dark at this share of it, when
@@ -171,6 +172,12 @@ impl Theater {
     /// Entering or in theater, as opposed to leaving it.
     pub fn active(&self) -> bool {
         self.transition.target() > 0.
+    }
+    /// Only watching: in theater with the taskbar away. The picture has the
+    /// room to itself then, and a laser that strays over it, its windows or
+    /// the real world does nothing until X calls the taskbar.
+    pub fn watching(&self) -> bool {
+        self.active() && !self.menu
     }
     /// The room round the viewer, for a desktop that `stands` round them. It
     /// leans back with the desktop, or stays level.

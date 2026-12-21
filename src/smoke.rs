@@ -1833,10 +1833,16 @@ fn a_reclining_viewer_can_use_the_panel_and_click_the_picture() -> Result<()> {
         poses: [None, Some(pointing(hand, Pose(picture.pose).origin()))],
         ..Default::default()
     };
-    for down in [false, true, false] {
-        sample.buttons[0] = down;
-        frame(&mut app, &mut time, sample)?;
-        assert_eq!(app.server.hit.map(|h| h.0), Some(id));
+    // The picture is only to be watched until the taskbar is there.
+    for taskbar in [false, true] {
+        app.server.registry.desktop.shell.theater.menu = taskbar;
+        for down in [false, true, false] {
+            sample.buttons[0] = down;
+            frame(&mut app, &mut time, sample)?;
+            assert_eq!(app.server.hit.map(|h| h.0), taskbar.then_some(id));
+            let laser = app.server.registry.desktop.beams[1];
+            assert_eq!(laser.is_some(), taskbar);
+        }
     }
     Ok(())
 }
@@ -2429,9 +2435,9 @@ fn a_game_opens_in_theater_and_game_mode() -> Result<()> {
         screen(app).is_some_and(|id| id != first)
     })?;
     let second = screen(&app).unwrap();
-    // Leaving theater puts the game away rather than on the desktop, and its
-    // icon brings it back.
-    ui::shell::click(&mut app.server.registry, Btn::Exit);
+    // Theater can end around a game, which is put away rather than on the
+    // desktop, and its icon brings it back.
+    ui::shell::theater::exit(&mut app.server.registry);
     until(&mut app, &mut time, "out of theater", &|app| {
         app.server.registry.desktop.shell.theater.screen.is_none()
     })?;
@@ -2451,10 +2457,15 @@ fn a_game_opens_in_theater_and_game_mode() -> Result<()> {
     until(&mut app, &mut time, "the second again", &|app| {
         screen(app) == Some(second)
     })?;
-    tell("close")?;
-    until(&mut app, &mut time, "the desktop", &|app| {
+    // Leaving theater quits the game, all of it.
+    tell("main")?;
+    until(&mut app, &mut time, "a third", &|app| {
+        screen(app).is_some_and(|id| id != second)
+    })?;
+    ui::shell::click(&mut app.server.registry, Btn::Exit);
+    until(&mut app, &mut time, "the desktop, with no game", &|app| {
         let s = &app.server.registry.desktop.shell;
-        s.theater.screen.is_none() && !s.game.on()
+        s.theater.screen.is_none() && !s.game.on() && app.server.registry.windows.len() == 1
     })?;
     // The film's window is an ordinary one again.
     let r = &app.server.registry;

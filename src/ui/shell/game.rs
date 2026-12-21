@@ -24,6 +24,11 @@ const OUTLINE: [f64; 4] = [1., 1., 1., 0.9];
 /// The controllers' bodies, and the controls on them, which cover the lines.
 const BODY: [f64; 4] = [1., 1., 1., 0.07];
 const CONTROL: [f64; 4] = [0.09, 0.08, 0.12, 1.];
+/// What says that game mode went on or off: how long it stays, how high over
+/// eye level it is and how far away.
+const SAID: f32 = 2.2;
+const SAY: [f32; 2] = [212., 44.];
+const SAY_AT: [f32; 2] = [-0.2, 0.8];
 /// How far something goes back while nothing drives it.
 const IDLE: f32 = 0.3;
 
@@ -40,6 +45,9 @@ pub struct Game {
     /// 0 with the base layer's lines, 1 with the alternate's.
     lines: Tween,
     dialog: Tween,
+    /// The word on it: whether it went on, and when.
+    said: Option<(bool, f32)>,
+    saying: Tween,
     /// The dialog is open: the lasers work on it and the pad rests.
     explaining: bool,
     /// The trigger that closed the dialog is still down. The game does not
@@ -151,6 +159,13 @@ impl Game {
         self.dialog.toggle(now, true, PANEL, Ease::Spring)
     }
 }
+/// Tell the user that game mode went on or off.
+fn say(d: &mut Desktop, on: bool) {
+    let g = &mut d.shell.game;
+    g.said = Some((on, d.now));
+    g.saying.toggle(d.now, true, QUICK, Ease::Spring);
+    both(d, if on { Cue::GameOn } else { Cue::GameOff })
+}
 /// Feel `cue` in both hands.
 fn both(d: &mut Desktop, cue: Cue) {
     for (hand, pose) in d.shell.game.hands.into_iter().enumerate() {
@@ -187,7 +202,7 @@ fn enter(d: &mut Desktop) {
     if !s.game.known.explained {
         s.game.explain(now)
     }
-    both(d, Cue::GameOn)
+    say(d, true)
 }
 /// Game mode for a game that has just come on the screen.
 pub fn start(d: &mut Desktop) {
@@ -202,7 +217,7 @@ fn leave(d: &mut Desktop) {
     }
     d.rumble = [0.; 2];
     g.hide(d.now);
-    both(d, Cue::GameOff)
+    say(d, false)
 }
 fn switch(d: &mut Desktop) {
     let (now, g) = (d.now, &mut d.shell.game);
@@ -264,7 +279,10 @@ pub fn update(d: &mut Desktop) {
     if !d.shell.theater.active() {
         leave(d)
     }
-    let g = &mut d.shell.game;
+    let (now, g) = (d.now, &mut d.shell.game);
+    if g.said.is_some_and(|(_, at)| now - at > SAID) {
+        g.saying.toggle(now, false, QUICK, Ease::Out)
+    }
     let Some(pad) = &g.pad else { return };
     match pad.motors() {
         Ok(motors) => d.rumble = motors,
@@ -611,6 +629,23 @@ fn lines(c: &mut Canvas, t: f32) {
     }
 }
 /// The dialog, while it shows.
+/// The word that game mode went on or off. The first time the dialog, which
+/// is up then, says so itself.
+pub fn toast(d: &Desktop) -> Option<Spec> {
+    let g = &d.shell.game;
+    let a = g.saying.value(d.now);
+    let (on, _) = g.said.filter(|_| a > 0. && !g.explaining)?;
+    let [w, h] = SAY;
+    let mut c = Canvas::new(w, h);
+    c.fill([0., 0., w, h], h / 2., GLASS);
+    let ink = if on { Ink::Bright } else { Ink::Dim };
+    c.glyph(Glyph::Gamepad, [16., 0., 26., h], 24., ink);
+    let text = if on { "Game mode on" } else { "Game mode off" };
+    c.line([54., 0., w - 70., h], text, 16., ink);
+    let [y, depth] = SAY_AT;
+    let pose = d.shell.anchor(d, y - 0.02 * (1. - a), depth, TILT);
+    Some(c.finish("game.toast", pose, a.min(1.)))
+}
 pub fn draw(d: &Desktop) -> Option<Spec> {
     let s = &d.shell;
     let g = &s.game;
@@ -783,6 +818,9 @@ mod tests {
         assert!(seen.poses.iter().all(Option::is_none));
         assert!(rig.sees(|p| p.pressed(Xbox::Y) && !p.pressed(Xbox::View)));
         assert!(draw(&rig.r.desktop).is_none(), "it has been explained");
+        assert!(toast(&rig.r.desktop).is_some());
+        rig.hold(SAID + 1., s);
+        assert!(toast(&rig.r.desktop).is_none(), "it goes by itself");
         // One knock: Y is View once the double window has passed.
         rig.r.desktop.cues.clear();
         rig.knock(s);
@@ -803,6 +841,7 @@ mod tests {
         assert!(!rig.game().on());
         assert_eq!(rig.log().dropped, 1);
         assert!(rig.r.desktop.cues.iter().any(|c| c.0 == Cue::GameOff));
+        assert!(!rig.game().said.unwrap().0);
         let seen = rig.frame(0.4, s);
         assert!(!seen.buttons[crate::registry::Action::Radial as usize]);
         assert!(seen.poses[0].is_some());

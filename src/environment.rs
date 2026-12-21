@@ -28,18 +28,21 @@ pub enum Environment {
     Orrery,
     Lanterns,
     Black,
+    /// The real world, as the headset's cameras see it.
+    Passthrough,
 }
 
 impl Environment {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Sclimmer,
         Self::Undertow,
         Self::Orrery,
         Self::Lanterns,
         Self::Black,
+        Self::Passthrough,
     ];
     pub fn animated(self) -> bool {
-        self != Self::Black
+        !matches!(self, Self::Black | Self::Passthrough)
     }
     pub fn name(self) -> &'static str {
         match self {
@@ -48,16 +51,19 @@ impl Environment {
             Self::Orrery => "Orrery",
             Self::Lanterns => "Lanterns",
             Self::Black => "Black",
+            Self::Passthrough => "Passthrough",
         }
     }
-    pub fn thumbnail(self) -> &'static [u8] {
-        match self {
+    /// There is no picture of the real world to be had.
+    pub fn thumbnail(self) -> Option<&'static [u8]> {
+        Some(match self {
             Self::Sclimmer => include_bytes!("../thumbnails/Sclimmer.png"),
             Self::Undertow => include_bytes!("../thumbnails/Undertow.png"),
             Self::Orrery => include_bytes!("../thumbnails/Orrery.png"),
             Self::Lanterns => include_bytes!("../thumbnails/Lanterns.png"),
             Self::Black => include_bytes!("../thumbnails/Black.png"),
-        }
+            Self::Passthrough => return None,
+        })
     }
 }
 use crate::{
@@ -103,6 +109,9 @@ pub struct Sky {
     /// Brightness, for dimming and the house lights.
     pub shade: f32,
     pub glow: Option<Glow>,
+    /// Whether the headset shows the real world where veron has it. Without,
+    /// `Passthrough` is black.
+    pub real: bool,
     /// The environment's clock.
     pub seconds: f32,
     /// The world's frame, which the environment is fixed in. The desktop
@@ -112,6 +121,23 @@ pub struct Sky {
 impl Sky {
     pub fn immersion(&self) -> f32 {
         self.room.map_or(0., |r| r.amount)
+    }
+    /// How much of the way round the real world is seen, from straight ahead.
+    /// Behind it the environment before it or after it fades as any does.
+    fn open(&self) -> f32 {
+        let share = |e, by: f32| {
+            if e == Environment::Passthrough {
+                by
+            } else {
+                0.
+            }
+        };
+        let (now, before) = (self.fade, 1. - self.fade);
+        (share(self.environment, now) + share(self.previous, before)) * (1. - self.immersion())
+    }
+    /// Whether the headset's cameras are wanted, seen yet or not.
+    pub fn wants_real(&self) -> bool {
+        self.environment == Environment::Passthrough && self.immersion() < 1. || self.open() > 0.
     }
     /// Whether a picture of `old` would differ from one of this, were the
     /// environments still.
@@ -150,19 +176,12 @@ impl Sky {
     /// The push constants of eye.frag for an eye at `pose`, seen from the
     /// desktop's frame, looking through `tangents`.
     pub fn eye(&self, pose: Matrix, tangents: [f32; 4], seconds: f32) -> [u32; 26] {
-        let axis = |i: usize, sign: f32| pose.map(|row| row[i] * sign);
-        let [right, up, forward] = [axis(0, 1.), axis(1, 1.), axis(2, -1.)];
         let Glow {
             center,
             extent,
             amount,
         } = self.glow.unwrap_or_default();
-        let mut words = vec![];
-        for (v, w) in [(right, self.immersion()), (up, 0.), (forward, 0.)] {
-            words.extend(v.map(f32::to_bits));
-            words.push(w.to_bits())
-        }
-        words.extend(tangents.map(f32::to_bits));
+        let mut words = looking(pose, tangents, self.immersion()).to_vec();
         words.push(seconds.to_bits());
         words.extend([self.environment as u32, self.previous as u32]);
         words.extend(
@@ -173,6 +192,26 @@ impl Sky {
         );
         words.try_into().expect("the layout of eye.frag")
     }
+    /// The push constants of iris.frag for the same eye, while any of the real
+    /// world is to be seen.
+    pub fn iris(&self, pose: Matrix, tangents: [f32; 4]) -> Option<[u32; 17]> {
+        let open = self.open();
+        (self.real && open > 0.).then(|| {
+            let mut words = [open.to_bits(); 17];
+            words[..16].copy_from_slice(&looking(pose, tangents, 0.));
+            words
+        })
+    }
+}
+/// An eye at `pose` looking through `tangents`, as the shaders of what is
+/// behind everything have it, with `w` beside its first axis.
+fn looking(pose: Matrix, tangents: [f32; 4], w: f32) -> [u32; 16] {
+    let axis = |i: usize, sign: f32, w: f32| {
+        let [x, y, z] = pose.map(|row| row[i] * sign);
+        [x, y, z, w]
+    };
+    let rows = [axis(0, 1., w), axis(1, 1., 0.), axis(2, -1., 0.), tangents];
+    std::array::from_fn(|i| rows[i / 4][i % 4].to_bits())
 }
 /// Follows the desktop's environment: what it is, what it is fading from,
 /// and the time it runs on.
@@ -211,6 +250,7 @@ impl Clock {
             fade: fade * fade * (3. - 2. * fade),
             shade: s.shade,
             glow: s.theater.glowing.filter(|_| lit),
+            real: s.porthole.live,
             seconds,
             frame: d.layout.frame(),
         }
@@ -337,7 +377,7 @@ mod tests {
             tex.environment(scene, 0., true)?;
             let first = tex.pixels()?;
             assert!(first.as_chunks::<4>().0.iter().all(|p| p[3] == 255));
-            assert!(!frames.contains(&first));
+            assert!(!scene.animated() || !frames.contains(&first));
             if let Ok(dir) = std::env::var("VERON_THUMBNAIL_DIR") {
                 std::fs::write(
                     std::path::Path::new(&dir).join(format!("{}-sky.rgba", scene.name())),

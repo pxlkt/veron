@@ -241,6 +241,10 @@ impl Registry {
             && !self.desktop.shell.theater.hides(id)
             && !matches!(self.desktop.layout.drag,Some(crate::layout::Drag::Pill{id:i,..}) if i==id)
     }
+    /// Whether a laser can point at the window now.
+    pub fn reachable(&self, id: Id) -> bool {
+        self.shown(id) && !self.desktop.shell.theater.watching()
+    }
     pub fn emit(&mut self, e: Event) {
         self.events.push_back(e)
     }

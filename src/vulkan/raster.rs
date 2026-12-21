@@ -24,6 +24,7 @@ pub(super) struct Pipelines {
     set: vk::DescriptorSetLayout,
     layout: vk::PipelineLayout,
     sky: vk::Pipeline,
+    iris: vk::Pipeline,
     model: vk::Pipeline,
     world: vk::Pipeline,
     /// Sheets that only glow, and ones that hide what is behind them.
@@ -36,6 +37,8 @@ pub(super) struct Pipelines {
 enum Shape {
     /// One triangle behind everything.
     Sky,
+    /// The real world behind everything, which takes alpha away as `Real` does.
+    Iris,
     /// A `Vertex` mesh, opaque.
     Mesh,
     World,
@@ -55,10 +58,17 @@ const STRIP: u32 = 66;
 impl Pipelines {
     pub(super) fn destroy(self, d: &Device) {
         unsafe {
-            for p in [self.sky, self.model, self.world, self.real, self.resolve]
-                .into_iter()
-                .chain(self.sheet)
-            {
+            let Self {
+                sky,
+                iris,
+                model,
+                world,
+                real,
+                resolve,
+                sheet: [glow, solid],
+                ..
+            } = self;
+            for p in [sky, iris, model, world, real, resolve, glow, solid] {
                 d.destroy_pipeline(p, None)
             }
             d.destroy_pipeline_layout(self.layout, None);
@@ -203,6 +213,7 @@ impl Pipelines {
                 };
             }
             let sky = pipeline(spv!("eye.vert"), spv!("eye.frag"), Shape::Sky)?;
+            let iris = pipeline(spv!("eye.vert"), spv!("iris.frag"), Shape::Iris)?;
             let world = pipeline(spv!("world.vert"), spv!("world.frag"), Shape::World)?;
             let model = pipeline(spv!("model.vert"), spv!("model.frag"), Shape::Mesh)?;
             let sheet = [false, true].map(|solid| {
@@ -219,6 +230,7 @@ impl Pipelines {
             ScopeGuard::into_inner(made);
             Ok(Self {
                 sky,
+                iris,
                 model,
                 world,
                 sheet,
@@ -278,16 +290,16 @@ impl Pipelines {
                     .vertex_attribute_descriptions(&attributes)
             }
             let sheet = matches!(shape, Shape::Sheet { .. } | Shape::Real);
+            let behind = matches!(shape, Shape::Sky | Shape::Iris);
             // Pictures are premultiplied.
             let blend = [vk::PipelineColorBlendAttachmentState::default()
-                .blend_enable(sheet || shape == Shape::Sky)
+                .blend_enable(sheet || behind)
                 .src_color_blend_factor(vk::BlendFactor::ONE)
                 .dst_color_blend_factor(vk::BlendFactor::ONE_MINUS_SRC_ALPHA)
                 .color_blend_op(vk::BlendOp::ADD)
-                .src_alpha_blend_factor(if shape == Shape::Real {
-                    vk::BlendFactor::ZERO
-                } else {
-                    vk::BlendFactor::ONE
+                .src_alpha_blend_factor(match shape {
+                    Shape::Real | Shape::Iris => vk::BlendFactor::ZERO,
+                    _ => vk::BlendFactor::ONE,
                 })
                 .dst_alpha_blend_factor(vk::BlendFactor::ONE_MINUS_SRC_ALPHA)
                 .alpha_blend_op(vk::BlendOp::ADD)
@@ -315,7 +327,7 @@ impl Pipelines {
                     SAMPLES
                 });
             let depth = vk::PipelineDepthStencilStateCreateInfo::default()
-                .depth_test_enable(shape != Shape::Sky && !resolve)
+                .depth_test_enable(!behind && !resolve)
                 .depth_write_enable(matches!(
                     shape,
                     Shape::World | Shape::Mesh | Shape::Sheet { solid: true } | Shape::Real
@@ -483,12 +495,14 @@ pub struct Sheet {
 pub struct Picture<'a> {
     pub world: Option<WorldDraw<'a>>,
     pub sky: Option<Sky<'a>>,
+    /// The real world over the sky: the push constants of iris.frag.
+    pub iris: Option<&'a [u32]>,
     /// Sheets the world's own things may stand in front of. The world hides
     /// nothing of what is drawn after them.
     pub fixed: &'a [Sheet],
     pub meshes: &'a [Draw],
     pub sheets: &'a [Sheet],
-    /// Keeps all but `Fill::Real` from being taken for the real world: how far
+    /// Keeps all but `iris` and `Fill::Real` from being taken for the real world: how far
     /// green may be above red and blue, in linear light, or 0 for no limit.
     pub guard: f32,
 }
@@ -579,6 +593,7 @@ impl Viewport {
         let Picture {
             world,
             sky,
+            iris,
             fixed,
             meshes,
             sheets,
@@ -588,6 +603,7 @@ impl Viewport {
             .as_ref()
             .map(|s| Ok::<_, anyhow::Error>((constants(s.params)?, s.film)))
             .transpose()?;
+        let iris = iris.map(constants).transpose()?;
         let (framebuffer, [width, height]) = (self.framebuffer, self.raster.size);
         let (blank, drawn) = (self.raster.blank.clone(), self.raster.color.view);
         self.texture.record(|t, cmd| {
@@ -669,6 +685,11 @@ impl Viewport {
                 if let Some((bytes, film)) = &sky {
                     bind(p.sky);
                     show(film);
+                    d.cmd_push_constants(cmd, p.layout, STAGES, 0, bytes);
+                    d.cmd_draw(cmd, 3, 1, 0, 0);
+                }
+                if let Some(bytes) = &iris {
+                    bind(p.iris);
                     d.cmd_push_constants(cmd, p.layout, STAGES, 0, bytes);
                     d.cmd_draw(cmd, 3, 1, 0, 0);
                 }

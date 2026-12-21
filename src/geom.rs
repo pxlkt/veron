@@ -29,6 +29,7 @@ pub fn pixels(size: [f32; 2]) -> [u32; 2] {
 pub fn logical(m: f64) -> f64 {
     m / M as f64
 }
+#[derive(Clone, Copy)]
 pub struct Pose(pub Matrix);
 impl Pose {
     pub fn translate_local(self, x: f32, y: f32, z: f32) -> Matrix {

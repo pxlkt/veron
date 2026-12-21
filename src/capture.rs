@@ -137,6 +137,7 @@ mod tests {
             fade: 1.,
             shade: 1.,
             glow: None,
+            real: false,
             seconds: 0.,
             frame: FORWARD,
         };

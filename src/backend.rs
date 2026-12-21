@@ -97,6 +97,10 @@ impl Backend {
             gpu,
         })
     }
+    /// Whether the last frame's environment is the real world.
+    pub fn wants_real(&self) -> bool {
+        self.last_sky.is_some_and(|sky| sky.wants_real())
+    }
     /// Light the panorama as the environment looks this frame.
     fn light(&mut self, sky: &Sky, screen: Option<Id>) -> Result<()> {
         let windows = films(&self.panels);

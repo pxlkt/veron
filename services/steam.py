@@ -558,7 +558,7 @@ class Steam:
         if not game.installed:
             # Where to, and whether there is room, is asked in Steam.
             self.ask(f"steam://install/{app}")
-            self.say(app, "starting", "Confirm it in Steam, on your desktop")
+            self.say(app, "starting", "Confirm it in the SteamVR menu")
             time.sleep(HANDED_OVER)
             self.say(app)
             return

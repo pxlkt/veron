@@ -1,7 +1,9 @@
-//! The radial menu. B opens it just in front of the controller that pressed
-//! it, wherever that points, and it stays there while you choose: the wedge
-//! in the direction the controller (or the stick) has moved since is the
-//! one meant. Letting go of B or pulling a trigger picks it.
+//! The radial menu. B opens it on the laser of the controller that pressed
+//! it, just beyond its tip and turned as the controller is, and it stays
+//! there while you choose: the wedge in the direction the laser (or the
+//! stick) has gone since is the one meant. So the menu's right and up are the
+//! hand's own, however the hand is held, and moving the hand and turning the
+//! wrist both work. Letting go of B or pulling a trigger picks it.
 use super::*;
 /// Outer and inner radius of the ring, and the slit between its wedges.
 pub const RADIUS: f32 = 97.;
@@ -16,16 +18,17 @@ const SIZE: f32 = (RADIUS + MARGIN) * 2.;
 /// 22 cm across the ring: the controller, which is in front of its middle,
 /// leaves the wedges' labels in view.
 const SHRINK: f32 = 0.8;
-/// It floats this far beyond the controller's tip, seen from the head.
+/// It floats this far beyond the controller's tip, along its laser.
 const AHEAD: f32 = 0.12;
-/// Without a head pose the user is taken to be this far behind the tip.
-const EYE: f32 = 0.5;
+/// It turns away from the head no further than this, to stay readable from a
+/// controller that points well past where the user looks.
+const ASKEW: f32 = 0.96;
 /// It grows from this share of its size as it opens.
 const SMALL: f32 = 0.55;
 /// The stick means a wedge past this deflection.
 const STICK: f32 = 0.5;
-/// The hand means a wedge once it has moved this far, in meters, from
-/// where the menu opened. Inside it nothing is meant.
+/// The hand means a wedge once its laser has gone this far across the menu
+/// from where it opened, in meters. Inside it nothing is meant.
 const DEAD: f32 = 0.03;
 /// The hub's dot follows the hand or stick this far, in mockup pixels.
 const NUDGE: f32 = HOLE - SLIT / 2. - 8.;
@@ -79,9 +82,7 @@ struct Menu {
     /// What Copy and Paste go to.
     window: Option<Id>,
     pose: Matrix,
-    /// Where the hand's tip was when it opened.
-    from: [f32; 3],
-    /// How far the hand has moved since, in the menu's plane, y up.
+    /// How far the hand has gone since it opened, in the menu's plane, y up.
     moved: [f32; 2],
     /// The stick, y up.
     stick: [f32; 2],
@@ -121,7 +122,6 @@ impl State {
             hand: 1,
             window: None,
             pose,
-            from: Pose(pose).origin(),
             moved: [0., DEAD * 2.],
             stick: [0.; 2],
             hover: Some(Wedge::Screenshot),
@@ -138,25 +138,34 @@ pub fn pick(stick: [f32; 2], moved: [f32; 2]) -> Option<Wedge> {
     }
     (moved[0].hypot(moved[1]) > DEAD).then(|| Wedge::toward(moved))
 }
-/// Where the menu floats for a hand at `ray`: a little beyond its tip as
-/// the head sees it, facing the head and upright as the head is.
+/// The point of the hand that chooses: a little along its laser, so that it
+/// goes with a turn of the wrist as well as a move of the hand.
+fn reach(ray: Matrix) -> Matrix {
+    Pose(ray).translate_local(0., 0., -AHEAD)
+}
+/// Where the menu floats for a hand at `ray`: on its laser and turned as it
+/// is, but for what would turn it too far from the head to be read.
 pub fn pose(ray: Matrix, head: Option<Matrix>) -> Matrix {
-    let unit = |v: [f32; 3]| {
-        let length = dot(v, v).sqrt();
-        (length > 1e-3).then(|| v.map(|a| a / length))
+    let m = Pose(reach(ray));
+    let Some(head) = head.map(|h| Pose(h).origin()) else {
+        return m.0;
     };
-    let hand = Pose(ray);
-    let tip = hand.origin();
+    let at = m.origin();
+    let to: [f32; 3] = std::array::from_fn(|i| head[i] - at[i]);
     // The controller's +Z points back along its laser, toward the user.
-    let eye = head.map_or_else(
-        || std::array::from_fn(|i| tip[i] + hand.axis(2)[i] * EYE),
-        |h| Pose(h).origin(),
-    );
-    let z = unit(std::array::from_fn(|i| eye[i] - tip[i])).unwrap_or(hand.axis(2));
-    let up = head.map_or([0., 1., 0.], |h| Pose(h).axis(1));
-    let x = unit(cross(up, z)).unwrap_or(hand.axis(0));
-    let y = cross(z, x);
-    std::array::from_fn(|i| [x[i], y[i], z[i], tip[i] - z[i] * AHEAD])
+    let axis = cross(m.axis(2), to);
+    let [across, along] = [dot(axis, axis).sqrt(), dot(m.axis(2), to)];
+    let over = across.atan2(along) - ASKEW;
+    if over <= 0. {
+        return m.0;
+    }
+    // Pointing straight back at the head, any way round will do.
+    let axis = if across > 1e-4 {
+        axis.map(|v| v / across)
+    } else {
+        m.axis(0)
+    };
+    m.about(at, axis, over)
 }
 /// The window Copy and Paste go to: the one the hand's laser is on, if
 /// nothing of the shell is in front of it, else the focused one.
@@ -199,7 +208,6 @@ pub fn input(
             hand,
             window,
             pose,
-            from: Pose(ray).origin(),
             moved: [0.; 2],
             stick: [0.; 2],
             hover: None,
@@ -214,10 +222,8 @@ pub fn input(
     let menu = state.menu.as_mut().expect("open");
     // A hand that loses tracking keeps where it was last seen.
     if let Some(ray) = sample.poses[menu.hand] {
-        let m = Pose(menu.pose);
-        let at = Pose(ray).origin();
-        let moved: [f32; 3] = std::array::from_fn(|i| at[i] - menu.from[i]);
-        menu.moved = [dot(moved, m.axis(0)), dot(moved, m.axis(1))]
+        let [x, y, _] = Pose(Pose(reach(ray)).within(menu.pose)).origin();
+        menu.moved = [x, y]
     }
     // The stick's y runs down, as scrolling does.
     menu.stick = [sample.scroll[0], -sample.scroll[1]];
@@ -406,17 +412,15 @@ mod tests {
             assert!(rig.frame([None; 2]), "B opens it over nothing at all");
             let menu = rig.menu();
             assert_eq!((menu.hand, menu.window, menu.hover), (opener, None, None));
-            // Just beyond that hand's tip, facing the head, upright.
+            // On that hand's laser, turned as the hand is.
             let m = Pose(menu.pose);
             let at = m.origin();
             let gap: [f32; 3] = std::array::from_fn(|i| at[i] - tip[i]);
             assert!((dot(gap, gap).sqrt() - AHEAD).abs() < 1e-4, "{gap:?}");
-            let eye = Pose(HEAD).origin();
-            let toward: [f32; 3] = std::array::from_fn(|i| eye[i] - at[i]);
-            let facing = dot(toward, m.axis(2)) / dot(toward, toward).sqrt();
-            assert!(facing > 0.999, "{facing}");
-            assert!(m.axis(0)[1].abs() < 1e-5, "level across");
-            assert!(m.axis(1)[1] > 0.5, "upright, tipped back toward the head");
+            for i in 0..3 {
+                let along = dot(m.axis(i), Pose(hand(tip)).axis(i));
+                assert!(along > 0.9999, "{i}: {along}")
+            }
             assert_eq!(rig.r.desktop.cues.last().unwrap().1, opener);
             // It stays where it opened while the hand moves. Up, far past
             // the ring, still means Screenshot.
@@ -439,6 +443,50 @@ mod tests {
                 screenshot::Phase::Counting { .. }
             ));
             assert!(rig.keys().is_empty());
+        }
+    }
+    #[test]
+    fn its_directions_are_the_hands_own() {
+        let tip = [0.25, 1.2, -0.4];
+        let level = Pose(hand(tip));
+        // Rolled over as a hand is that rests on its side, and pointing off.
+        for (roll, yaw) in [(0., 0.), (-1.2, 0.), (0.8, 0.5)] {
+            let rolled = Pose(level.about(tip, level.axis(2), roll));
+            let held = rolled.about(tip, [0., 1., 0.], yaw);
+            let mut rig = Rig::new();
+            rig.sample.poses[1] = Some(held);
+            rig.b(1, true);
+            rig.frame([None; 2]);
+            let mut meant = |ray: Matrix| {
+                rig.sample.poses[1] = Some(ray);
+                rig.frame([None; 2]);
+                rig.menu().hover
+            };
+            assert_eq!(meant(held), None);
+            let h = Pose(held);
+            assert_eq!(meant(h.translate_local(0.05, 0., 0.)), Some(Wedge::Paste));
+            assert_eq!(
+                meant(h.translate_local(0., 0.05, 0.)),
+                Some(Wedge::Screenshot)
+            );
+            // The wrist alone does it too: up, and to the left.
+            let turned = |axis: usize, by: f32| h.about(tip, h.axis(axis), by);
+            assert_eq!(meant(turned(0, 0.35)), Some(Wedge::Screenshot));
+            assert_eq!(meant(turned(1, 0.35)), Some(Wedge::Copy));
+            assert_eq!(meant(turned(0, 0.1)), None, "a press moves it a little")
+        }
+    }
+    #[test]
+    fn it_can_be_read_wherever_the_hand_points() {
+        let tip = [0.25, 1.2, -0.4];
+        let level = Pose(hand(tip));
+        for turn in [0.3, 1.2, 2.4, std::f32::consts::PI] {
+            for axis in [0, 1] {
+                let m = Pose(pose(level.about(tip, level.axis(axis), turn), Some(HEAD)));
+                let to: [f32; 3] = std::array::from_fn(|i| HEAD[i][3] - m.origin()[i]);
+                let facing = dot(to, m.axis(2)) / dot(to, to).sqrt();
+                assert!(facing > ASKEW.cos() - 1e-3, "{axis} {turn}: {facing}");
+            }
         }
     }
     #[test]
