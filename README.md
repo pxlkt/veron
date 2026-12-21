@@ -1,4 +1,4 @@
-![Veron](assets/steam/wide.png)
+<img src="assets/steam/wide.png" alt="Veron" width="400">
 
 Veron is a desktop environment for VR. My agent told me it was a "Wayland compositor with no monitor", but I decided it's a desktop environment.
 
