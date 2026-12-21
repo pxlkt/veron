@@ -218,7 +218,7 @@ export function createRenderer(canvas: HTMLCanvasElement): VeronRenderer {
   let pageWidth = Math.max(1, canvas.width || 1280);
   let pageHeight = Math.max(1, canvas.height || 720);
   const pageSamples = Math.min(4, caps.maxSamples);
-  const eyeDepthFormat = reversedZ ? gl.DEPTH_COMPONENT16 : gl.DEPTH_COMPONENT24;
+  const eyeDepthFormat = gl.DEPTH_COMPONENT24;
   let pageTarget: EyeTarget | null = null;
   // Single side-by-side stereo target (2*eyeWidth x eyeHeight, matching XRWebGLLayer):
   // 1 render pass + 1 resolve blit instead of 2 cuts ~0.6 ms on Radeon 610M.
@@ -238,8 +238,6 @@ export function createRenderer(canvas: HTMLCanvasElement): VeronRenderer {
   }
   const invColorArr = [gl.COLOR_ATTACHMENT0];
   const invDepthArr = [gl.DEPTH_ATTACHMENT];
-
-  let frameUsesEasing = false;
 
   function ensurePageTarget(): EyeTarget {
     if (
@@ -394,11 +392,11 @@ export function createRenderer(canvas: HTMLCanvasElement): VeronRenderer {
       gl.disable(gl.CULL_FACE);
       gl.useProgram(sheetProg);
       gl.bindVertexArray(emptyVao);
-      drawSheet(viewPose, fov, screen!.place, 1, 0, 0.015, backdrop.screenTex, true);
+      drawSheet(viewPose, fov, screen!.place, 1, 0, 0, backdrop.screenTex, true);
       gl.bindVertexArray(null);
     }
 
-    // 1. Room geometry (UV-baked + culled + front-to-back).
+    // 1. Room geometry (UV-lightmapped + procedural albedo + culled + front-to-back).
     if (hasRoom) {
       roomRenderer.draw(
         roomMesh!,
@@ -409,7 +407,6 @@ export function createRenderer(canvas: HTMLCanvasElement): VeronRenderer {
         viewPose,
         fov,
         backdrop.filmRt.texture,
-        frameUsesEasing,
       );
     }
 
@@ -463,7 +460,7 @@ export function createRenderer(canvas: HTMLCanvasElement): VeronRenderer {
       if (mediaLayerActive) {
         drawMediaHole(viewPose, fov, screen!.place);
       } else {
-        drawSheet(viewPose, fov, screen!.place, screen!.alpha, 0, 0.015, backdrop.screenTex, true);
+        drawSheet(viewPose, fov, screen!.place, screen!.alpha, 0, 0, backdrop.screenTex, true);
       }
       gl.bindVertexArray(null);
     }
@@ -651,7 +648,7 @@ export function createRenderer(canvas: HTMLCanvasElement): VeronRenderer {
         void rooms.prepare(room.world);
       } else {
         const baked = baker.bakeRoom(mesh);
-        frameUsesEasing = roomRenderer.prepareFrame(baker, baked, room, frame.sky.shade);
+        roomRenderer.prepareFrame(baker, baked, room, frame.sky.shade, forceBackdrop);
       }
     }
     backdrop.updateFilm(frame.screen, nowMs, forceBackdrop);

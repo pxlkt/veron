@@ -301,8 +301,8 @@ export class SurfaceManager {
       gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     }
 
-    // Reap stale surfaces that have disappeared for >120 frames.
-    if ((this.frameCounter & 63) === 0) {
+    // Reap stale surfaces that have disappeared for >120 frames (0 alloc in steady state).
+    if ((this.frameCounter & 63) === 0 && this.entries.size > surfaces.length) {
       for (const [key, entry] of this.entries) {
         if (this.frameCounter - entry.lastSeenFrame > 120) {
           this.disposeEntry(entry);

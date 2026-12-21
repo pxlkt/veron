@@ -85,27 +85,30 @@ fn world_json(world: World) -> WorldJson {
     }
 }
 
-// --- VRM3 optimized mesh & UV atlas exporter ---
+// --- VRM3 smooth-lightmap mesh & UV atlas exporter ---
 
-const ATLAS_W: u32 = 4096;
-const ATLAS_H: u32 = 2048;
+const ATLAS_W: u32 = 1024;
+const ATLAS_H: u32 = 1024;
 const GUTTER: u32 = 2;
 
 // Shader kinds matching web/src/render/mesh.ts.
 const KIND_BAKED_SOLID: u8 = 0;
 const KIND_BAKED_RIM: u8 = 1;
-const KIND_BAKED_TEXTILE: u8 = 2;
-const KIND_BAKED_METAL: u8 = 3;
-const KIND_BAKED_GLOSS: u8 = 4;
-const KIND_BAKED_DECK_FLOOR: u8 = 5;
-const KIND_EMISSIVE_CINEMA: u8 = 6;
-const KIND_CINEMA_LENS: u8 = 7;
-const KIND_PENTHOUSE_BEACON: u8 = 8;
-const KIND_PENTHOUSE_LED: u8 = 9;
-const KIND_PENTHOUSE_BEZEL: u8 = 10;
-const KIND_PENTHOUSE_TOWER: u8 = 11;
-const KIND_PENTHOUSE_STREETS: u8 = 12;
-const KIND_PENTHOUSE_DOME: u8 = 13;
+const KIND_CINEMA_DETAIL: u8 = 2;
+const KIND_PENTHOUSE_METAL: u8 = 3;
+const KIND_PENTHOUSE_GLOSS: u8 = 4;
+const KIND_PENTHOUSE_TEAK: u8 = 5;
+const KIND_PENTHOUSE_OAK: u8 = 6;
+const KIND_PENTHOUSE_STONE_PRINT: u8 = 7;
+const KIND_PENTHOUSE_TEXTILE: u8 = 8;
+const KIND_EMISSIVE_CINEMA: u8 = 9;
+const KIND_CINEMA_LENS: u8 = 10;
+const KIND_PENTHOUSE_BEACON: u8 = 11;
+const KIND_PENTHOUSE_LED: u8 = 12;
+const KIND_PENTHOUSE_BEZEL: u8 = 13;
+const KIND_PENTHOUSE_TOWER: u8 = 14;
+const KIND_PENTHOUSE_STREETS: u8 = 15;
+const KIND_PENTHOUSE_DOME: u8 = 16;
 
 // Zone tags for exact portal/side culling.
 const ZONE_SHARED: u8 = 0;
@@ -119,7 +122,7 @@ const LAYER_ENCLOSURE: u8 = 1;
 const LAYER_SKY: u8 = 2;
 
 fn uses_baked_atlas(kind: u8) -> bool {
-    kind <= KIND_BAKED_DECK_FLOOR
+    kind <= KIND_PENTHOUSE_TEXTILE
 }
 
 fn sub3(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
@@ -227,13 +230,16 @@ fn is_dead_face(world: World, mat: u8, min: [f32; 3], max: [f32; 3], avg_n: [f32
         {
             return true;
         }
-        // Buried bottoms of floor-resting chair pedestals/cushions/headrests.
-        if (mat == Material::Leather as u8 || mat == Material::Velvet as u8)
-            && avg_n[1] < -0.95
-            && max[1] < 1.6
+        // Buried bottoms of floor-resting chair pedestals (flat blocks resting on floor).
+        if mat == Material::Leather as u8
+            && avg_n[1] < -0.99
+            && max[1] < 0.7
             && min[2] > -2.5
             && max[2] < 5.5
             && (max[0] - min[0]) > 0.35
+            && (max[0] - min[0]) < 0.55
+            && (max[2] - min[2]) > 0.45
+            && (max[2] - min[2]) < 0.60
         {
             return true;
         }
@@ -296,7 +302,6 @@ fn classify_patch(
     mat: u8,
     min: [f32; 3],
     max: [f32; 3],
-    avg_n: [f32; 3],
 ) -> (u8, u8, u8, u16) {
     let mid = [
         0.5 * (min[0] + max[0]),
@@ -307,9 +312,11 @@ fn classify_patch(
     if !world.in_penthouse() {
         let kind = match mat {
             5 | 9 => KIND_EMISSIVE_CINEMA,         // Lamp, Cove
+            6 => KIND_CINEMA_LENS,                 // Pleated curtains (exact per-pixel fold lighting)
             12 => KIND_CINEMA_LENS,                // Lens
             8 if mid[2] > 5.8 => KIND_CINEMA_LENS, // Rear projection booth fascia with lens spill
-            0 | 1 | 11 => KIND_BAKED_RIM,          // Velvet, Leather, Quilt
+            0 | 1 => KIND_BAKED_RIM,               // Velvet, Leather
+            2 | 7 | 11 => KIND_CINEMA_DETAIL,      // Carpet, Plaster, Quilt
             _ => KIND_BAKED_SOLID,
         };
         // Only Cinema's outer room walls, ceiling and front masking never occlude each other.
@@ -349,7 +356,6 @@ fn classify_patch(
     }
 
     // Penthouse materials (14..=37).
-    let inside = mid[2] > 4.02;
     let kind = match mat {
         14 => KIND_PENTHOUSE_DOME,
         15 => KIND_PENTHOUSE_TOWER,
@@ -357,16 +363,19 @@ fn classify_patch(
         27 => KIND_PENTHOUSE_STREETS,
         23 => KIND_PENTHOUSE_LED,
         26 => KIND_PENTHOUSE_BEZEL,
-        17 if max[1] < -0.98 && avg_n[1] > 0.9 => KIND_BAKED_DECK_FLOOR, // Deck teak top surface
-        18 => KIND_BAKED_METAL,
-        29 | 31 if inside => KIND_BAKED_GLOSS, // Clay, Bronze inside
-        20 | 21 | 30 | 33..=37 if inside => KIND_BAKED_TEXTILE,
-        _ => KIND_BAKED_SOLID,
+        18 => KIND_PENTHOUSE_METAL,
+        29 | 31 => KIND_PENTHOUSE_GLOSS,
+        17 | 25 => KIND_PENTHOUSE_TEAK,
+        24 => KIND_PENTHOUSE_OAK,
+        19 | 32 => KIND_PENTHOUSE_STONE_PRINT,
+        20 | 21 | 30 | 33..=37 => KIND_PENTHOUSE_TEXTILE,
+        _ => KIND_BAKED_SOLID, // Chalk, Leaf
     };
 
+    let r_mid = mid[0].hypot(mid[2]);
     let zone = if mat == Material::SkyDome as u8 {
         ZONE_SHARED
-    } else if max[2] <= 4.02 {
+    } else if r_mid >= 45. || max[2] <= 4.02 {
         ZONE_OUTSIDE
     } else if min[2] >= 3.92 && max[0] <= 2.12 {
         ZONE_LIVING
@@ -430,30 +439,26 @@ fn classify_patch(
     (kind, zone, layer, cell)
 }
 
-fn detail_weight(mat: u8, inside: bool, world: World, zone: u8, min: [f32; 3], max: [f32; 3]) -> f32 {
-    // Distant skyline antennas need minimal atlas area (uniform ambient + rim).
+fn detail_weight(mat: u8, _inside: bool, world: World, zone: u8, min: [f32; 3], max: [f32; 3]) -> f32 {
+    // Distant skyline antennas need minimal lightmap area (uniform ambient + rim).
     if world.in_penthouse() {
         let r = (0.5 * (min[0] + max[0])).hypot(0.5 * (min[2] + max[2]));
         if r >= 45. {
-            return 1.5;
+            return 1.0;
         }
     }
+    // Smooth lighting & shadow density (high-frequency surface patterns run in the shader).
     let base = match mat {
-        // High-frequency crisp seams, stitches & weaves (2-9 mm features).
-        34..=37 => 440.,                    // Pad, Throw, Cuff, Pillow
-        30 | 32 => 340.,                    // Wool rug lattice, Print landscape
-        2 | 11 => 250.,                     // Cinema Carpet, Quilt
-        6 => 210.,                          // Cinema Curtain pleats (crisp spill)
-        19 if inside => 240.,               // Interior Stone marble veins
-        17 if world == World::Deck => 190., // Deck Teak planks
-        24 => 175.,                         // Oak walnut grain
-        20 | 21 | 33 if inside => 185.,     // Interior textile weave & drapes
-        20 | 21 => 155.,                    // Exterior linen selvedge / jade
-        17 | 25 | 19 => 125.,               // Teak / Slats / exterior stone
-        7 => 120.,                          // Cinema Plaster starfield
-        0 | 1 => 68.,                       // Cinema chair Velvet / Leather (prevent edge bleed)
-        3 | 13 => 55.,                      // Cinema Panel / Fluting (wall sconce cones)
-        _ => 22.,                           // Smooth solid materials (lighting only)
+        17 if max[1] < -0.95 => 95., // Deck teak floor (contact shadows + curb glow)
+        24 if max[1] < -0.95 => 95., // Interior oak floor (contact shadows)
+        30 => 90.,                   // Wool rug (furniture contact shadows)
+        2 | 3 | 6 | 13 => 80.,       // Cinema carpet, sconce walls, fluting, pleated curtains
+        28 => 58.,                   // Penthouse chalk walls & ceiling (coves, sconces, pendants)
+        17 | 19 | 20 | 21 | 24 | 25 | 32..=37 => 48.,
+        0 | 1 | 11 => 38.,           // Cinema chairs (velvet, leather, quilt)
+        7 => 34.,                    // Cinema plaster ceiling
+        8 => 10.,                    // Cinema black masking
+        _ => 22.,                    // Metal, brass, piping, clay, bronze, leaf
     };
     if !world.in_penthouse() {
         return base;
@@ -465,11 +470,11 @@ fn detail_weight(mat: u8, inside: bool, world: World, zone: u8, min: [f32; 3], m
         World::Cinema => ZONE_SHARED,
     };
     if zone == home_zone {
-        base * 3.5
+        base * 3.0
     } else if zone == ZONE_SHARED {
         base * 1.0
     } else {
-        base * 0.25
+        base * 0.35
     }
 }
 
@@ -497,6 +502,8 @@ struct PreparedPatch {
     rows: usize,
     /// Sampled grid vertices of size `(cols + 1) * (rows + 1)`.
     grid: Vec<Vertex>,
+    /// Planar XZ cap projection `[cx, cz, radius]` for round `drum()` tops.
+    planar_cap: Option<[f32; 3]>,
     min: [f32; 3],
     max: [f32; 3],
     /// Desired unscaled atlas dimensions in pixels (0 if not baked).
@@ -513,70 +520,27 @@ fn sample_indices(
     min: [f32; 3],
     max: [f32; 3],
     is_cols: bool,
-    cols: usize,
+    _cols: usize,
     rows: usize,
 ) -> Vec<usize> {
     if n == 17 {
-        // rounded_mesh::<8> (Bedroom bedding)
+        // rounded_mesh::<8> (Bedroom bedding) — 4 segs per 45-deg bevel (<0.4 mm chord error).
         if mat == Material::Mist as u8 && (max[1] - min[1]) < 0.03 {
             return vec![0, 4, 8, 9, 13, 17];
         }
         return vec![0, 2, 4, 6, 8, 9, 11, 13, 15, 17];
     }
     if n == 13 {
-        // rounded_mesh::<6> (Living sofa cushions)
+        // rounded_mesh::<6> (Living sofa cushions).
         return vec![0, 2, 4, 6, 7, 9, 11, 13];
     }
-    // Keep full horizontal pleat resolution on pleated curtains & drapes (avoid Nyquist aliasing).
-    if mat == Material::Curtain as u8 {
-        if !is_cols && n == 12 {
-            return vec![0, 3, 6, 9, 12];
-        }
-        if !is_cols && n == 6 {
-            return vec![0, 3, 6];
-        }
-        return (0..=n).collect();
-    }
-    if mat == Material::Linen as u8 && n == 36 && !is_cols {
-        return (0..=36).step_by(3).collect();
-    }
-    // Cinema chair sewn piping [36, 1] -> 12 smooth segments.
+    // Cinema chair sewn piping [36, 1] -> 18 smooth segments.
     if mat == Material::Piping as u8 && is_cols && n == 36 {
-        return (0..=36).step_by(3).collect();
+        return (0..=36).step_by(2).collect();
     }
-    // Cinema cupholders & small drums [16, 1] -> 8 segments.
-    if is_cols && rows == 1 && n == 16 && (max[0] - min[0]) < 0.25 {
-        return (0..=16).step_by(2).collect();
-    }
-    // Cinema ceiling rose & Penthouse large rings.
+    // Cinema ceiling rose [144, 1] -> 72 smooth segments (5-deg steps).
     if is_cols && rows == 1 && n == 144 {
-        return (0..=144).step_by(3).collect();
-    }
-    if is_cols && rows == 1 && (n == 96 || n == 90 || n == 80 || n == 48) {
-        return (0..=n).step_by(2).collect();
-    }
-    if is_cols && rows == 1 && (n == 24 || n == 20) && (max[0] - min[0]) < 0.45 {
-        return (0..=n).step_by(2).collect();
-    }
-    // Penthouse planter pots [32, 3].
-    if cols == 32 && rows == 3 {
-        return if is_cols {
-            (0..=32).step_by(2).collect()
-        } else {
-            vec![0, 1, 3]
-        };
-    }
-    // Penthouse Clay vases [24, 10].
-    if mat == Material::Clay as u8 && cols == 24 && rows == 10 {
-        return if is_cols {
-            (0..=24).step_by(2).collect()
-        } else {
-            (0..=10).step_by(2).collect()
-        };
-    }
-    // Penthouse plant leaves [2, 7] -> [2, 4].
-    if mat == Material::Leaf as u8 && !is_cols && n == 7 {
-        return vec![0, 2, 4, 5, 7];
+        return (0..=144).step_by(2).collect();
     }
     (0..=n).collect()
 }
@@ -588,22 +552,13 @@ fn try_pack(patches: &mut [PreparedPatch], scale: f32) -> bool {
         .enumerate()
         .filter(|(_, p)| uses_baked_atlas(p.kind))
         .map(|(i, p)| {
-            let max_w: f32 = if p.material == Material::Teak as u8
-                || p.material == Material::Oak as u8
-                || p.material == Material::Wool as u8
-                || p.material == Material::Carpet as u8
-            {
-                1800.
-            } else {
-                1280.
-            };
-            let max_h: f32 = 1600.;
+            let max_dim: f32 = 384.;
             let pw = (p.want_w * scale)
                 .round()
-                .clamp(p.min_px as f32, max_w) as u32;
+                .clamp(p.min_px as f32, max_dim) as u32;
             let ph = (p.want_h * scale)
                 .round()
-                .clamp(p.min_px as f32, max_h) as u32;
+                .clamp(p.min_px as f32, max_dim) as u32;
             (i, pw, ph)
         })
         .collect();
@@ -707,7 +662,101 @@ fn encode_vrm2(world: World, mesh: &Builder) -> (Vec<u8>, usize, usize, usize, f
         wm = wm.max(0.01);
         hm = hm.max(0.01);
 
-        let (kind, zone, layer, cell) = classify_patch(world, p.material, min, max, avg_n);
+        let (kind, zone, layer, cell) = classify_patch(world, p.material, min, max);
+        let inside = 0.5 * (min[2] + max[2]) > 4.02;
+
+        // Split `drum()` [32, 3] into a full-32-segment side cylinder (j=0..=1) and
+        // a planar-UV top cap disc (j=2..=3) so round tables & planters keep exact
+        // circular silhouettes, flat upward normals, and uniform lightmap density.
+        if p.cols == 32 && p.rows == 3 {
+            let center = v_at(0, 3);
+            let rim = v_at(0, 2);
+            let cx = center[0];
+            let cz = center[2];
+            let r = (rim[0] - cx).hypot(rim[2] - cz).max(0.005);
+            let h = (v_at(0, 1)[1] - v_at(0, 0)[1]).abs().max(0.005);
+
+            // Side cylinder (j = 0..=1)
+            let mut side_grid = Vec::with_capacity(33 * 2);
+            for j in 0..=1 {
+                for i in 0..=32 {
+                    side_grid.push(v_at(i, j));
+                }
+            }
+            let (sw, sh, smpx) = if uses_baked_atlas(kind) {
+                let d = nearest_seat_dist(world, min, max);
+                let w = detail_weight(p.material, inside, world, zone, min, max);
+                let ppm = w / d.powf(0.75);
+                let mpx = if w < 5. { 2 } else { 4 };
+                (
+                    (std::f32::consts::TAU * r * ppm).max(mpx as f32),
+                    (h * ppm).max(mpx as f32),
+                    mpx,
+                )
+            } else {
+                (0., 0., 0)
+            };
+            patches.push(PreparedPatch {
+                material: p.material,
+                kind,
+                zone,
+                layer,
+                cell,
+                double_sided: false,
+                cols: 32,
+                rows: 1,
+                grid: side_grid,
+                planar_cap: None,
+                min,
+                max,
+                want_w: sw,
+                want_h: sh,
+                min_px: smpx,
+                rect: [0; 4],
+            });
+
+            // Top cap disc (j = 2..=3) with planar XZ UV inside a square chart.
+            let mut cap_grid = Vec::with_capacity(33 * 2);
+            for j in 2..=3 {
+                for i in 0..=32 {
+                    cap_grid.push(v_at(i, j));
+                }
+            }
+            let cap_y = center[1];
+            let cap_min = [cx - r, cap_y, cz - r];
+            let cap_max = [cx + r, cap_y, cz + r];
+            let (cw, ch, cmpx) = if uses_baked_atlas(kind) {
+                let d = nearest_seat_dist(world, cap_min, cap_max);
+                let w = detail_weight(p.material, inside, world, zone, cap_min, cap_max);
+                let ppm = w / d.powf(0.75);
+                let mpx = if w < 5. { 2 } else { 6 };
+                let dim = (2. * r * ppm).max(mpx as f32);
+                (dim, dim, mpx)
+            } else {
+                (0., 0., 0)
+            };
+            patches.push(PreparedPatch {
+                material: p.material,
+                kind,
+                zone,
+                layer,
+                cell,
+                // Ceiling-mounted drum caps (downlights & chandelier medallion) have
+                // +Y normals in Rust (CULL_MODE_NONE), so make them double-sided.
+                double_sided: cap_y > 1.8,
+                cols: 32,
+                rows: 1,
+                grid: cap_grid,
+                planar_cap: Some([cx, cz, r]),
+                min: cap_min,
+                max: cap_max,
+                want_w: cw,
+                want_h: ch,
+                min_px: cmpx,
+                rect: [0; 4],
+            });
+            continue;
+        }
 
         // Subdivide large flat baked quads near the screen so vertex filmUv stays accurate.
         let near_scr = dist3(
@@ -759,14 +808,14 @@ fn encode_vrm2(world: World, mesh: &Builder) -> (Vec<u8>, usize, usize, usize, f
         };
 
         let double_sided = p.material == Material::Leaf as u8
+            || p.material == Material::Curtain as u8
             || (p.material == Material::Mist as u8 && min[2] < 4.5 && max[2] > 4.1);
 
-        let inside = 0.5 * (min[2] + max[2]) > 4.02;
         let (want_w, want_h, min_px) = if uses_baked_atlas(kind) {
             let d = nearest_seat_dist(world, min, max);
             let w = detail_weight(p.material, inside, world, zone, min, max);
             let ppm = w / d.powf(0.75);
-            let mpx = if w < 5. { 2 } else if w > 120. { 6 } else { 4 };
+            let mpx = if w < 5. { 2 } else { 4 };
             ((wm * ppm).max(mpx as f32), (hm * ppm).max(mpx as f32), mpx)
         } else {
             (0., 0., 0)
@@ -782,6 +831,7 @@ fn encode_vrm2(world: World, mesh: &Builder) -> (Vec<u8>, usize, usize, usize, f
             cols,
             rows,
             grid,
+            planar_cap: None,
             min,
             max,
             want_w,
@@ -871,17 +921,32 @@ fn encode_vrm2(world: World, mesh: &Builder) -> (Vec<u8>, usize, usize, usize, f
             };
 
             for j in 0..=p.rows {
-                let fy = j as f32 / p.rows as f32;
-                let av = v0 + (v1 - v0) * fy;
+                let fy_grid = j as f32 / p.rows as f32;
                 for i in 0..=p.cols {
-                    let fx = i as f32 / p.cols as f32;
-                    let au = u0 + (u1 - u0) * fx;
+                    let fx_grid = i as f32 / p.cols as f32;
                     let v = p.grid[j * (p.cols + 1) + i];
                     let pos = [v[0], v[1], v[2]];
+                    let (fx, fy) = if let Some([cx, cz, r]) = p.planar_cap {
+                        (
+                            0.5 + 0.5 * ((pos[0] - cx) / r).clamp(-1., 1.),
+                            0.5 + 0.5 * ((pos[2] - cz) / r).clamp(-1., 1.),
+                        )
+                    } else {
+                        (fx_grid, fy_grid)
+                    };
+                    let au = u0 + (u1 - u0) * fx;
+                    let av = v0 + (v1 - v0) * fy;
                     let n = norm3([v[3], v[4], v[5]]);
                     let film_uv = compute_film_uv(pos, screen, basis, penthouse);
-                    // Pack ao (0..2) or tower seed (0..1) into snorm16 as val * 0.5.
+                    // Pack ao (0..2) into snorm16 as val * 0.5; for Tower, encode exact
+                    // 32-bit fixed-point `seed` in unused `atlas_uv` so window hashes match Vulkan bit-for-bit.
                     let aux = (v[7] * 0.5).clamp(-1., 1.);
+                    let packed_atlas_uv = if p.kind == KIND_PENTHOUSE_TOWER {
+                        let s_u32 = (v[7].clamp(0., 1.) * 4_294_967_295.0).round() as u32;
+                        [(s_u32 >> 16) as u16, (s_u32 & 0xFFFF) as u16]
+                    } else {
+                        [quant_unorm16(au), quant_unorm16(av)]
+                    };
                     let inside_flag = u8::from(pos[2] > 4.02);
                     vertices.push(PackedVertex {
                         pos,
@@ -891,7 +956,7 @@ fn encode_vrm2(world: World, mesh: &Builder) -> (Vec<u8>, usize, usize, usize, f
                             quant_snorm16(n[2]),
                             quant_snorm16(aux),
                         ],
-                        atlas_uv: [quant_unorm16(au), quant_unorm16(av)],
+                        atlas_uv: packed_atlas_uv,
                         film_uv: [quant_unorm16(film_uv[0]), quant_unorm16(film_uv[1])],
                         meta: [p.material, inside_flag, 0, 0],
                     });

@@ -1,13 +1,14 @@
-//! GPU UV-space atlas baker and static sky cubemap baker driven directly by
-//! veron's transpiled src/world.frag and src/penthouse.glsl shaders.
-//! Bakes once per room inside `prepare()` (0 download bytes), then composites
-//! dynamic `timeOfDay` / `shade` cheaply so eye passes sample just 2 textures.
+//! GPU UV-space smooth lightmap baker and pre-baked RGB sky cubemap driven
+//! directly by veron's transpiled src/world.frag and src/penthouse.glsl shaders.
+//! Packs smooth lighting/irradiance (RGB) and film spill scalar (A) into one
+//! 1024x1024 RGBA8 texture so eye passes stay L2-cache-resident.
 import type { World } from "../contract.ts";
 import {
   bakeCinemaFrag,
   bakePenthouseFrag,
   bakeWorldVert,
   domeBakeFrag,
+  domeBakeRgbFrag,
 } from "../../generated/shaders.ts";
 import {
   type Caps,
@@ -20,7 +21,7 @@ import {
 } from "./gl.ts";
 import { type RoomGpuMesh, WORLDS } from "./mesh.ts";
 
-// 2-pixel dilation pass to fill chart gutters so bilinear & mipmaps never bleed.
+// 1-texel dilation pass fills the 2-pixel gutters around every chart.
 const DILATE_FRAG = `#version 300 es
 precision highp float;
 uniform sampler2D uSrc;
@@ -43,21 +44,27 @@ void main() {
   uOut = w > 0.0 ? acc / w : c;
 }`;
 
-// Encodes HDR RGB [0, 2] as sqrt(c * 0.5) into RGBA8 for zero shadow banding.
+// Cinema basis pack: uMode=0 -> base RGB (range [0,2]) + spillScalar in A (range [0,2]);
+// uMode=1 -> house delta RGB (range [0,2]).
 const PACK_CINEMA_FRAG = `#version 300 es
 precision highp float;
 uniform sampler2D uA;
 uniform sampler2D uB;
-uniform int uMode; // 0 = base(uA), 1 = diff(uB - uA)
+uniform int uMode;
 layout(location=0) out vec4 uOut;
 void main() {
   ivec2 p = ivec2(gl_FragCoord.xy);
-  vec3 a = texelFetch(uA, p, 0).rgb;
-  vec3 c = uMode == 0 ? a : max(vec3(0.0), texelFetch(uB, p, 0).rgb - a);
-  uOut = vec4(sqrt(clamp(c * 0.5, 0.0, 1.0)), 1.0);
+  vec4 a = texelFetch(uA, p, 0);
+  if (uMode == 0) {
+    float sp = max(0.0, a.a - 1.0);
+    uOut = vec4(sqrt(clamp(a.rgb * 0.5, 0.0, 1.0)), sqrt(clamp(sp * 0.5, 0.0, 1.0)));
+  } else {
+    vec3 d = max(vec3(0.0), texelFetch(uB, p, 0).rgb - a.rgb);
+    uOut = vec4(sqrt(clamp(d * 0.5, 0.0, 1.0)), 1.0);
+  }
 }`;
 
-// Composites Cinema static = base + house * shade into mipmapped RGBA8.
+// Composites Cinema staticMap = base + house * shade, preserving spillScalar in A.
 const COMP_CINEMA_FRAG = `#version 300 es
 precision highp float;
 uniform sampler2D uBase;
@@ -66,47 +73,47 @@ uniform float uShade;
 layout(location=0) out vec4 uOut;
 void main() {
   ivec2 p = ivec2(gl_FragCoord.xy);
-  vec3 b = texelFetch(uBase, p, 0).rgb;
+  vec4 b = texelFetch(uBase, p, 0);
   vec3 h = texelFetch(uHouse, p, 0).rgb;
-  vec3 lit = (b * b * 2.0) + (h * h * 2.0) * uShade;
-  uOut = vec4(sqrt(clamp(lit * 0.5, 0.0, 1.0)), 1.0);
+  vec3 lit = (b.rgb * b.rgb * 2.0) + (h * h * 2.0) * uShade;
+  uOut = vec4(sqrt(clamp(lit * 0.5, 0.0, 1.0)), b.a);
 }`;
 
-// Extracts pure basis maps for Penthouse: day, dusk, night, lamp, spill.
+// Extracts pure irradiance basis maps for Penthouse (range [0, 3.0]):
+// slot 0=day (A=spillScalar), 1=dusk, 2=night, 3=lamp (A=inside).
 const PACK_PENTHOUSE_FRAG = `#version 300 es
 precision highp float;
 uniform sampler2D uB0;   // t=0, shade=0, a = 1 (ext) or 2 (int)
 uniform sampler2D uB1;   // t=1, shade=0
 uniform sampler2D uB2;   // t=2, shade=0
-uniform sampler2D uB2s;  // t=2, shade=1
-uniform sampler2D uB2g;  // t=2, shade=0, glow=1
-uniform int uSlot;       // 0=day, 1=dusk, 2=night, 3=lamp, 4=spill
+uniform sampler2D uB2s;  // t=2, shade=1, a = 1 + spillScalar
+uniform int uSlot;
 layout(location=0) out vec4 uOut;
 void main() {
   ivec2 p = ivec2(gl_FragCoord.xy);
   vec4 b0 = texelFetch(uB0, p, 0);
   vec3 b1 = texelFetch(uB1, p, 0).rgb;
   vec3 b2 = texelFetch(uB2, p, 0).rgb;
-  vec3 b2s = texelFetch(uB2s, p, 0).rgb;
-  vec3 b2g = texelFetch(uB2g, p, 0).rgb;
+  vec4 b2s = texelFetch(uB2s, p, 0);
   float inside = b0.a > 1.5 ? 1.0 : 0.0;
-  vec3 lamp = max(vec3(0.0), b2s - b2);
+  vec3 lamp = max(vec3(0.0), b2s.rgb - b2);
   vec3 c;
+  float alpha = inside;
   if (uSlot == 0) {
     c = max(vec3(0.0), b0.rgb - inside * (0.28 * 0.43) * lamp);
+    alpha = sqrt(clamp(max(0.0, b2s.a - 1.0) * 0.5, 0.0, 1.0));
   } else if (uSlot == 1) {
     c = max(vec3(0.0), b1 - mix(0.30, 0.64 * 0.43, inside) * lamp);
   } else if (uSlot == 2) {
     c = max(vec3(0.0), b2 - mix(0.60, 0.43, inside) * lamp);
-  } else if (uSlot == 3) {
-    c = lamp;
   } else {
-    c = max(vec3(0.0), (b2g - b2) / 1.72);
+    c = lamp;
   }
-  uOut = vec4(sqrt(clamp(c * 0.5, 0.0, 1.0)), inside);
+  uOut = vec4(sqrt(clamp(c * (1.0 / 3.0), 0.0, 1.0)), alpha);
 }`;
 
-// Composites Penthouse static = env(t) + lamp * lampWeight(t, shade, inside).
+// Composites Penthouse staticMap = env(t) + lamp * lampWeight(t, shade, inside),
+// preserving spillScalar from uDay.a in staticMap.a.
 const COMP_PENTHOUSE_FRAG = `#version 300 es
 precision highp float;
 uniform sampler2D uDay;
@@ -119,21 +126,21 @@ uniform float uLampInt;
 layout(location=0) out vec4 uOut;
 void main() {
   ivec2 p = ivec2(gl_FragCoord.xy);
+  vec4 dayS = texelFetch(uDay, p, 0);
   vec4 lampS = texelFetch(uLamp, p, 0);
-  vec3 lamp = lampS.rgb * lampS.rgb * 2.0;
+  vec3 lamp = lampS.rgb * lampS.rgb * 3.0;
   float inside = lampS.a;
   vec3 env;
   if (uTime <= 1.0) {
-    vec3 d0 = texelFetch(uDay, p, 0).rgb;
     vec3 d1 = texelFetch(uDusk, p, 0).rgb;
-    env = mix(d0 * d0 * 2.0, d1 * d1 * 2.0, uTime);
+    env = mix(dayS.rgb * dayS.rgb * 3.0, d1 * d1 * 3.0, uTime);
   } else {
     vec3 d1 = texelFetch(uDusk, p, 0).rgb;
     vec3 d2 = texelFetch(uNight, p, 0).rgb;
-    env = mix(d1 * d1 * 2.0, d2 * d2 * 2.0, uTime - 1.0);
+    env = mix(d1 * d1 * 3.0, d2 * d2 * 3.0, uTime - 1.0);
   }
   vec3 lit = env + lamp * mix(uLampExt, uLampInt, inside);
-  uOut = vec4(sqrt(clamp(lit * 0.5, 0.0, 1.0)), 1.0);
+  uOut = vec4(sqrt(clamp(lit * (1.0 / 3.0), 0.0, 1.0)), dayS.a);
 }`;
 
 export interface BakedRoomTextures {
@@ -141,20 +148,16 @@ export interface BakedRoomTextures {
   penthouse: boolean;
   width: number;
   height: number;
-  // Basis maps (RGBA8 sqrt-encoded, mipmapped for direct easing reads if needed).
   cinemaBase?: RenderTarget2D;
   cinemaHouse?: RenderTarget2D;
   day?: RenderTarget2D;
   dusk?: RenderTarget2D;
   night?: RenderTarget2D;
   lamp?: RenderTarget2D;
-  spill: RenderTarget2D;
-  // Active composited static map for steady-state rendering (mipmapped + anisotropic).
   staticMap: RenderTarget2D;
   lastTime: number;
   lastShade: number;
   hasMipmaps: boolean;
-  basisMipmapped: boolean;
 }
 
 const CUBE_FACES: Array<{
@@ -163,7 +166,6 @@ const CUBE_FACES: Array<{
   right: [number, number, number];
   up: [number, number, number];
 }> = [
-  // OpenGL cubemap face coordinate conventions (+X, -X, +Y, -Y, +Z, -Z).
   { target: 0x8515, fwd: [1, 0, 0], right: [0, 0, -1], up: [0, -1, 0] },
   { target: 0x8516, fwd: [-1, 0, 0], right: [0, 0, 1], up: [0, -1, 0] },
   { target: 0x8517, fwd: [0, 1, 0], right: [1, 0, 0], up: [0, 0, 1] },
@@ -171,6 +173,9 @@ const CUBE_FACES: Array<{
   { target: 0x8519, fwd: [0, 0, 1], right: [1, 0, 0], up: [0, -1, 0] },
   { target: 0x851a, fwd: [0, 0, -1], right: [-1, 0, 0], up: [0, -1, 0] },
 ];
+
+const SKY_HI_RES = 1024;
+const SKY_EASE_RES = 256;
 
 export class RoomBaker {
   private readonly gl: WebGL2RenderingContext;
@@ -187,12 +192,36 @@ export class RoomBaker {
   private readonly packPenthouseProg: WebGLProgram;
   private readonly compPenthouseProg: WebGLProgram;
   private readonly domeBakeProg: WebGLProgram;
+  private readonly domeBakeRgbProg: WebGLProgram;
 
-  private readonly whiteTex: WebGLTexture;
+  // Cached uniform locations for zero-allocation steady & easing updates.
+  private readonly uCompCinBase: WebGLUniformLocation | null;
+  private readonly uCompCinHouse: WebGLUniformLocation | null;
+  private readonly uCompCinShade: WebGLUniformLocation | null;
+  private readonly uCompPenDay: WebGLUniformLocation | null;
+  private readonly uCompPenDusk: WebGLUniformLocation | null;
+  private readonly uCompPenNight: WebGLUniformLocation | null;
+  private readonly uCompPenLamp: WebGLUniformLocation | null;
+  private readonly uCompPenTime: WebGLUniformLocation | null;
+  private readonly uCompPenLampExt: WebGLUniformLocation | null;
+  private readonly uCompPenLampInt: WebGLUniformLocation | null;
+  private readonly uRgbMaskCube: WebGLUniformLocation | null;
+  private readonly uRgbRight: WebGLUniformLocation | null;
+  private readonly uRgbUp: WebGLUniformLocation | null;
+  private readonly uRgbFwd: WebGLUniformLocation | null;
+  private readonly uRgbSize: WebGLUniformLocation | null;
+  private readonly uRgbLight: WebGLUniformLocation | null;
+
   private readonly blackTex: WebGLTexture;
+  private skyFbo: WebGLFramebuffer | null = null;
+  skyMaskCube: WebGLTexture | null = null;
+  private skyRgbHiCube: WebGLTexture | null = null;
+  private skyRgbEaseCube: WebGLTexture | null = null;
+  private lastSkyTime = -999;
+  private lastSkyHiRes = false;
 
   readonly rooms = new Map<World, BakedRoomTextures>();
-  skyCube: WebGLTexture | null = null;
+  activeSkyCube: WebGLTexture | null = null;
 
   constructor(
     gl: WebGL2RenderingContext,
@@ -207,28 +236,62 @@ export class RoomBaker {
       ? Math.min(8, gl.getParameter(this.anisoExt.MAX_TEXTURE_MAX_ANISOTROPY_EXT) as number)
       : 1;
 
-    // Modify bakePenthouseFrag so valid texels encode `a = 1.0 + inside` (1 ext, 2 int).
-    const bakePenthouseTagged = bakePenthouseFrag.replace(
-      "vec4 shown(vec3 c){return vec4(c,1.);}",
-      "vec4 shown(vec3 c){return vec4(c, at.z > 4.02 ? 2.0 : 1.0);}",
-    );
-
     this.bakeCinemaProg = linkProgram(gl, bakeWorldVert, bakeCinemaFrag, "bake-cinema");
-    this.bakePenthouseProg = linkProgram(gl, bakeWorldVert, bakePenthouseTagged, "bake-penthouse");
+    this.bakePenthouseProg = linkProgram(gl, bakeWorldVert, bakePenthouseFrag, "bake-penthouse");
     this.dilateProg = linkProgram(gl, FULLSCREEN_VERT, DILATE_FRAG, "bake-dilate");
     this.packCinemaProg = linkProgram(gl, FULLSCREEN_VERT, PACK_CINEMA_FRAG, "pack-cinema");
     this.compCinemaProg = linkProgram(gl, FULLSCREEN_VERT, COMP_CINEMA_FRAG, "comp-cinema");
     this.packPenthouseProg = linkProgram(gl, FULLSCREEN_VERT, PACK_PENTHOUSE_FRAG, "pack-penthouse");
     this.compPenthouseProg = linkProgram(gl, FULLSCREEN_VERT, COMP_PENTHOUSE_FRAG, "comp-penthouse");
-    this.domeBakeProg = linkProgram(gl, FULLSCREEN_VERT, domeBakeFrag, "bake-sky-cube");
+    this.domeBakeProg = linkProgram(gl, FULLSCREEN_VERT, domeBakeFrag, "bake-sky-mask");
+    this.domeBakeRgbProg = linkProgram(gl, FULLSCREEN_VERT, domeBakeRgbFrag, "bake-sky-rgb");
 
-    this.whiteTex = createTexture2D(gl, 1, 1, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, gl.NEAREST);
-    gl.bindTexture(gl.TEXTURE_2D, this.whiteTex);
-    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([255, 255, 255, 255]));
+    this.uCompCinBase = gl.getUniformLocation(this.compCinemaProg, "uBase");
+    this.uCompCinHouse = gl.getUniformLocation(this.compCinemaProg, "uHouse");
+    this.uCompCinShade = gl.getUniformLocation(this.compCinemaProg, "uShade");
+    this.uCompPenDay = gl.getUniformLocation(this.compPenthouseProg, "uDay");
+    this.uCompPenDusk = gl.getUniformLocation(this.compPenthouseProg, "uDusk");
+    this.uCompPenNight = gl.getUniformLocation(this.compPenthouseProg, "uNight");
+    this.uCompPenLamp = gl.getUniformLocation(this.compPenthouseProg, "uLamp");
+    this.uCompPenTime = gl.getUniformLocation(this.compPenthouseProg, "uTime");
+    this.uCompPenLampExt = gl.getUniformLocation(this.compPenthouseProg, "uLampExt");
+    this.uCompPenLampInt = gl.getUniformLocation(this.compPenthouseProg, "uLampInt");
+    this.uRgbMaskCube = gl.getUniformLocation(this.domeBakeRgbProg, "uSkyMaskCube");
+    this.uRgbRight = gl.getUniformLocation(this.domeBakeRgbProg, "uRight");
+    this.uRgbUp = gl.getUniformLocation(this.domeBakeRgbProg, "uUp");
+    this.uRgbFwd = gl.getUniformLocation(this.domeBakeRgbProg, "uForward");
+    this.uRgbSize = gl.getUniformLocation(this.domeBakeRgbProg, "uTargetSize");
+    this.uRgbLight = gl.getUniformLocation(this.domeBakeRgbProg, "p.light");
+
     this.blackTex = createTexture2D(gl, 1, 1, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, gl.NEAREST);
     gl.bindTexture(gl.TEXTURE_2D, this.blackTex);
-    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([0, 0, 0, 255]));
+    gl.texSubImage2D(
+      gl.TEXTURE_2D,
+      0,
+      0,
+      0,
+      1,
+      1,
+      gl.RGBA,
+      gl.UNSIGNED_BYTE,
+      new Uint8Array([0, 0, 0, 255]),
+    );
     gl.bindTexture(gl.TEXTURE_2D, null);
+  }
+
+  private createCubemap(size: number): WebGLTexture {
+    const gl = this.gl;
+    const cube = gl.createTexture()!;
+    gl.bindTexture(gl.TEXTURE_CUBE_MAP, cube);
+    gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    for (let i = 0; i < CUBE_FACES.length; i++) {
+      gl.texImage2D(CUBE_FACES[i]!.target, 0, gl.RGBA8, size, size, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+    }
+    gl.bindTexture(gl.TEXTURE_CUBE_MAP, null);
+    return cube;
   }
 
   private configureMipmappedSampler(tex: WebGLTexture): void {
@@ -245,23 +308,16 @@ export class RoomBaker {
     gl.bindTexture(gl.TEXTURE_2D, null);
   }
 
-  private ensureSkyCube(): void {
-    if (this.skyCube) return;
+  private ensureSkyCubes(): void {
+    if (this.skyMaskCube) return;
     const gl = this.gl;
-    const size = 1024;
-    const cube = gl.createTexture()!;
-    gl.bindTexture(gl.TEXTURE_CUBE_MAP, cube);
-    gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
-    gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-    gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-    gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-    for (const f of CUBE_FACES) {
-      gl.texImage2D(f.target, 0, gl.RGBA8, size, size, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
-    }
+    this.skyMaskCube = this.createCubemap(SKY_HI_RES);
+    this.skyRgbHiCube = this.createCubemap(SKY_HI_RES);
+    this.skyRgbEaseCube = this.createCubemap(SKY_EASE_RES);
+    this.skyFbo = gl.createFramebuffer()!;
 
-    const fbo = gl.createFramebuffer()!;
-    gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
-    gl.viewport(0, 0, size, size);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, this.skyFbo);
+    gl.viewport(0, 0, SKY_HI_RES, SKY_HI_RES);
     gl.disable(gl.DEPTH_TEST);
     gl.disable(gl.BLEND);
     gl.disable(gl.CULL_FACE);
@@ -271,10 +327,11 @@ export class RoomBaker {
     const uUp = gl.getUniformLocation(this.domeBakeProg, "uUp");
     const uFwd = gl.getUniformLocation(this.domeBakeProg, "uForward");
     const uSize = gl.getUniformLocation(this.domeBakeProg, "uTargetSize");
-    gl.uniform2i(uSize, size, size);
+    gl.uniform2i(uSize, SKY_HI_RES, SKY_HI_RES);
 
-    for (const f of CUBE_FACES) {
-      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, f.target, cube, 0);
+    for (let i = 0; i < CUBE_FACES.length; i++) {
+      const f = CUBE_FACES[i]!;
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, f.target, this.skyMaskCube, 0);
       gl.uniform3f(uRight, f.right[0], f.right[1], f.right[2]);
       gl.uniform3f(uUp, f.up[0], f.up[1], f.up[2]);
       gl.uniform3f(uFwd, f.fwd[0], f.fwd[1], f.fwd[2]);
@@ -283,9 +340,53 @@ export class RoomBaker {
 
     gl.bindVertexArray(null);
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-    gl.deleteFramebuffer(fbo);
-    gl.bindTexture(gl.TEXTURE_CUBE_MAP, null);
-    this.skyCube = cube;
+    this.updateSkyRgb(1, true);
+  }
+
+  /**
+   * Re-bakes the pre-lit RGB sky cubemap only when `time` changes. Uses crisp
+   * 1024x1024 in steady state and fast 256x256 while time-of-day eases.
+   */
+  updateSkyRgb(time: number, highRes: boolean): void {
+    this.ensureSkyCubes();
+    const t = Math.max(0, Math.min(2, time));
+    if (
+      Math.abs(this.lastSkyTime - t) < 1e-4 &&
+      (!highRes || this.lastSkyHiRes)
+    ) {
+      return;
+    }
+    const gl = this.gl;
+    const size = highRes ? SKY_HI_RES : SKY_EASE_RES;
+    const dst = highRes ? this.skyRgbHiCube! : this.skyRgbEaseCube!;
+
+    gl.bindFramebuffer(gl.FRAMEBUFFER, this.skyFbo);
+    gl.viewport(0, 0, size, size);
+    gl.disable(gl.DEPTH_TEST);
+    gl.disable(gl.BLEND);
+    gl.disable(gl.CULL_FACE);
+    gl.useProgram(this.domeBakeRgbProg);
+    gl.bindVertexArray(this.emptyVao);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_CUBE_MAP, this.skyMaskCube);
+    gl.uniform1i(this.uRgbMaskCube, 0);
+    gl.uniform2i(this.uRgbSize, size, size);
+    gl.uniform4f(this.uRgbLight, 0, 0, 1, t);
+
+    for (let i = 0; i < CUBE_FACES.length; i++) {
+      const f = CUBE_FACES[i]!;
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, f.target, dst, 0);
+      gl.uniform3f(this.uRgbRight, f.right[0], f.right[1], f.right[2]);
+      gl.uniform3f(this.uRgbUp, f.up[0], f.up[1], f.up[2]);
+      gl.uniform3f(this.uRgbFwd, f.fwd[0], f.fwd[1], f.fwd[2]);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+    }
+
+    gl.bindVertexArray(null);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    this.activeSkyCube = dst;
+    this.lastSkyTime = t;
+    this.lastSkyHiRes = highRes;
   }
 
   private renderBasisPass(
@@ -294,9 +395,8 @@ export class RoomBaker {
     dst: RenderTarget2D,
     scratch: RenderTarget2D,
     shade: number,
-    glow: number,
+    spillFlag: number,
     time: number,
-    filmTex: WebGLTexture,
   ): void {
     const gl = this.gl;
     const scr = WORLDS[mesh.world].screen;
@@ -310,9 +410,9 @@ export class RoomBaker {
 
     gl.useProgram(prog);
     gl.activeTexture(gl.TEXTURE0);
-    gl.bindTexture(gl.TEXTURE_2D, filmTex);
+    gl.bindTexture(gl.TEXTURE_2D, this.blackTex);
     gl.uniform1i(gl.getUniformLocation(prog, "film"), 0);
-    gl.uniform4f(gl.getUniformLocation(prog, "p.light"), shade, glow, 1.0, time);
+    gl.uniform4f(gl.getUniformLocation(prog, "p.light"), shade, spillFlag, 1.0, time);
     gl.uniform4f(
       gl.getUniformLocation(prog, "p.screen"),
       scr.center[0], scr.center[1], scr.center[2], scr.half[0],
@@ -323,11 +423,26 @@ export class RoomBaker {
       scr.angles[0], scr.angles[1], scr.angles[2], scr.half[1],
     );
 
+    // Rasterize with tiny ±0.03-texel corner jitters followed by exact (0, 0) center
+    // so every chart border texel center is covered without top-left tie misses.
+    const uJitter = gl.getUniformLocation(prog, "uBakeJitter");
+    const jx = 0.06 / dst.width;
+    const jy = 0.06 / dst.height;
+    const jitters: ReadonlyArray<[number, number]> = [
+      [jx, jy],
+      [-jx, jy],
+      [jx, -jy],
+      [-jx, -jy],
+      [0, 0],
+    ];
     gl.bindVertexArray(mesh.vao);
-    for (let i = 0; i < mesh.clusters.length; i++) {
-      const c = mesh.clusters[i]!;
-      if (!c.usesAtlas) continue;
-      gl.drawElements(gl.TRIANGLES, c.indexCount, mesh.indexType, c.indexByteOffset);
+    for (let j = 0; j < jitters.length; j++) {
+      gl.uniform2f(uJitter, jitters[j]![0], jitters[j]![1]);
+      for (let i = 0; i < mesh.clusters.length; i++) {
+        const c = mesh.clusters[i]!;
+        if (!c.usesAtlas) continue;
+        gl.drawElements(gl.TRIANGLES, c.indexCount, mesh.indexType, c.indexByteOffset);
+      }
     }
 
     // Two 1-texel dilation passes fill the 2-pixel gutters around every chart.
@@ -352,7 +467,7 @@ export class RoomBaker {
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
   }
 
-  /** Bakes static basis maps for `mesh` once on GPU using veron's shaders. */
+  /** Bakes smooth lightmap basis textures once per room inside `prepare()`. */
   bakeRoom(mesh: RoomGpuMesh): BakedRoomTextures {
     const existing = this.rooms.get(mesh.world);
     if (existing) return existing;
@@ -371,15 +486,12 @@ export class RoomBaker {
       const scratch = makeHdr();
       const b0 = makeHdr();
       const b1 = makeHdr();
-      const b2 = makeHdr();
 
-      this.renderBasisPass(mesh, this.bakeCinemaProg, b0, scratch, 0, 0, 0, this.blackTex);
-      this.renderBasisPass(mesh, this.bakeCinemaProg, b1, scratch, 1, 0, 0, this.blackTex);
-      this.renderBasisPass(mesh, this.bakeCinemaProg, b2, scratch, 0, 1, 0, this.whiteTex);
+      this.renderBasisPass(mesh, this.bakeCinemaProg, b0, scratch, 0, 0, 0);
+      this.renderBasisPass(mesh, this.bakeCinemaProg, b1, scratch, 1, 0, 0);
 
       const cinemaBase = makeLdr();
       const cinemaHouse = makeLdr();
-      const spill = makeLdr();
       const staticMap = makeLdr();
 
       gl.disable(gl.DEPTH_TEST);
@@ -392,22 +504,13 @@ export class RoomBaker {
       const uB = gl.getUniformLocation(this.packCinemaProg, "uB");
       const uMode = gl.getUniformLocation(this.packCinemaProg, "uMode");
 
-      // Pack base
       gl.bindFramebuffer(gl.FRAMEBUFFER, cinemaBase.fbo);
       gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, b0.texture); gl.uniform1i(uA, 0);
-      gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, b0.texture); gl.uniform1i(uB, 1);
+      gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, b1.texture); gl.uniform1i(uB, 1);
       gl.uniform1i(uMode, 0);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
 
-      // Pack house delta
       gl.bindFramebuffer(gl.FRAMEBUFFER, cinemaHouse.fbo);
-      gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, b1.texture); gl.uniform1i(uB, 1);
-      gl.uniform1i(uMode, 1);
-      gl.drawArrays(gl.TRIANGLES, 0, 3);
-
-      // Pack spill delta
-      gl.bindFramebuffer(gl.FRAMEBUFFER, spill.fbo);
-      gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, b2.texture); gl.uniform1i(uB, 1);
       gl.uniform1i(uMode, 1);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
 
@@ -417,9 +520,6 @@ export class RoomBaker {
       disposeRenderTarget2D(gl, scratch);
       disposeRenderTarget2D(gl, b0);
       disposeRenderTarget2D(gl, b1);
-      disposeRenderTarget2D(gl, b2);
-
-      this.configureMipmappedSampler(spill.texture);
 
       const baked: BakedRoomTextures = {
         world: mesh.world,
@@ -428,38 +528,33 @@ export class RoomBaker {
         height: h,
         cinemaBase,
         cinemaHouse,
-        spill,
         staticMap,
         lastTime: -999,
         lastShade: -999,
         hasMipmaps: false,
-        basisMipmapped: true,
       };
       this.rooms.set(mesh.world, baked);
       this.updateStaticMap(baked, 0, 0.36, true);
       return baked;
     }
 
-    // Penthouse: bake shared sky cubemap + 5 basis passes.
-    this.ensureSkyCube();
+    // Penthouse: shared sky cubemap + 4 irradiance basis passes.
+    this.ensureSkyCubes();
     const scratch = makeHdr();
     const b0 = makeHdr();
     const b1 = makeHdr();
     const b2 = makeHdr();
     const b2s = makeHdr();
-    const b2g = makeHdr();
 
-    this.renderBasisPass(mesh, this.bakePenthouseProg, b0, scratch, 0, 0, 0, this.blackTex);
-    this.renderBasisPass(mesh, this.bakePenthouseProg, b1, scratch, 0, 0, 1, this.blackTex);
-    this.renderBasisPass(mesh, this.bakePenthouseProg, b2, scratch, 0, 0, 2, this.blackTex);
-    this.renderBasisPass(mesh, this.bakePenthouseProg, b2s, scratch, 1, 0, 2, this.blackTex);
-    this.renderBasisPass(mesh, this.bakePenthouseProg, b2g, scratch, 0, 1, 2, this.whiteTex);
+    this.renderBasisPass(mesh, this.bakePenthouseProg, b0, scratch, 0, 0, 0);
+    this.renderBasisPass(mesh, this.bakePenthouseProg, b1, scratch, 0, 0, 1);
+    this.renderBasisPass(mesh, this.bakePenthouseProg, b2, scratch, 0, 0, 2);
+    this.renderBasisPass(mesh, this.bakePenthouseProg, b2s, scratch, 1, 1, 2);
 
     const day = makeLdr();
     const dusk = makeLdr();
     const night = makeLdr();
     const lamp = makeLdr();
-    const spill = makeLdr();
     const staticMap = makeLdr();
 
     gl.disable(gl.DEPTH_TEST);
@@ -477,11 +572,9 @@ export class RoomBaker {
     gl.uniform1i(gl.getUniformLocation(this.packPenthouseProg, "uB2"), 2);
     gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, b2s.texture);
     gl.uniform1i(gl.getUniformLocation(this.packPenthouseProg, "uB2s"), 3);
-    gl.activeTexture(gl.TEXTURE4); gl.bindTexture(gl.TEXTURE_2D, b2g.texture);
-    gl.uniform1i(gl.getUniformLocation(this.packPenthouseProg, "uB2g"), 4);
 
     const uSlot = gl.getUniformLocation(this.packPenthouseProg, "uSlot");
-    const slots = [day, dusk, night, lamp, spill];
+    const slots = [day, dusk, night, lamp];
     for (let s = 0; s < slots.length; s++) {
       gl.bindFramebuffer(gl.FRAMEBUFFER, slots[s]!.fbo);
       gl.uniform1i(uSlot, s);
@@ -496,11 +589,6 @@ export class RoomBaker {
     disposeRenderTarget2D(gl, b1);
     disposeRenderTarget2D(gl, b2);
     disposeRenderTarget2D(gl, b2s);
-    disposeRenderTarget2D(gl, b2g);
-
-    // Only mipmap spill during cold load; basis maps (day/dusk/night/lamp)
-    // are mipmapped lazily on the first easing frame to keep cold load <= 300 ms.
-    this.configureMipmappedSampler(spill.texture);
 
     const baked: BakedRoomTextures = {
       world: mesh.world,
@@ -511,33 +599,17 @@ export class RoomBaker {
       dusk,
       night,
       lamp,
-      spill,
       staticMap,
       lastTime: -999,
       lastShade: -999,
       hasMipmaps: false,
-      basisMipmapped: false,
     };
     this.rooms.set(mesh.world, baked);
     this.updateStaticMap(baked, 1, 0.36, true);
     return baked;
   }
 
-  /** Lazily generates mipmaps on penthouse basis textures when time-of-day eases. */
-  ensureBasisMipmaps(baked: BakedRoomTextures): void {
-    if (!baked.penthouse || baked.basisMipmapped) return;
-    if (baked.day) this.configureMipmappedSampler(baked.day.texture);
-    if (baked.dusk) this.configureMipmappedSampler(baked.dusk.texture);
-    if (baked.night) this.configureMipmappedSampler(baked.night.texture);
-    if (baked.lamp) this.configureMipmappedSampler(baked.lamp.texture);
-    baked.basisMipmapped = true;
-  }
-
-  /**
-   * Recomposites `baked.staticMap` only when `timeOfDay` or `shade` changed.
-   * Returns true if `staticMap` is up-to-date (caller can sample single staticMap);
-   * returns false when easing rapidly if caller prefers direct basis blend.
-   */
+  /** Recomposites the 1024x1024 smooth lightmap only when `time` or `shade` changes. */
   updateStaticMap(
     baked: BakedRoomTextures,
     time: number,
@@ -565,11 +637,11 @@ export class RoomBaker {
       gl.useProgram(this.compCinemaProg);
       gl.activeTexture(gl.TEXTURE0);
       gl.bindTexture(gl.TEXTURE_2D, baked.cinemaBase!.texture);
-      gl.uniform1i(gl.getUniformLocation(this.compCinemaProg, "uBase"), 0);
+      gl.uniform1i(this.uCompCinBase, 0);
       gl.activeTexture(gl.TEXTURE1);
       gl.bindTexture(gl.TEXTURE_2D, baked.cinemaHouse!.texture);
-      gl.uniform1i(gl.getUniformLocation(this.compCinemaProg, "uHouse"), 1);
-      gl.uniform1f(gl.getUniformLocation(this.compCinemaProg, "uShade"), shade);
+      gl.uniform1i(this.uCompCinHouse, 1);
+      gl.uniform1f(this.uCompCinShade, shade);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
     } else {
       const s = Math.max(0, Math.min(1, (t - 0.25) / 1.5));
@@ -577,22 +649,19 @@ export class RoomBaker {
       gl.useProgram(this.compPenthouseProg);
       gl.activeTexture(gl.TEXTURE0);
       gl.bindTexture(gl.TEXTURE_2D, baked.day!.texture);
-      gl.uniform1i(gl.getUniformLocation(this.compPenthouseProg, "uDay"), 0);
+      gl.uniform1i(this.uCompPenDay, 0);
       gl.activeTexture(gl.TEXTURE1);
       gl.bindTexture(gl.TEXTURE_2D, baked.dusk!.texture);
-      gl.uniform1i(gl.getUniformLocation(this.compPenthouseProg, "uDusk"), 1);
+      gl.uniform1i(this.uCompPenDusk, 1);
       gl.activeTexture(gl.TEXTURE2);
       gl.bindTexture(gl.TEXTURE_2D, baked.night!.texture);
-      gl.uniform1i(gl.getUniformLocation(this.compPenthouseProg, "uNight"), 2);
+      gl.uniform1i(this.uCompPenNight, 2);
       gl.activeTexture(gl.TEXTURE3);
       gl.bindTexture(gl.TEXTURE_2D, baked.lamp!.texture);
-      gl.uniform1i(gl.getUniformLocation(this.compPenthouseProg, "uLamp"), 3);
-      gl.uniform1f(gl.getUniformLocation(this.compPenthouseProg, "uTime"), t);
-      gl.uniform1f(gl.getUniformLocation(this.compPenthouseProg, "uLampExt"), lamps * (0.6 + shade));
-      gl.uniform1f(
-        gl.getUniformLocation(this.compPenthouseProg, "uLampInt"),
-        (0.28 + 0.72 * lamps) * (0.43 + shade),
-      );
+      gl.uniform1i(this.uCompPenLamp, 3);
+      gl.uniform1f(this.uCompPenTime, t);
+      gl.uniform1f(this.uCompPenLampExt, lamps * (0.6 + shade));
+      gl.uniform1f(this.uCompPenLampInt, (0.28 + 0.72 * lamps) * (0.43 + shade));
       gl.drawArrays(gl.TRIANGLES, 0, 3);
     }
 
@@ -621,15 +690,14 @@ export class RoomBaker {
       if (b.dusk) disposeRenderTarget2D(gl, b.dusk);
       if (b.night) disposeRenderTarget2D(gl, b.night);
       if (b.lamp) disposeRenderTarget2D(gl, b.lamp);
-      disposeRenderTarget2D(gl, b.spill);
       disposeRenderTarget2D(gl, b.staticMap);
     }
     this.rooms.clear();
-    if (this.skyCube) {
-      gl.deleteTexture(this.skyCube);
-      this.skyCube = null;
-    }
-    gl.deleteTexture(this.whiteTex);
+    if (this.skyMaskCube) { gl.deleteTexture(this.skyMaskCube); this.skyMaskCube = null; }
+    if (this.skyRgbHiCube) { gl.deleteTexture(this.skyRgbHiCube); this.skyRgbHiCube = null; }
+    if (this.skyRgbEaseCube) { gl.deleteTexture(this.skyRgbEaseCube); this.skyRgbEaseCube = null; }
+    if (this.skyFbo) { gl.deleteFramebuffer(this.skyFbo); this.skyFbo = null; }
+    this.activeSkyCube = null;
     gl.deleteTexture(this.blackTex);
     gl.deleteProgram(this.bakeCinemaProg);
     gl.deleteProgram(this.bakePenthouseProg);
@@ -639,5 +707,6 @@ export class RoomBaker {
     gl.deleteProgram(this.packPenthouseProg);
     gl.deleteProgram(this.compPenthouseProg);
     gl.deleteProgram(this.domeBakeProg);
+    gl.deleteProgram(this.domeBakeRgbProg);
   }
 }
