@@ -2,7 +2,8 @@
 
 Veron is a desktop environment for VR. My agent told me it was a "Wayland compositor with no monitor", but I decided it's a desktop environment.
 
-This is a vibe-coded personal project - main could break and I'm not planning for a massive open source community (though if one wants to spawn in here, I'd be happy to adapt.)
+This is a vibe-coded personal project - main could break, it could be buggy, and I'm not planning for a massive open source community (though if one wants to spawn in here, I'd be happy to adapt.)
+If you come across this and have suggestions or issues though? I'll be happy to fix or accept PRs.
 
 ![VS Code, Discord and T3 Code side by side in a window group, above the taskbar](docs/screenshot.jpg)
 
