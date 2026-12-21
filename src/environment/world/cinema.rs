@@ -6,8 +6,12 @@ const ROWS: usize = 8;
 const COLUMNS: usize = 12;
 /// The seat at the origin: row C, seat 7.
 const HOME: [usize; 2] = [2, 6];
-/// How high the eyes are above the floor of a row.
-const EYES: f32 = 1.32;
+/// How high the eyes are above the floor of a row: over the chairs in front,
+/// with room for someone who has sunk a little into theirs.
+const EYES: f32 = 1.5;
+/// How steeply the floor rises before the home row and behind it. From the
+/// last row the whole picture still clears the chairs.
+const RAKE: [f32; 2] = [0.41, 0.3];
 /// The middle of the side walls and of the rear one, and how thick all are.
 const SIDE: f32 = 5.24;
 const REAR: f32 = 6.3;
@@ -34,7 +38,7 @@ fn bays() -> impl Iterator<Item = f32> {
 /// Where a row stands: its z and its floor.
 fn row(row: usize) -> [f32; 2] {
     let z = (row as f32 - HOME[0] as f32) * 1.04;
-    [z, if row < HOME[0] { 0.41 * z } else { 0.21 * z } - EYES]
+    [z, RAKE[usize::from(row >= HOME[0])] * z - EYES]
 }
 /// Two aisles part a row's seats into three, six and three.
 fn column(col: usize) -> f32 {
@@ -137,11 +141,11 @@ fn seating(b: &mut Builder, plan: &Plan) {
             }
         }
     }
-    b.block(Carpet, [0., -2.32, 1.05], [10.5, 0.2, 10.7]);
-    b.block(Carpet, [0., -0.36, 6.], [10.5, 0.3, 0.87]);
+    b.block(Carpet, [0., -2.5, 1.05], [10.5, 0.2, 10.7]);
+    b.block(Carpet, [0., -0.07, 6.], [10.5, 0.3, 0.87]);
 }
 fn stage(b: &mut Builder) {
-    b.block(Black, [0., 0.45, MASKING], [10.5, 5.8, THICK]);
+    b.block(Black, [0., 0.35, MASKING], [10.5, 6., THICK]);
     // Scalloped velvet swags with a pair of sewn gold hems.
     for panel in -2..=2 {
         for (material, offset, height) in [
@@ -177,7 +181,7 @@ fn stage(b: &mut Builder) {
         }
     }
     let [half, middle, depth] = STAGE;
-    b.block(Leather, [0., -1.92, middle], [2. * half, 0.42, depth]);
+    b.block(Leather, [0., -2.12, middle], [2. * half, 0.82, depth]);
     b.block(Cove, [0., -1.755, -3.21], [9.9, 0.02, 0.02]);
     b.block(Brass, [0., -1.71, -3.21], [10., 0.018, 0.04]);
     for side in [-1., 1.] {
@@ -221,23 +225,23 @@ fn stage(b: &mut Builder) {
     }
 }
 fn walls(b: &mut Builder) {
-    b.block(Panel, [0., 0.45, REAR], [10.5, 5.8, THICK]);
+    b.block(Panel, [0., 0.35, REAR], [10.5, 6., THICK]);
     for side in [-1., 1.] {
-        b.block(Panel, [side * SIDE, 0.45, 1.], [THICK, 5.8, 10.6]);
+        b.block(Panel, [side * SIDE, 0.35, 1.], [THICK, 6., 10.6]);
         for z in bays() {
             for edge in [-BAY_EDGE, BAY_EDGE] {
                 let [x, wide] = PILASTER;
-                b.block(Leather, [x * side, 0.5, z + edge], [wide, 5.5, wide]);
-                b.block(Brass, [5.035 * side, 0.5, z + edge], [0.02, 5.5, 0.016]);
+                b.block(Leather, [x * side, 0.3, z + edge], [wide, 5.9, wide]);
+                b.block(Brass, [5.035 * side, 0.3, z + edge], [0.02, 5.9, 0.016]);
             }
             for k in -3..=3 {
                 b.block(
                     Fluting,
-                    [5.172 * side, 0.5, z + k as f32 * 0.21],
-                    [0.06, 5.5, 0.035],
+                    [5.172 * side, 0.3, z + k as f32 * 0.21],
+                    [0.06, 5.9, 0.035],
                 );
             }
-            let y = 1.08 + 0.12 * z;
+            let y = 1.08 + 0.2 * z;
             b.block(Brass, [side * 5.04, y, z], [0.25, 0.92, 0.18]);
             for i in -1..=1 {
                 b.block(

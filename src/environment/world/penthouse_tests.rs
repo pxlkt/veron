@@ -11,7 +11,7 @@ use crate::{
     vulkan::{Raster, Texture, Viewport},
 };
 #[test]
-fn every_seat_leaves_room_for_a_head_and_the_penthouse_ones_see_it_all() {
+fn every_seat_leaves_room_for_a_head_and_sees_the_whole_picture() {
     use crate::geom::{cross, dot};
     let sub = |a: Point, b: Point| -> Point { std::array::from_fn(|i| a[i] - b[i]) };
     for room in World::ALL {
@@ -20,12 +20,14 @@ fn every_seat_leaves_room_for_a_head_and_the_penthouse_ones_see_it_all() {
         let [w, h] = screen.half;
         for (i, seat) in room.plan().seats.iter().enumerate() {
             let targets = [[0., 0.], [-w, -h], [-w, h], [w, -h], [w, h]];
-            // In the cinema whoever sits in front may cover some of it.
             let rays = (targets.into_iter())
-                .filter(|_| room.in_penthouse())
                 .map(|[x, y]| sub(Pose(screen.pose()).apply([x, y, 0.]), seat.eye));
+            // Behind the head there is more: it goes back as they lean.
+            let behind = Pose(room.seat_frame(i)).axis(2);
+            let slack = if room.in_penthouse() { 0.33 } else { 0.16 };
             let rays: Vec<_> = rays
                 .chain([
+                    behind.map(|v| v * slack),
                     [0., -0.16, 0.],
                     [0., 0.16, 0.],
                     [0.16, 0., 0.],
@@ -34,7 +36,11 @@ fn every_seat_leaves_room_for_a_head_and_the_penthouse_ones_see_it_all() {
                     [0., 0., 0.16],
                 ])
                 .collect();
-            for triangle in mesh.indices.as_chunks::<3>().0 {
+            for (k, triangle) in mesh.indices.as_chunks::<3>().0.iter().enumerate() {
+                // From the ends of a cinema's front rows its curtains cover
+                // a corner. Chairs never do.
+                let chair = |c: &std::ops::Range<u32>| c.contains(&(k as u32 * 3));
+                let all = room.in_penthouse() || mesh.chairs.iter().any(chair);
                 let [a, b, c] = triangle.map(|k| {
                     let [x, y, z, ..] = mesh.vertices[k as usize];
                     sub([x, y, z], seat.eye)
@@ -56,7 +62,7 @@ fn every_seat_leaves_room_for_a_head_and_the_penthouse_ones_see_it_all() {
                     let y = dot(cross(u, p), normal);
                     x < 0. || y < 0. || x + y > dot(normal, normal)
                 };
-                for &ray in &rays {
+                for &ray in &rays[if all { 0 } else { targets.len() }..] {
                     assert!(
                         clear(ray),
                         "{room:?} seat {i} blocked along {ray:?} by {a:?} {b:?} {c:?}"

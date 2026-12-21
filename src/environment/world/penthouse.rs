@@ -19,8 +19,8 @@ const WIDTH: f32 = 1.08;
 const FOOT: f32 = 1.74;
 const HEAD: f32 = 0.44;
 /// A lounger stands this far back from the eyes of whoever lies in it, which
-/// leaves room for their head before its rest.
-const BEHIND: f32 = 0.2;
+/// leaves room for their head well before its rest.
+const BEHIND: f32 = 0.42;
 pub(super) fn plan() -> Plan {
     let seats = (-1..=1)
         .map(|i| {

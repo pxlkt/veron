@@ -6,7 +6,12 @@ const BACK: f32 = 11.;
 const SOFA: f32 = -3.35;
 const BAY: f32 = 7.15;
 const BED: f32 = 4.5;
-const EYE: Point = [BED, -0.06, 10.08];
+const EYE: Point = [BED, -0.06, 9.93];
+/// The middle of the pillows, behind the eyes of whoever lies on them.
+const PILLOW: f32 = 10.08;
+/// The eyes on the sofa are this far before its middle, clear of the cushion
+/// at their back.
+const FORWARD: f32 = 0.48;
 const RISE: f32 = 2.1;
 const REACH: f32 = 0.606;
 pub(in crate::environment::world) fn canopy() -> Screen {
@@ -42,7 +47,7 @@ pub(in crate::environment::world) fn living() -> Plan {
                 Seat {
                     row: 'A',
                     number: i + 1,
-                    eye: [SOFA - 0.265, 0.21, z],
+                    eye: [SOFA - FORWARD, 0.21, z],
                     shape: rect(SOFA - 0.17, z, 0.53, 0.465),
                 }
             })
@@ -61,7 +66,7 @@ pub(in crate::environment::world) fn bedroom() -> Plan {
                     row: 'A',
                     number: i + 1,
                     eye: [x, EYE[1], EYE[2]],
-                    shape: rect(x, EYE[2], 0.35, 0.37),
+                    shape: rect(x, PILLOW, 0.35, 0.37),
                 }
             })
             .collect(),
@@ -213,7 +218,7 @@ fn suite(b: &mut Builder, world: World) {
         bedding(
             b,
             Pillow,
-            [seat.eye[0], -0.327, EYE[2]],
+            [seat.eye[0], -0.327, PILLOW],
             [0.70, 0.148, 0.74],
             0.073,
             0.,
@@ -221,7 +226,7 @@ fn suite(b: &mut Builder, world: World) {
         bedding(
             b,
             Mist,
-            [seat.eye[0], -0.326, EYE[2]],
+            [seat.eye[0], -0.326, PILLOW],
             [0.706, 0.012, 0.748],
             0.005,
             0.,
