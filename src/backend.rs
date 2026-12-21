@@ -178,18 +178,27 @@ impl Backend {
         let Some(panel) = self.panels.get_mut(&id) else {
             return Ok(false);
         };
-        if panel.revision == w.revision || !panel.surface.texture.ready()? {
+        if panel.revision == w.revision {
             return Ok(false);
         }
-        let size = w.size();
-        if panel.surface.texture.size != size {
-            panel.surface.texture = Texture::new(&self.gpu, size)?;
+        let texture = &mut panel.surface.texture;
+        let mut compose = || -> Result<()> {
+            if !texture.ready()? {
+                return Ok(());
+            }
+            let size = w.size();
+            if texture.size != size {
+                *texture = Texture::new(&self.gpu, size)?
+            }
+            texture.compose(&w.layers, w.bounds.loc, imports)?;
+            panel.revision = w.revision;
+            Ok(())
+        };
+        // As in `render`: what a client gets wrong ends nothing but its picture.
+        isolate(compose(), &format!("window {id}"))?;
+        if panel.revision != w.revision {
+            return Ok(false);
         }
-        panel
-            .surface
-            .texture
-            .compose(&w.layers, w.bounds.loc, imports)?;
-        panel.revision = w.revision;
         #[cfg(test)]
         if let Some(tag) = buffer_tag(w) {
             panel.tag = tag;

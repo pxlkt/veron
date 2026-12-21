@@ -499,20 +499,20 @@ brings it in and out.
 ## Integration
 
 - src/main.rs dispatches Wayland and calloop, polls input and renders.
-  src/pace.rs tracks the headset's beat clock and starts each compositor
-  frame so that it ends just before the headset asks for its next picture,
-  keeping spare margin only as wide as the clock's observed waver; apps see
-  a display with the headset's refresh rate (60 Hz without a headset). The
-  presenter takes the scene only once the headset has asked. Between ticks
-  the loop waits on Wayland and DMA-BUF fence readiness so the theater
-  screen's frame callback can be held until just early enough for that
-  client's recent render and fence time (with fast fallback after an
-  overrun), and a late theater-screen commit or fence arriving right before
-  the beat is still composed and published in time. At 90 Hz a vsynced game
-  then sees about 7 ms of added lag from button press to presenter on steady
-  frames (close to the 5.6 ms half-frame floor). src/layout.rs owns group transitions and src/ui builds one frame of
-  surface descriptions for rendering and picking. src/chrome.rs declares
-  the window controls and their local hit regions.
+  src/pace.rs tracks the headset's beat clock and starts each compositor frame
+  so that it ends just before the headset asks for its next picture, keeping
+  spare margin only as wide as the clock's observed waver; apps see a display
+  with the headset's refresh rate (60 Hz without a headset). The presenter
+  takes the scene only once the headset has asked. Between ticks the loop
+  waits on Wayland and DMA-BUF fence readiness so the theater screen's frame
+  callback can be held until just early enough for that client's recent render
+  and fence time (with fast fallback after an overrun), and a late
+  theater-screen commit or fence arriving right before the beat is still
+  composed and published in time. At 90 Hz a vsynced game then sees about 7 ms
+  of added lag from button press to presenter on steady frames (close to the
+  5.6 ms half-frame floor). src/layout.rs owns group transitions and src/ui
+  builds one frame of surface descriptions for rendering and picking.
+  src/chrome.rs declares the window controls and their local hit regions.
 - src/ui/shell has one module per shell surface. Each draws a `Canvas`
   display list in mockup pixels, where a button registers the rectangle it
   paints. src/ui/shell/services.rs is the typed protocol to the companion,
@@ -524,12 +524,12 @@ brings it in and out.
   picture, and the sound is that of the PipeWire source on the same hardware,
   about 0.1 s behind. Dictation does not mute it as it does microphones.
 - src/gamepad holds game mode's mapping table, knock detector and rumble
-  bookkeeping, and the uinput device; src/ui/shell/game.rs is the mode and
-  the dialog. The pad has a thread of its own (src/gamepad/player.rs), which
-  reads the controllers every 2 ms, also refreshes them immediately before
-  the theater screen's frame callback fires, and answers the game's rumble
-  requests at once, so none of it waits for a compositor tick. `Controllers` in src/input.rs lets it
-  and the desktop read one at a time.
+  bookkeeping, and the uinput device; src/ui/shell/game.rs is the mode and the
+  dialog. The pad has a thread of its own (src/gamepad/player.rs), which reads
+  the controllers every 2 ms, also refreshes them immediately before the
+  theater screen's frame callback fires, and answers the game's rumble
+  requests at once, so none of it waits for a compositor tick. `Controllers`
+  in src/input.rs lets it and the desktop read one at a time.
 - src/dictation runs speech recognition in a second process of the same
   binary (`veron --dictation-worker`), so model loading and inference stay
   off the frame thread and a fault in the native engine cannot take the
