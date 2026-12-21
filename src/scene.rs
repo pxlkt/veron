@@ -109,6 +109,9 @@ pub struct Scene {
     /// Where each hand pointed when the beams were worked out.
     pub aims: [Option<Matrix>; 2],
     pub at: Instant,
+    /// Tag copied from the theater screen's composed buffer, for lag tests.
+    #[cfg(test)]
+    pub screen_tag: u64,
 }
 impl Scene {
     /// The environment's clock now.
@@ -445,6 +448,7 @@ pub mod tests {
             beams: [None; 2],
             aims: [None; 2],
             at: Instant::now(),
+            screen_tag: 0,
         }
     }
     fn brightness(rgba: &[u8]) -> f64 {

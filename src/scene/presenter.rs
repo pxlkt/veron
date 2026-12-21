@@ -20,6 +20,12 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// Lag measurement hook: records `(taken_at, screen_tag)` on each beat.
+#[cfg(test)]
+pub static RECORDING: AtomicBool = AtomicBool::new(false);
+#[cfg(test)]
+pub static PRESENTED: Mutex<Vec<(Instant, u64)>> = Mutex::new(Vec::new());
+
 /// Textures per eye. SteamVR is still reading the one just submitted while
 /// the next is drawn.
 const RING: usize = 3;
@@ -171,6 +177,13 @@ impl Stage {
                 std::thread::sleep(IDLE);
                 continue;
             };
+            #[cfg(test)]
+            if RECORDING.load(Ordering::Relaxed) {
+                PRESENTED
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .push((Instant::now(), scene.screen_tag));
+            }
             // Over the dashboard SteamVR draws its own controllers.
             let props = if vr.draws_controllers() {
                 models.props(vr, gpu, &frame.controllers)

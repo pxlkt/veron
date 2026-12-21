@@ -24,9 +24,27 @@ fn films(panels: &BTreeMap<Id, Panel>) -> BTreeMap<Id, &Texture> {
         .map(|(&id, p)| (id, &p.surface.texture))
         .collect()
 }
+/// Read the 8-byte test tag from a window's first shm buffer, if it is one.
+#[cfg(test)]
+fn buffer_tag(w: &crate::registry::Window) -> Option<u64> {
+    let layer = w.layers.first()?;
+    let mut tag = None;
+    let _ = smithay::wayland::shm::with_buffer_contents(&layer.buffer, |ptr, len, data| {
+        let off = data.offset as usize;
+        if off + 8 <= len {
+            let mut bytes = [0u8; 8];
+            // SAFETY: `ptr` is valid for `len` bytes and `off + 8 <= len`.
+            unsafe { std::ptr::copy_nonoverlapping(ptr.add(off), bytes.as_mut_ptr(), 8) };
+            tag = Some(u64::from_ne_bytes(bytes));
+        }
+    });
+    tag
+}
 struct Panel {
     surface: Surface,
     revision: u64,
+    #[cfg(test)]
+    tag: u64,
 }
 pub struct Backend {
     panels: BTreeMap<Id, Panel>,
@@ -40,8 +58,9 @@ pub struct Backend {
     lighting: Lighting,
     film: Film,
     panorama: Texture,
-    /// The scene as last described.
+    /// The scene as last described, and the sky it was built with.
     scene: Option<Arc<Scene>>,
+    last_sky: Option<Sky>,
     /// Screenshots that could not be started, to report like the rest.
     spoiled: Vec<anyhow::Error>,
 }
@@ -73,6 +92,7 @@ impl Backend {
             film: Film::new(&gpu)?,
             panorama: Texture::new(&gpu, panorama)?,
             scene: None,
+            last_sky: None,
             spoiled: vec![],
             gpu,
         })
@@ -100,6 +120,8 @@ impl Backend {
                     std::collections::btree_map::Entry::Vacant(e) => e.insert(Panel {
                         surface: Surface::new(&self.gpu, size)?,
                         revision: 0,
+                        #[cfg(test)]
+                        tag: 0,
                     }),
                 };
                 let surface = &mut panel.surface;
@@ -111,7 +133,11 @@ impl Backend {
                         surface.texture = Texture::new(&self.gpu, size)?
                     }
                     surface.texture.compose(&w.layers, w.bounds.loc, imports)?;
-                    panel.revision = w.revision
+                    panel.revision = w.revision;
+                    #[cfg(test)]
+                    if let Some(tag) = buffer_tag(w) {
+                        panel.tag = tag;
+                    }
                 }
                 Ok(())
             };
@@ -129,12 +155,51 @@ impl Backend {
             generation: self.lighting.generation,
         };
         self.ui.render(r, &self.gpu, &backdrop)?;
+        self.last_sky = Some(sky);
         let scene = Arc::new(self.scene(r, sky)?);
         if let Some(h) = &self.headset {
             h.show(scene.clone())
         }
         self.scene = Some(scene);
         Ok(())
+    }
+    /// Compose only a late theater-screen update and publish a new scene
+    /// before the headset's beat arrives.
+    pub fn catch_up(&mut self, r: &Registry, imports: &crate::vulkan::Imports) -> Result<bool> {
+        let Some(id) = r.desktop.shell.theater.screen else {
+            return Ok(false);
+        };
+        let (Some(w), Some(sky)) = (r.windows.get(&id), self.last_sky) else {
+            return Ok(false);
+        };
+        if !w.visible() {
+            return Ok(false);
+        }
+        let Some(panel) = self.panels.get_mut(&id) else {
+            return Ok(false);
+        };
+        if panel.revision == w.revision || !panel.surface.texture.ready()? {
+            return Ok(false);
+        }
+        let size = w.size();
+        if panel.surface.texture.size != size {
+            panel.surface.texture = Texture::new(&self.gpu, size)?;
+        }
+        panel
+            .surface
+            .texture
+            .compose(&w.layers, w.bounds.loc, imports)?;
+        panel.revision = w.revision;
+        #[cfg(test)]
+        if let Some(tag) = buffer_tag(w) {
+            panel.tag = tag;
+        }
+        let scene = Arc::new(self.scene(r, sky)?);
+        if let Some(h) = &self.headset {
+            h.show(scene.clone())
+        }
+        self.scene = Some(scene);
+        Ok(true)
     }
     /// The world as this frame leaves it.
     fn scene(&mut self, r: &Registry, sky: Sky) -> Result<Scene> {
@@ -171,6 +236,13 @@ impl Backend {
             beams: d.beams.map(|b| b.map(|(ray, length)| Beam { ray, length })),
             aims: d.aims,
             at: Instant::now(),
+            #[cfg(test)]
+            screen_tag: d
+                .shell
+                .theater
+                .screen
+                .and_then(|id| self.panels.get(&id))
+                .map_or(0, |p| p.tag),
         })
     }
     /// Start a screenshot of the scene this frame described, as the left

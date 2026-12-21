@@ -7,7 +7,7 @@ pub mod rumble;
 pub mod tap;
 pub mod uinput;
 use anyhow::Result;
-use std::time::Duration;
+use std::os::fd::BorrowedFd;
 
 /// The virtual pad a game reads. `uinput::Device` is the real one.
 pub trait Device: Send {
@@ -16,10 +16,10 @@ pub trait Device: Send {
     /// Serve the game's rumble requests and give each motor's strength at
     /// `now`, in seconds: left (strong) and right (weak), 0 to 1.
     fn rumble(&mut self, now: f32) -> Result<[f32; 2]>;
-    /// Sleep this long, or until the game has a request for `rumble`.
-    fn wait(&mut self, longest: Duration) -> Result<()> {
-        std::thread::sleep(longest);
-        Ok(())
+    /// File descriptor that becomes readable when a rumble request waits, if
+    /// any.
+    fn fd(&self) -> Option<BorrowedFd<'_>> {
+        None
     }
 }
 

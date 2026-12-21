@@ -105,6 +105,15 @@ impl Game {
     pub fn playing(&self) -> bool {
         self.on() && !self.explaining && !self.closing
     }
+    /// Ask the pad thread to poll the controllers right now, before the game
+    /// starts its next frame.
+    pub fn refresh_pad(&self) {
+        if self.playing()
+            && let Some(pad) = &self.pad
+        {
+            pad.refresh()
+        }
+    }
     /// Take up whether the dialog has been read before.
     pub fn load(&mut self, path: PathBuf) {
         self.known = std::fs::read(&path)

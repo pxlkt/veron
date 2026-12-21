@@ -14,6 +14,8 @@ mod hold;
 mod host;
 mod icons;
 mod input;
+#[cfg(test)]
+mod lag;
 mod layout;
 mod link;
 mod pace;
@@ -28,7 +30,7 @@ mod x11;
 use anyhow::{Result, ensure};
 use smithay::reexports::wayland_server::{Display, ListeningSocket};
 use std::{
-    os::unix::process::CommandExt,
+    os::{fd::AsRawFd, unix::process::CommandExt},
     process::Command,
     sync::Arc,
     time::{Duration, Instant},
@@ -124,6 +126,7 @@ fn main() -> Result<()> {
         .transpose()?;
     let start = Instant::now();
     let mut pace = pace::Pace::default();
+    let mut screen = pace::ScreenPace::default();
     while running.load(std::sync::atomic::Ordering::Relaxed) {
         let tick = Instant::now();
         for (request, reply) in control.iter().flat_map(|c| c.requests()) {
@@ -148,12 +151,7 @@ fn main() -> Result<()> {
         {
             child = None;
         }
-        let next = if headless || app.present {
-            pace.next(tick, Instant::now(), app.beat())
-        } else {
-            tick + AWAY
-        };
-        std::thread::sleep(next.saturating_duration_since(Instant::now()));
+        app.wait_between_ticks(start, tick, &mut pace, &mut screen, headless)?;
     }
     Ok(())
 }
@@ -270,5 +268,149 @@ impl App {
         s.finish_frame(time);
         self.display.flush_clients()?;
         Ok(())
+    }
+    /// Send the theater screen's held frame callbacks right after refreshing
+    /// the game pad so the client wakes up with fresh controller input.
+    fn release_screen(
+        &mut self,
+        start: Instant,
+        screen: &mut pace::ScreenPace,
+        period: Duration,
+    ) -> Result<()> {
+        self.server.registry.desktop.shell.game.refresh_pad();
+        let now = Instant::now();
+        self.server.finish_screen(start.elapsed().as_millis() as _);
+        self.display.flush_clients()?;
+        screen.on_sent(now, period);
+        Ok(())
+    }
+    /// Wait until the next compositor tick while waking promptly for Wayland
+    /// commits, DMA-BUF writer fences, and the theater screen's scheduled frame
+    /// callback.
+    fn wait_between_ticks(
+        &mut self,
+        start: Instant,
+        tick: Instant,
+        pace: &mut pace::Pace,
+        screen: &mut pace::ScreenPace,
+        headless: bool,
+    ) -> Result<()> {
+        let done = Instant::now();
+        let active = headless || self.present;
+        let plan = if active {
+            pace.plan(tick, done, self.beat())
+        } else {
+            pace::Plan {
+                next_tick: tick + AWAY,
+                current_beat: None,
+                target_beat: None,
+                period: pace::FRAME,
+                lead: Duration::ZERO,
+            }
+        };
+        let screen_id = self
+            .server
+            .registry
+            .desktop
+            .shell
+            .theater
+            .screen
+            .filter(|_| self.server.registry.desktop.shell.theater.active());
+        let hold = !headless && self.present && plan.target_beat.is_some() && screen_id.is_some();
+        let changed = screen.sync(screen_id.filter(|_| hold));
+        self.server.hold_screen_callbacks = hold;
+        if !hold || changed {
+            if !hold {
+                screen.reset();
+            }
+            if self.server.has_screen_callbacks() {
+                self.server.finish_screen(start.elapsed().as_millis() as _);
+                self.display.flush_clients()?;
+            }
+            self.server.screen_commit = None;
+            std::thread::sleep(plan.next_tick.saturating_duration_since(Instant::now()));
+            return Ok(());
+        }
+        if let Some((at, has_buf, has_cb)) = self.server.screen_commit.take() {
+            screen.on_commit(at, has_buf, has_cb, &plan);
+        }
+        if self.server.has_screen_callbacks() {
+            let now = Instant::now();
+            screen.ensure_scheduled(now, &plan);
+            if screen.due(now) {
+                self.release_screen(start, screen, plan.period)?;
+            }
+        }
+        loop {
+            let now = Instant::now();
+            if now >= plan.next_tick {
+                return Ok(());
+            }
+            let mut deadline = plan.next_tick;
+            if self.server.has_screen_callbacks()
+                && let Some(rel) = screen.next_release()
+            {
+                deadline = deadline.min(rel);
+            }
+            let wait = deadline.saturating_duration_since(now);
+            let mut fds = [
+                libc::pollfd {
+                    fd: self.display.backend().poll_fd().as_raw_fd(),
+                    events: libc::POLLIN,
+                    revents: 0,
+                },
+                libc::pollfd {
+                    fd: self.events.as_raw_fd(),
+                    events: libc::POLLIN,
+                    revents: 0,
+                },
+            ];
+            let ts = libc::timespec {
+                tv_sec: wait.as_secs() as libc::time_t,
+                tv_nsec: wait.subsec_nanos() as libc::c_long,
+            };
+            // SAFETY: both fds live for the duration of `self` and `ts` is valid.
+            let rc = unsafe { libc::ppoll(fds.as_mut_ptr(), 2, &ts, std::ptr::null()) };
+            if rc < 0 {
+                let err = std::io::Error::last_os_error();
+                if err.kind() != std::io::ErrorKind::Interrupted {
+                    return Err(err.into());
+                }
+            } else if rc > 0 {
+                if fds[1].revents != 0 {
+                    self.events.dispatch(Duration::ZERO, &mut self.server)?;
+                }
+                if fds[0].revents != 0 {
+                    self.display.dispatch_clients(&mut self.server)?;
+                }
+                self.display.flush_clients()?;
+                if let Some((at, has_buf, has_cb)) = self.server.screen_commit.take() {
+                    // Late commit or fence before the beat: compose just the
+                    // theater screen so this beat still gets a new picture.
+                    if has_buf
+                        && let Some(cur) = plan.current_beat
+                        && screen.needs_catchup(cur, plan.period)
+                        && at + pace::CATCHUP_CUTOFF < cur
+                        && self.beat().is_none_or(|b| b.at + plan.period / 2 < cur)
+                    {
+                        self.server.refresh();
+                        if self
+                            .backend
+                            .catch_up(&self.server.registry, &self.server.imports)?
+                        {
+                            screen.mark_satisfied(cur);
+                        }
+                    }
+                    screen.on_commit(at, has_buf, has_cb, &plan);
+                }
+            }
+            if self.server.has_screen_callbacks() {
+                let now = Instant::now();
+                screen.ensure_scheduled(now, &plan);
+                if screen.due(now) {
+                    self.release_screen(start, screen, plan.period)?;
+                }
+            }
+        }
     }
 }

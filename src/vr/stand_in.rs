@@ -25,6 +25,8 @@ pub struct Steam {
     pub settings: std::collections::BTreeMap<String, f32>,
     /// The right hand's laser, and whether its trigger is down.
     pub hand: Option<(Matrix, bool)>,
+    /// The A button in game mode.
+    pub game_a: bool,
 }
 static STEAM: Mutex<Steam> = Mutex::new(Steam {
     server: None,
@@ -35,6 +37,7 @@ static STEAM: Mutex<Steam> = Mutex::new(Steam {
     passthrough: false,
     settings: std::collections::BTreeMap::new(),
     hand: None,
+    game_a: false,
 });
 pub fn steam() -> MutexGuard<'static, Steam> {
     STEAM.lock().unwrap_or_else(PoisonError::into_inner)
@@ -117,6 +120,7 @@ unsafe extern "C" fn interface(name: *const c_char, error: *mut EVRInitError) ->
             GetProjectionRaw: Some(projection),
             GetEyeToHeadTransform: Some(eye),
             GetTrackedDeviceClass: Some(class),
+            GetFloatTrackedDeviceProperty: Some(float_property),
             GetBoolTrackedDeviceProperty: Some(property),
             ..Default::default()
         })
@@ -170,7 +174,18 @@ unsafe extern "C" fn wait(
     _: u32,
 ) -> EVRCompositorError {
     used();
-    std::thread::sleep(std::time::Duration::from_millis(8));
+    static ZERO: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    let zero = *ZERO.get_or_init(std::time::Instant::now);
+    let period = 1. / 90.;
+    let beat = (zero.elapsed().as_secs_f64() / period).floor() + 1.;
+    let target = zero + std::time::Duration::from_secs_f64(beat * period);
+    let margin = std::time::Duration::from_micros(300);
+    if let Some(nap) = target.checked_duration_since(std::time::Instant::now() + margin) {
+        std::thread::sleep(nap);
+    }
+    while std::time::Instant::now() < target {
+        std::hint::spin_loop();
+    }
     unsafe { *poses = head() };
     0
 }
@@ -274,6 +289,20 @@ unsafe extern "C" fn class(_: TrackedDeviceIndex_t) -> ETrackedDeviceClass {
     used();
     ETrackedDeviceClass_TrackedDeviceClass_Invalid
 }
+unsafe extern "C" fn float_property(
+    _: TrackedDeviceIndex_t,
+    prop: ETrackedDeviceProperty,
+    error: *mut ETrackedPropertyError,
+) -> f32 {
+    used();
+    if prop == ETrackedDeviceProperty_Prop_DisplayFrequency_Float {
+        unsafe { *error = 0 };
+        90.
+    } else {
+        unsafe { *error = ETrackedPropertyError_TrackedProp_UnknownProperty };
+        0.
+    }
+}
 unsafe extern "C" fn property(
     _: TrackedDeviceIndex_t,
     _: ETrackedDeviceProperty,
@@ -328,16 +357,19 @@ unsafe extern "C" fn manifest(_: *mut c_char) -> EVRInputError {
     used();
     0
 }
-/// The handles that matter: the right hand, its laser and the trigger.
+/// The handles that matter: the right hand, its laser, the trigger, and
+/// game mode's A button.
 const RIGHT: u64 = 2;
 const LASER: u64 = 3;
 const TRIGGER: u64 = 4;
+const GAME_A: u64 = 5;
 unsafe extern "C" fn handle(name: *mut c_char, to: *mut u64) -> EVRInputError {
     used();
     let handle = match unsafe { std::ffi::CStr::from_ptr(name) }.to_bytes() {
         b"/user/hand/right" => RIGHT,
         b"/actions/desktop/in/right" => LASER,
         b"/actions/desktop/in/click" => TRIGGER,
+        b"/actions/game/in/a" => GAME_A,
         _ => 1,
     };
     unsafe { *to = handle };
@@ -389,7 +421,12 @@ unsafe extern "C" fn digital(
     hand: u64,
 ) -> EVRInputError {
     used();
-    let down = steam().hand.is_some_and(|(_, down)| down);
-    unsafe { ((*to).bActive, (*to).bState) = (true, down && action == TRIGGER && hand == RIGHT) };
+    let state = if action == GAME_A {
+        steam().game_a
+    } else {
+        let down = steam().hand.is_some_and(|(_, down)| down);
+        down && action == TRIGGER && hand == RIGHT
+    };
+    unsafe { ((*to).bActive, (*to).bState) = (true, state) };
     0
 }

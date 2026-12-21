@@ -31,7 +31,10 @@ use smithay::{
     wayland::{buffer::BufferHandler, compositor::*, output::OutputHandler, shell::xdg::*, shm::*},
 };
 use smithay::{delegate_data_device, wayland::selection::data_device::*};
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 /// Key repeat, as clients are told it: the delay in milliseconds before a
 /// held key repeats, then repeats per second.
@@ -72,6 +75,13 @@ pub struct Server {
     seats: SeatState<Self>,
     output: Output,
     callbacks: Vec<WlCallback>,
+    /// Callbacks held for the theater screen's window until its scheduled release.
+    screen_callbacks: Vec<WlCallback>,
+    /// Whether theater-screen callbacks are paced separately from other windows.
+    pub hold_screen_callbacks: bool,
+    /// Latest commit from the theater screen: when it became ready, whether it
+    /// carried a new buffer, and whether it carried a frame callback.
+    pub screen_commit: Option<(Instant, bool, bool)>,
 }
 /// The one mode of the display that apps see. Its rate is in millihertz,
 /// rounded to a hundredth of a hertz so 60 is not told as 59.999.
@@ -142,6 +152,9 @@ impl Server {
             output,
             seats,
             callbacks: vec![],
+            screen_callbacks: vec![],
+            hold_screen_callbacks: false,
+            screen_commit: None,
         })
     }
     /// Tell apps that a picture is shown for this long, if it is news.
@@ -157,6 +170,38 @@ impl Server {
         for cb in self.callbacks.drain(..) {
             if cb.is_alive() {
                 cb.done(time)
+            }
+        }
+        if !self.hold_screen_callbacks {
+            self.finish_screen(time);
+        }
+    }
+    pub fn has_screen_callbacks(&self) -> bool {
+        !self.screen_callbacks.is_empty()
+    }
+    pub fn finish_screen(&mut self, time: u32) {
+        for cb in self.screen_callbacks.drain(..) {
+            if cb.is_alive() {
+                cb.done(time)
+            }
+        }
+    }
+    /// Whether `s` is the theater screen's window surface or a subsurface of it.
+    fn is_theater_screen(&self, s: &WlSurface) -> bool {
+        let Some(id) = self.registry.desktop.shell.theater.screen else {
+            return false;
+        };
+        let Some(root) = self.registry.windows.get(&id).map(|w| &w.surface) else {
+            return false;
+        };
+        let mut cur = s.clone();
+        loop {
+            if cur == *root {
+                return true;
+            }
+            match get_parent(&cur) {
+                Some(parent) => cur = parent,
+                None => return false,
             }
         }
     }
@@ -213,11 +258,18 @@ impl CompositorHandler for Server {
         })
     }
     fn commit(&mut self, s: &WlSurface) {
+        let has_buffer = with_states(s, |a| {
+            matches!(
+                a.cached_state.get::<SurfaceAttributes>().current().buffer,
+                Some(BufferAssignment::NewBuffer(_))
+            )
+        });
         on_commit_buffer_handler::<Self>(s);
         self.popups.commit(s);
         self.output.enter(s);
-        with_states(s, |a| {
-            self.callbacks.append(
+        let screen = self.is_theater_screen(s);
+        let mut cbs = with_states(s, |a| {
+            std::mem::take(
                 &mut a
                     .cached_state
                     .get::<SurfaceAttributes>()
@@ -225,6 +277,20 @@ impl CompositorHandler for Server {
                     .frame_callbacks,
             )
         });
+        let had_cb = !cbs.is_empty();
+        if screen {
+            let (prev_buf, prev_cb) = self
+                .screen_commit
+                .map_or((false, false), |(_, b, c)| (b, c));
+            self.screen_commit = Some((Instant::now(), prev_buf || has_buffer, prev_cb || had_cb));
+            if self.hold_screen_callbacks {
+                self.screen_callbacks.append(&mut cbs);
+            } else {
+                self.callbacks.append(&mut cbs);
+            }
+        } else {
+            self.callbacks.append(&mut cbs);
+        }
         if let Some(t) = self
             .shell
             .toplevel_surfaces()
