@@ -28,6 +28,7 @@ from discord import Discord
 from media import Media
 from microphones import Microphones
 from notices import Notices
+from sharing import Sharing
 from steam import Steam
 from t3 import Threads
 
@@ -93,6 +94,7 @@ def main():
         notices = Notices(emit)
     except GLib.Error as error:
         print("notifications:", error, file=sys.stderr)
+    sharing = bus and Sharing(bus, emit)
     media = Media(bus, emit)
     discord = Discord(emit)
     threads = Threads(emit)
@@ -126,6 +128,8 @@ def main():
         "dictating": microphones.dictating,
         "capture": captures.show,
         "games": lambda arg: steam.tell(),
+        "shared": lambda arg: sharing.shared(arg),
+        "unshared": lambda number: sharing.unshared(number),
         "play": lambda arg: steam.play(arg["id"], arg["anyway"]),
     }
 

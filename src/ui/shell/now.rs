@@ -1,5 +1,5 @@
 //! The now bar: pills just below the taskbar, one for each thing going on.
-//! What is on the theater screen, a call in Discord, threads in T3 Code, and
+//! What is on the theater screen, windows shown to other apps, a call in Discord, threads in T3 Code, and
 //! whatever else plays. With nothing going on there is no bar. Discord and
 //! T3 Code are let in and turned off in the control panel.
 use super::{
@@ -45,6 +45,13 @@ enum View {
         player: Option<Player>,
         cinema: services::Cinema,
     },
+    /// A window that an app is shown.
+    Share {
+        id: u32,
+        icon: String,
+        title: String,
+        to: String,
+    },
     Call(Call),
     Threads(Threads),
     Player(Player),
@@ -54,6 +61,7 @@ impl View {
     fn key(&self) -> String {
         match self {
             Self::Screen { .. } => format!("{KEY}screen"),
+            Self::Share { id, .. } => format!("{KEY}share.{id}"),
             Self::Call(_) => format!("{KEY}call"),
             Self::Threads(..) => format!("{KEY}threads"),
             Self::Player(p) => format!("{KEY}player.{}", p.id),
@@ -158,6 +166,17 @@ fn going_on(r: &Registry) -> Vec<View> {
             player: s.now.players.iter().find(|p| p.screen).cloned(),
             cinema: s.theater.cinema.clone(),
         })
+    }
+    for share in s.share.shown() {
+        if let Some(w) = r.windows.get(&share.window) {
+            let (icon, title) = chrome::label(w);
+            out.push(View::Share {
+                id: share.id,
+                icon,
+                title,
+                to: share.to.clone(),
+            })
+        }
     }
     let (call, threads) = (&s.now.call, &s.now.threads);
     if s.now.shown.calls && call.state == Access::Live {
@@ -455,6 +474,16 @@ impl View {
                 };
                 row.lines(116., title.clone(), note.clone(), played(p));
                 transport(&mut row, p)
+            }
+            Self::Share {
+                id,
+                icon,
+                title,
+                to,
+            } => {
+                row.icon(icon.clone());
+                row.lines(124., title.clone(), format!("Shared with {to}"), None);
+                row.words(50., RED, Ink::Bright, "Stop", Some(Btn::Unshare(*id)))
             }
             Self::Call(call) => draw_call(&mut row, call),
             Self::Threads(threads) => return list(&threads.items),

@@ -134,6 +134,16 @@ pub enum Request {
     Dictating(bool),
     /// Open a capture card in a window, by its ID.
     Capture(String),
+    /// The window an app asked to be shown, as a PipeWire stream.
+    Shared {
+        id: u32,
+        node: u32,
+        serial: u64,
+        size: [u32; 2],
+        window: Id,
+    },
+    /// The app is shown nothing, or no longer.
+    Unshared(u32),
     /// Look for Steam's games again.
     Games {},
     /// Play a game, `anyway` when its saves could not be synced.
@@ -361,6 +371,11 @@ pub enum Message {
     Game(Progress),
     Captures {
         items: Vec<Capture>,
+    },
+    Share(super::share::Ask),
+    /// An app is done with what it asked to be shown.
+    Unshare {
+        id: u32,
     },
 }
 type Pulse = [f32; 4];

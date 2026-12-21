@@ -12,6 +12,8 @@ scene application, like a game, that comes and goes while the service runs.
   application, with its pictures from assets/steam, and adds it to SteamVR's
   appconfig.json. SteamVR rewrites its configuration on exit, so SteamVR
   must not be running.
+- Screen sharing: runs scripts/portal.py, so that apps in veron can share its
+  windows.
 - Speech: runs scripts/speech.py, which gets about 730 MB the first time.
 
 Steam's own library gets no shortcut: SteamVR lists those as well, and would
@@ -108,6 +110,9 @@ def main() -> None:
         sys.exit(f"no Steam in {STEAM}; install SteamVR and open Steam once first")
     service(wanted and BINARY.exists())
     steamvr(wanted)
+    portal = [sys.executable, "-B", REPO / "scripts/portal.py", *([] if wanted else ["--remove"])]
+    if subprocess.run(portal).returncode:
+        print("apps in veron share the desktop's screens, not veron's windows", file=sys.stderr)
     print("veron is in SteamVR's library" if wanted else "veron is out of SteamVR's library", flush=True)
     # Last, as veron works without it.
     if wanted and subprocess.run([sys.executable, "-B", REPO / "scripts/speech.py"]).returncode:

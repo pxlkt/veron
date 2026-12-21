@@ -382,7 +382,7 @@ impl Geometry {
             "invalid mesh"
         );
         let store = |bytes: &[u8], usage| {
-            let buffer = HostBuffer::new(g, bytes.len() as u64, usage)?;
+            let buffer = HostBuffer::new(g, bytes.len() as u64, usage, Default::default())?;
             buffer.write(bytes)?;
             anyhow::Ok(buffer)
         };

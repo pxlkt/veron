@@ -1000,16 +1000,18 @@ impl Texture {
         read.wait()
     }
 }
-/// Brings a small texture's pixels to the CPU without waiting on the GPU:
-/// `copy` asks, and `take` has them a frame or so later.
+/// Brings a texture's pixels to the CPU without waiting on the GPU: `copy`
+/// or `shrink` asks, and they have landed a frame or so later.
 pub struct Readback {
     gpu: Arc<Gpu>,
-    size: [u32; 2],
+    pub size: [u32; 2],
     store: HostBuffer,
     cmd: vk::CommandBuffer,
     fence: vk::Fence,
     /// The image being copied, kept until the copy has run.
     source: Option<Arc<Image>>,
+    /// Where `shrink` draws, as BGRA.
+    small: Option<Image>,
 }
 impl Drop for Readback {
     fn drop(&mut self) {
@@ -1029,6 +1031,8 @@ impl Readback {
             g,
             u64::from(size[0]) * u64::from(size[1]) * 4,
             vk::BufferUsageFlags::TRANSFER_DST,
+            // The CPU reads it, which is slow from any other memory.
+            vk::MemoryPropertyFlags::HOST_CACHED,
         )?;
         unsafe {
             let cmd = g.command_buffer()?;
@@ -1043,19 +1047,62 @@ impl Readback {
                 cmd,
                 fence,
                 source: None,
+                small: None,
             })
         }
     }
-    /// A copy is on its way and the next has to wait for `take`.
+    /// A copy is on its way and the next has to wait for `land`.
     pub fn busy(&self) -> bool {
         self.source.is_some()
     }
     /// Copy what `t` holds once everything recorded for it so far has run.
     pub fn copy(&mut self, t: &Texture) -> Result<()> {
+        anyhow::ensure!(t.size == self.size, "invalid readback");
+        self.ask(t, |_| Ok(t.target.image))
+    }
+    /// Copy the part of `t` within these left, top, right and bottom pixels,
+    /// at this one's size and as BGRA, which is what other apps like best.
+    pub fn shrink(&mut self, t: &Texture, part: [i32; 4]) -> Result<()> {
+        let [w, h] = t.size.map(|v| v as i32);
+        let [l, u, r, b] = part;
         anyhow::ensure!(
-            !self.busy() && t.initialized && t.size == self.size,
-            "invalid readback"
+            0 <= l && l < r && r <= w && 0 <= u && u < b && b <= h,
+            "invalid part"
         );
+        if self.small.is_none() {
+            let usage = Usage::TRANSFER_SRC | Usage::TRANSFER_DST | Usage::SAMPLED;
+            self.small = Some(Image::new(&self.gpu, self.size, BGRA, Kind::of(usage))?)
+        }
+        self.ask(t, |read| {
+            let small = read.small.as_ref().expect("just made");
+            let drawn = (Layout::TRANSFER_DST_OPTIMAL, Access::TRANSFER_WRITE, IGN);
+            small.barrier(read.cmd, UNDEFINED, drawn);
+            let corner = |x, y, z| vk::Offset3D { x, y, z };
+            let [width, height] = read.size.map(|v| v as i32);
+            let blit = vk::ImageBlit::default()
+                .src_subresource(layers())
+                .src_offsets([corner(l, u, 0), corner(r, b, 1)])
+                .dst_subresource(layers())
+                .dst_offsets([corner(0, 0, 0), corner(width, height, 1)]);
+            unsafe {
+                read.gpu.device.cmd_blit_image(
+                    read.cmd,
+                    t.target.image,
+                    TRANSFER.0,
+                    small.image,
+                    drawn.0,
+                    &[blit],
+                    vk::Filter::LINEAR,
+                )
+            }
+            small.barrier(read.cmd, drawn, TRANSFER);
+            Ok(small.image)
+        })
+    }
+    /// Copy the image that `from` returns, once it has recorded what goes
+    /// before that.
+    fn ask(&mut self, t: &Texture, from: impl FnOnce(&Self) -> Result<vk::Image>) -> Result<()> {
+        anyhow::ensure!(!self.busy() && t.initialized, "invalid readback");
         let d = &self.gpu.device;
         let work = self.gpu.work();
         unsafe {
@@ -1065,6 +1112,7 @@ impl Readback {
                 &vk::CommandBufferBeginInfo::default()
                     .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT),
             )?;
+            let image = from(self)?;
             let copy = vk::BufferImageCopy::default()
                 .image_subresource(layers())
                 .image_extent(vk::Extent3D {
@@ -1072,13 +1120,7 @@ impl Readback {
                     height: self.size[1],
                     depth: 1,
                 });
-            d.cmd_copy_image_to_buffer(
-                self.cmd,
-                t.target.image,
-                TRANSFER.0,
-                self.store.buffer,
-                &[copy],
-            );
+            d.cmd_copy_image_to_buffer(self.cmd, image, TRANSFER.0, self.store.buffer, &[copy]);
             d.end_command_buffer(self.cmd)?;
             d.reset_fences(&[self.fence])?;
             d.queue_submit(
@@ -1090,21 +1132,26 @@ impl Readback {
         self.source = Some(t.target.clone());
         Ok(())
     }
-    /// The pixels of the last copy, RGBA, once the GPU has made it.
-    pub fn take(&mut self) -> Result<Option<Vec<u8>>> {
-        if !self.busy() || !unsafe { self.gpu.device.get_fence_status(self.fence)? } {
-            return Ok(None);
-        }
-        self.source = None;
-        self.store.read().map(Some)
-    }
     fn wait(&mut self) -> Result<Vec<u8>> {
-        unsafe {
-            self.gpu
-                .device
-                .wait_for_fences(&[self.fence], true, u64::MAX)?
+        self.land()?;
+        self.store.read()
+    }
+    /// Wait until the GPU has made the copy. Never on the frame thread.
+    pub fn land(&mut self) -> Result<()> {
+        if self.busy() {
+            unsafe {
+                self.gpu
+                    .device
+                    .wait_for_fences(&[self.fence], true, u64::MAX)?
+            }
+            self.source = None
         }
-        Ok(self.take()?.expect("a copy was asked for"))
+        Ok(())
+    }
+    /// Read the pixels where they are, once they have landed.
+    pub fn read<T>(&self, f: impl FnOnce(&[u8]) -> T) -> Result<T> {
+        anyhow::ensure!(!self.busy(), "still in flight");
+        (self.store).map(|p| f(unsafe { std::slice::from_raw_parts(p, self.store.len) }))
     }
 }
 
@@ -1219,7 +1266,13 @@ impl Drop for HostBuffer {
     }
 }
 impl HostBuffer {
-    fn new(g: &Arc<Gpu>, len: u64, usage: vk::BufferUsageFlags) -> Result<Self> {
+    /// In memory of a kind that `better` names, where there is such.
+    fn new(
+        g: &Arc<Gpu>,
+        len: u64,
+        usage: vk::BufferUsageFlags,
+        better: vk::MemoryPropertyFlags,
+    ) -> Result<Self> {
         let d = &g.device;
         unsafe {
             let mut b = Self {
@@ -1231,10 +1284,12 @@ impl HostBuffer {
                 memory: Default::default(),
                 len: len as usize,
             };
-            b.memory = g.allocate(
-                d.get_buffer_memory_requirements(b.buffer),
-                vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT,
-            )?;
+            let needs = d.get_buffer_memory_requirements(b.buffer);
+            let must =
+                vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT;
+            b.memory = g
+                .allocate(needs, must | better)
+                .or_else(|_| g.allocate(needs, must))?;
             d.bind_buffer_memory(b.buffer, b.memory, 0)?;
             Ok(b)
         }
@@ -1278,6 +1333,7 @@ impl Image {
                     g,
                     (row * h) as _,
                     vk::BufferUsageFlags::TRANSFER_SRC,
+                    Default::default(),
                 )?);
             }
             let stage = slot.as_ref().unwrap();

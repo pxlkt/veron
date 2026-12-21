@@ -6,6 +6,7 @@ use crate::{
     environment::{Clock, Film, Hall, Lighting, Room, Sky, World},
     registry::{Id, Registry},
     scene::{Beam, Quad, Scene},
+    share::{Stream, Told},
     ui::{Backdrop, Renderer, Surface, isolate},
     vr::headset::Headset,
     vulkan::{Gpu, Texture},
@@ -63,6 +64,9 @@ pub struct Backend {
     last_sky: Option<Sky>,
     /// Screenshots that could not be started, to report like the rest.
     spoiled: Vec<anyhow::Error>,
+    /// The windows other apps are shown, by the number of their request,
+    /// and which picture of the window they had last.
+    streams: BTreeMap<u32, (Stream, u64)>,
 }
 impl Backend {
     #[cfg(test)]
@@ -94,6 +98,7 @@ impl Backend {
             scene: None,
             last_sky: None,
             spoiled: vec![],
+            streams: Default::default(),
             gpu,
         })
     }
@@ -115,7 +120,7 @@ impl Backend {
         self.panels.retain(|id, _| r.windows.contains_key(id));
         for (&id, w) in &r.windows {
             let mut render = || -> Result<()> {
-                if !w.visible() {
+                if !r.drawn(id) {
                     return Ok(());
                 }
                 let size = w.size();
@@ -147,6 +152,7 @@ impl Backend {
             };
             isolate(render(), &format!("window {id}"))?
         }
+        self.share(r);
         // The environment is lit by this frame's windows, and the UI's glass
         // blurs both.
         let screen = (r.desktop.shell.theater.screen)
@@ -176,7 +182,7 @@ impl Backend {
         let (Some(w), Some(sky)) = (r.windows.get(&id), self.last_sky) else {
             return Ok(false);
         };
-        if !w.visible() {
+        if !r.drawn(id) {
             return Ok(false);
         }
         let Some(panel) = self.panels.get_mut(&id) else {
@@ -214,6 +220,38 @@ impl Backend {
         self.scene = Some(scene);
         Ok(true)
     }
+    /// Pass the windows' new pictures on to the apps that are shown them.
+    fn share(&mut self, r: &Registry) {
+        let shares = &r.desktop.shell.share.shares;
+        self.streams
+            .retain(|id, _| shares.iter().any(|s| s.id == *id));
+        for share in shares {
+            let (Some(w), Some(panel)) =
+                (r.windows.get(&share.window), self.panels.get(&share.window))
+            else {
+                continue;
+            };
+            let texture = &panel.surface.texture;
+            let Some(part) = w.part(texture.size).filter(|_| panel.revision > 0) else {
+                continue;
+            };
+            let size = [part[2] - part[0], part[3] - part[1]].map(|v| v as u32);
+            let (stream, revision) =
+                (self.streams.entry(share.id)).or_insert_with(|| (Stream::new(size), 0));
+            let changed = std::mem::replace(revision, panel.revision) != panel.revision;
+            if let Err(e) = stream.feed(&self.gpu, texture, part, changed) {
+                eprintln!("window sharing: {e:#}")
+            }
+        }
+    }
+    /// What the streams have told of themselves since last time.
+    pub fn told(&mut self) -> Vec<(u32, [u32; 2], Told)> {
+        (self.streams.iter())
+            .flat_map(|(&id, (stream, _))| {
+                std::iter::from_fn(move || Some((id, stream.size, stream.told()?)))
+            })
+            .collect()
+    }
     /// The world as this frame leaves it.
     fn scene(&mut self, r: &Registry, sky: Sky) -> Result<Scene> {
         let d = &r.desktop;
@@ -230,6 +268,18 @@ impl Backend {
             })
             .collect();
         quads.extend(self.ui.quads(r));
+        // The windows to pick from stand on the panel that offers them.
+        quads.extend(
+            (crate::ui::shell::share::previews(r).into_iter()).filter_map(|(id, place, alpha)| {
+                let panel = self.panels.get(&id).filter(|p| p.revision > 0)?;
+                Some(Quad {
+                    image: panel.surface.texture.image()?,
+                    place,
+                    alpha,
+                    order: crate::geom::ZOrder::Shell,
+                })
+            }),
+        );
         let room = match sky.room {
             Some(Room { world, .. }) => {
                 let hall = match self.room.take() {

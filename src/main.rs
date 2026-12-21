@@ -21,6 +21,7 @@ mod link;
 mod pace;
 mod registry;
 mod scene;
+mod share;
 #[cfg(test)]
 mod smoke;
 mod ui;
@@ -259,6 +260,9 @@ impl App {
         let controllers = self.backend.headset.as_ref().map(|h| &h.controllers);
         ui::shell::services::feedback(&mut s.registry, controllers);
         self.backend.render(&s.registry, &s.imports)?;
+        for (id, size, told) in self.backend.told() {
+            ui::shell::share::told(&mut s.registry, id, size, told)
+        }
         // The scene just described is the one a screenshot is of.
         if let Some(corners) = s.registry.desktop.shell.screenshot.request.take() {
             self.backend.capture(corners)

@@ -1846,6 +1846,140 @@ fn a_reclining_viewer_can_use_the_panel_and_click_the_picture() -> Result<()> {
     }
     Ok(())
 }
+/// An app asks for a screen to show in a call. The user picks a window with
+/// the laser, and the app is shown it even while it is minimized. With
+/// `VERON_SHARE_BUS`, a real app is waited for on the session bus.
+#[test]
+#[ignore = "needs Vulkan, PipeWire, PyGObject and GTK4"]
+fn a_window_is_picked_for_an_app_and_shared() -> Result<()> {
+    use geom::Pose;
+    use ui::{
+        Action,
+        shell::{Btn, Panel},
+    };
+    let mut app = headless()?;
+    app.server.initial_size = Some(layout::DEFAULT);
+    let real = std::env::var_os("VERON_SHARE_BUS").is_some();
+    if real {
+        let name = app.socket.socket_name().unwrap();
+        println!("WAYLAND_DISPLAY={}", name.to_string_lossy());
+        app.server.registry.desktop.shell.services =
+            Some(ui::shell::services::Services::start(name, None)?);
+    }
+    let mut clients = vec![];
+    for _ in 0..3 {
+        clients.push(gtk4(&app)?)
+    }
+    let mut time = 0;
+    let start = Instant::now();
+    while app.server.registry.windows.iter().filter(settled).count() < 3 {
+        anyhow::ensure!(start.elapsed() < Duration::from_secs(8), "no windows");
+        frame(&mut app, &mut time, input::Sample::default())?
+    }
+    let ids: Vec<_> = app.server.registry.windows.keys().copied().collect();
+    app.server.registry.minimize(ids[2], true);
+    if !real {
+        let ask = serde_json::json!({"id": 7, "pid": std::process::id(), "window": null});
+        let share = &mut app.server.registry.desktop.shell.share;
+        share.ask(serde_json::from_value(ask)?)
+    }
+    // The panel comes, and has a live picture of each.
+    let start = Instant::now();
+    let up = |app: &App| {
+        app.server
+            .registry
+            .desktop
+            .frame
+            .iter()
+            .any(|p| p.key == Panel::Share.key())
+    };
+    while !up(&app) {
+        let patience = if real { 20 } else { 1 };
+        anyhow::ensure!(start.elapsed() < Duration::from_secs(patience), "no panel");
+        frame(&mut app, &mut time, input::Sample::default())?;
+        std::thread::sleep(Duration::from_millis(5))
+    }
+    for _ in 0..60 {
+        frame(&mut app, &mut time, input::Sample::default())?;
+    }
+    let previews = ui::shell::share::previews(&app.server.registry);
+    assert_eq!(previews.iter().map(|p| p.0).collect::<Vec<_>>(), ids);
+    {
+        use scene::{
+            View,
+            tests::{eye, png},
+        };
+        use vulkan::{Raster, Viewport};
+        let size = [1200, 900];
+        let mut viewport = Viewport::new(&Raster::new(&app.backend.gpu, size)?)?;
+        let view = View {
+            pose: Pose(app.server.registry.desktop.layout.frame()).then(eye([0.; 3], 0., -0.3)),
+            fov: [-0.9, 0.9, 0.6, -0.75],
+        };
+        scene::draw(&mut viewport, &view, &app.backend.world(), 3., &[], &[])?;
+        png("share-picker", size, &viewport.texture.pixels()?)?
+    }
+    // Pick the minimized one.
+    let d = &app.server.registry.desktop;
+    let card = previews[2].1;
+    let hand = Pose(d.layout.frame()).apply([0.15, -0.5, -0.15]);
+    let mut sample = input::Sample {
+        poses: [None, Some(pointing(hand, Pose(card.pose).origin()))],
+        ..Default::default()
+    };
+    for down in [false, true, false] {
+        sample.buttons[0] = down;
+        frame(&mut app, &mut time, sample)?
+    }
+    let shares = &app.server.registry.desktop.shell.share.shares;
+    assert_eq!(
+        shares.iter().map(|s| s.window).collect::<Vec<_>>(),
+        [ids[2]]
+    );
+    let id = shares[0].id;
+    let start = Instant::now();
+    while app
+        .server
+        .registry
+        .desktop
+        .shell
+        .share
+        .shown()
+        .next()
+        .is_none()
+    {
+        anyhow::ensure!(start.elapsed() < Duration::from_secs(5), "never shared");
+        frame(&mut app, &mut time, input::Sample::default())?;
+        std::thread::sleep(Duration::from_millis(5))
+    }
+    let start = Instant::now();
+    while real && !app.server.registry.desktop.shell.share.shares.is_empty() {
+        anyhow::ensure!(
+            start.elapsed() < Duration::from_secs(20),
+            "the app never leaves"
+        );
+        frame(&mut app, &mut time, input::Sample::default())?;
+        std::thread::sleep(Duration::from_millis(5))
+    }
+    if real {
+        return Ok(());
+    }
+    for _ in 0..60 {
+        frame(&mut app, &mut time, input::Sample::default())?;
+    }
+    let r = &app.server.registry;
+    assert!(!up(&app) && r.windows[&ids[2]].minimized);
+    assert!(!r.windows[&ids[2]].visible() && r.drawn(ids[2]));
+    // The now bar says so, and has the button that ends it.
+    let stop = (r.desktop.frame.iter().flat_map(|p| &p.regions))
+        .any(|g| matches!(g.action, Action::Shell(Btn::Unshare(i)) if i == id));
+    assert!(stop);
+    ui::shell::click(&mut app.server.registry, Btn::Unshare(id));
+    frame(&mut app, &mut time, input::Sample::default())?;
+    assert!(!app.server.registry.drawn(ids[2]));
+    assert!(app.backend.told().is_empty());
+    Ok(())
+}
 /// Every window as one of them sees it.
 fn seen_from(r: &registry::Registry, id: registry::Id) -> Vec<registry::Matrix> {
     let from = r.windows[&id].transform;

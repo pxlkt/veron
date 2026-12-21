@@ -23,7 +23,8 @@ its apps stay when SteamVR, Steam or the headset go.
        | JSON lines                | JSON lines
        v                           v
  services/desktop.py         veron --dictation-worker
- apps, media, Steam, calls   speech to text
+ apps, media, Steam, calls,  speech to text
+ sharing
 ```
 
 ## Run
@@ -290,6 +291,22 @@ it is what glass and zone blur sample, with the nearest window behind. The
 blur is the same from both eyes and costs nothing per eye, which sampling
 the drawn scene behind each surface would not be.
 
+## Sharing
+
+Apps ask xdg-desktop-portal for something to show, and it has one backend for
+the whole session. scripts/portal.py makes that services/portal.py, a small
+router started by the session bus. It looks at the process that asks: one
+whose `WAYLAND_DISPLAY` is a veron's is handed on to veron's companion
+(services/sharing.py), and any other to the desktop's own backend, as when
+veron is not running. So it works for every app that uses the portal.
+
+The window picked becomes a PipeWire stream (src/share.rs). The frame thread
+only asks the GPU for a copy of the window, without its shadow and at most
+2560 × 1440 pixels large, when it has changed and up to 60 times a second. The
+stream's own thread waits for the copy and hands it out. A shared window keeps
+being drawn while it is minimized or out of sight in theater. An app that asks
+again while it runs gets what it had, if its first request wanted that.
+
 ## Passthrough
 
 The control panel's Passthrough button opens a window into the real world. The
@@ -505,6 +522,10 @@ desktop stays where it is.
   theater to give the controllers back. The game's inputs are the
   `/actions/game` set in actions/, active only in game mode. The user
   needs write access to /dev/uinput.
+- When an app in veron wants to show a screen or a window, as in a call, a
+  panel offers veron's windows with a live picture of each
+  (src/ui/shell/share.rs). Cancel, or putting the panel away, declines. The now
+  bar tells of a shared window and has the button that stops it. See Sharing.
 - When a client asks for fullscreen, a prompt offers theater mode. Kept as
   a window, it is fullscreen within its own window. In
   theater the window fits the room’s screen (6.7 m wide in The Marquee).

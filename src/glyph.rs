@@ -53,6 +53,7 @@ glyphs! {
     Quieter "material/volume_down",
     Recenter "material/center_focus_strong",
     Right "material/chevron_right",
+    Screen "material/screen_share",
     Search "material/search",
     Shift "material/shift",
     Space "material/space_bar",

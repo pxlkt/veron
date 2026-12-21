@@ -25,9 +25,9 @@ package() {
   install -Dm644 -t "$share/actions" actions/*.json
   install -Dm644 -t "$share/assets" assets/gsf.woff2 assets/haptics.json
   install -Dm644 -t "$share/assets/steam" assets/steam/*.png
-  install -Dm644 -t "$share/services" services/{audio,capture,desktop,discord,media,microphones,notices,pictures,steam,t3}.py \
+  install -Dm644 -t "$share/services" services/{audio,capture,desktop,discord,media,microphones,notices,pictures,portal,sharing,steam,t3}.py \
     services/cinema.conf services/room.wav
-  install -Dm755 -t "$share/scripts" scripts/steam-install.py scripts/speech.py scripts/steam-launch.sh
+  install -Dm755 -t "$share/scripts" scripts/steam-install.py scripts/portal.py scripts/speech.py scripts/steam-launch.sh
   install -dm755 "$pkgdir/usr/lib/systemd/user"
   sed 's|@VERON@|/usr/bin/veron|' scripts/veron.service >"$pkgdir/usr/lib/systemd/user/veron.service"
   chmod 644 "$pkgdir/usr/lib/systemd/user/veron.service"

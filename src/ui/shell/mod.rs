@@ -17,6 +17,7 @@ pub mod porthole;
 mod radial;
 pub mod screenshot;
 pub mod services;
+pub mod share;
 mod taskbar;
 pub mod theater;
 mod voice;
@@ -54,14 +55,16 @@ pub enum Panel {
     Notifications,
     Control,
     Theater,
+    Share,
 }
 impl Panel {
-    const ALL: [Self; 5] = [
+    const ALL: [Self; 6] = [
         Self::Launcher,
         Self::Keyboard,
         Self::Notifications,
         Self::Control,
         Self::Theater,
+        Self::Share,
     ];
     /// Its surface's key.
     pub fn key(self) -> &'static str {
@@ -71,6 +74,7 @@ impl Panel {
             Self::Notifications => "notifications",
             Self::Control => "control",
             Self::Theater => "theater",
+            Self::Share => "share",
         }
     }
 }
@@ -147,6 +151,12 @@ pub enum Btn {
     /// End veron, after asking.
     Quit,
     Close(Id),
+    /// Show this window to the app that asks for one.
+    Pick(Id),
+    /// Show it none.
+    Decline,
+    /// Stop showing a window to an app, by the number of its request.
+    Unshare(u32),
     /// Move an app open on the host desktop here, from its notice.
     MoveHere(u64),
 }
@@ -195,6 +205,7 @@ pub struct Shell {
     elsewhere: elsewhere::Watch,
     bar: taskbar::State,
     pub now: now::State,
+    pub share: share::State,
     launcher: launcher::State,
     pub pins: pins::Pins,
     keyboard: keyboard::State,
@@ -280,6 +291,8 @@ impl Shell {
                 Message::Games { items, categories } => self.launcher.games.list(items, categories),
                 Message::Captures { items } => self.control.captures = items,
                 Message::Game(progress) => games::progress(self, now, progress),
+                Message::Share(ask) => self.share.ask(ask),
+                Message::Unshare { id } => self.share.over(id),
             }
         }
     }
@@ -353,6 +366,7 @@ pub fn update(r: &mut Registry, time: u32) {
     theater::update(r);
     screenshot::update(r);
     game::update(&mut r.desktop);
+    share::update(r);
     voice::update(r);
     let mut open: Vec<_> = (r.windows.iter())
         .map(|(id, w)| (*id, chrome::label(w).0))
@@ -416,6 +430,7 @@ pub fn surfaces(r: &Registry) -> Vec<Spec> {
             Panel::Notifications => notifications::draw(d, a),
             Panel::Control => control::draw(d, a),
             Panel::Theater => theater::draw(r, a),
+            Panel::Share => share::draw(r, a),
         };
         // Beneath its buttons, the whole panel is a handle.
         spec.regions.insert(
@@ -586,6 +601,9 @@ pub(crate) fn click(r: &mut Registry, b: Btn) {
             *value = !*value;
             s.dictation.restyle(style)
         }
+        Btn::Pick(id) => share::pick(r, id),
+        Btn::Decline => s.show(now, None),
+        Btn::Unshare(id) => share::stop(s, id),
         Btn::Close(id) => r.command(Command::Close(id)),
         Btn::PutAway => keyboard::put_away(&mut r.desktop),
         Btn::Grip | Btn::Surface(_) | Btn::Apart => {}

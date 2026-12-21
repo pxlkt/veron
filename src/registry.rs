@@ -161,6 +161,18 @@ impl Window {
             .to_i32_round::<i32>();
         [s.w as u32, s.h as u32]
     }
+    /// Where the window itself is in a picture of its bounds this large:
+    /// left, top, right and bottom, without shadows.
+    pub fn part(&self, [w, h]: [u32; 2]) -> Option<[i32; 4]> {
+        let at = (self.geometry.loc - self.bounds.loc)
+            .to_f64()
+            .upscale(SCALE);
+        let size = self.geometry.size.to_f64().upscale(SCALE);
+        let within = |v: f64, most: u32| (v.round() as i32).clamp(0, most as i32);
+        let (left, top) = (within(at.x, w), within(at.y, h));
+        let (right, bottom) = (within(at.x + size.w, w), within(at.y + size.h, h));
+        (left < right && top < bottom).then_some([left, top, right, bottom])
+    }
     pub fn width_m(&self) -> f32 {
         self.size()[0] as f32 / PIXELS_PER_METER * self.scale
     }
@@ -240,6 +252,11 @@ impl Registry {
         !self.windows[&id].minimized
             && !self.desktop.shell.theater.hides(id)
             && !matches!(self.desktop.layout.drag,Some(crate::layout::Drag::Pill{id:i,..}) if i==id)
+    }
+    /// Whether the window's picture is needed this frame. One that others are
+    /// shown goes on when it is out of sight here.
+    pub fn drawn(&self, id: Id) -> bool {
+        self.windows[&id].visible() || self.desktop.shell.share.wants(id)
     }
     /// Whether a laser can point at the window now.
     pub fn reachable(&self, id: Id) -> bool {
