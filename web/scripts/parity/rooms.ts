@@ -566,6 +566,378 @@ window.__parity = {
     }
     return views.length;
   },
+
+  async verifyRuntimeChecks(cinemaView, livingView) {
+    const makeFrame = (v, pic) => ({
+      sky: {
+        room: v.room,
+        environment: v.environment,
+        previous: v.previous,
+        fade: v.fade,
+        shade: v.shade,
+        glow: v.glow,
+        seconds: v.seconds,
+        frame: v.skyFrame,
+      },
+      screen: v.screen ? {
+        picture: pic,
+        place: { pose: v.screen.pose, size: v.screen.size, curve: v.screen.curve },
+        alpha: v.screen.alpha,
+      } : null,
+      surfaces: [{
+        key: "xr-ui-panel",
+        place: {
+          pose: [
+            [1, 0, 0, v.pose[0][3]],
+            [0, 1, 0, v.pose[1][3] - 0.32],
+            [0, 0, 1, v.pose[2][3] - 1.0],
+          ],
+          size: [0.56, 0.22],
+          curve: 0,
+        },
+        alpha: 1,
+        revision: "xr-v1",
+        draw: drawGlassInk,
+        order: 0,
+        highlight: null,
+      }],
+      beams: [],
+    });
+
+    const statsForEye = (rgba, w, h) => {
+      // Sample center film box [35%..65% x, 28%..56% y] and outer room bands (left/right/top).
+      let scrSum = 0, scrN = 0, roomSum = 0, roomN = 0;
+      let scrR = 0, scrG = 0, scrB = 0;
+      for (let y = 0; y < h; y++) {
+        const fy = y / h;
+        for (let x = 0; x < w; x++) {
+          const fx = x / w;
+          const o = (y * w + x) * 4;
+          const r = rgba[o], g = rgba[o + 1], b = rgba[o + 2];
+          const luma = 0.299 * r + 0.587 * g + 0.114 * b;
+          if (fx >= 0.35 && fx <= 0.65 && fy >= 0.28 && fy <= 0.56) {
+            scrSum += luma; scrR += r; scrG += g; scrB += b; scrN++;
+          } else if (fx < 0.14 || fx > 0.86 || fy < 0.14) {
+            roomSum += luma; roomN++;
+          }
+        }
+      }
+      return {
+        screenMean: scrSum / Math.max(1, scrN),
+        screenRgb: [scrR / Math.max(1, scrN), scrG / Math.max(1, scrN), scrB / Math.max(1, scrN)],
+        roomMean: roomSum / Math.max(1, roomN),
+      };
+    };
+
+    const meanAbsDiff = (a, b) => {
+      let s = 0;
+      for (let i = 0; i < a.length; i += 4) {
+        s += Math.abs(a[i] - b[i]) + Math.abs(a[i + 1] - b[i + 1]) + Math.abs(a[i + 2] - b[i + 2]);
+      }
+      return s / ((a.length / 4) * 3);
+    };
+
+    const flipY = (raw, w, h) => {
+      const out = new Uint8Array(w * h * 4);
+      const stride = w * 4;
+      for (let y = 0; y < h; y++) {
+        out.set(raw.subarray((h - 1 - y) * stride, (h - y) * stride), y * stride);
+      }
+      return out;
+    };
+
+    const makeProj = (l, r, t, b, near = 0.05) => {
+      const m = new Float32Array(16);
+      m[0] = 2 / (r - l);
+      m[5] = 2 / (t - b);
+      m[8] = (r + l) / (r - l);
+      m[9] = (t + b) / (t - b);
+      m[10] = -1;
+      m[11] = -1;
+      m[14] = -2 * near;
+      return m;
+    };
+
+    const colMajorPose = (m) => new Float32Array([
+      m[0][0], m[1][0], m[2][0], 0,
+      m[0][1], m[1][1], m[2][1], 0,
+      m[0][2], m[1][2], m[2][2], 0,
+      m[0][3], m[1][3], m[2][3], 1,
+    ]);
+
+    const shiftPose = (m, dx) => [
+      [m[0][0], m[0][1], m[0][2], m[0][3] + m[0][0] * dx],
+      [m[1][0], m[1][1], m[1][2], m[1][3] + m[1][0] * dx],
+      [m[2][0], m[2][1], m[2][2], m[2][3] + m[2][0] * dx],
+    ];
+
+    // --- 1A. Emulated Quest 3 WebXR (XRWebGLLayer + iwer/layers-polyfill _requestAnimationFrame) ---
+    const eyeW = 512, eyeH = 640;
+    renderer.resize(eyeW * 2, eyeH, 1);
+    const origXRWebGLLayer = globalThis.XRWebGLLayer;
+    const origXRWebGLBinding = globalThis.XRWebGLBinding;
+    const origMakeXRCompatible = gl.makeXRCompatible;
+    gl.makeXRCompatible = async () => {};
+
+    const leftView = {
+      eye: "left",
+      transform: { matrix: colMajorPose(shiftPose(cinemaView.pose, -0.032)) },
+      projectionMatrix: makeProj(-1.05, 0.95, 1.0, -1.0),
+    };
+    const rightView = {
+      eye: "right",
+      transform: { matrix: colMajorPose(shiftPose(cinemaView.pose, 0.032)) },
+      projectionMatrix: makeProj(-0.95, 1.05, 1.0, -1.0),
+    };
+
+    let xrBaseLayerCheck;
+    try {
+      globalThis.XRWebGLBinding = undefined;
+      globalThis.XRWebGLLayer = class MockXRWebGLLayer {
+        constructor(_session, _gl, _init) {
+          this.framebuffer = null;
+          this.framebufferWidth = eyeW * 2;
+          this.framebufferHeight = eyeH;
+        }
+        getViewport(view) {
+          return view.eye === "left"
+            ? { x: 0, y: 0, width: eyeW, height: eyeH }
+            : { x: eyeW, y: 0, width: eyeW, height: eyeH };
+        }
+      };
+
+      let pendingCb = null;
+      const mockBaseSession = {
+        environmentBlendMode: "opaque",
+        inputSources: [],
+        async requestReferenceSpace() { return {}; },
+        updateRenderState() {},
+        addEventListener() {},
+        removeEventListener() {},
+        requestAnimationFrame() {
+          throw new Error("should use _requestAnimationFrame when webxr-layers-polyfill is active");
+        },
+        _requestAnimationFrame(cb) { pendingCb = cb; return 1; },
+        cancelAnimationFrame() { pendingCb = null; },
+      };
+
+      const xrFrameObj = {
+        getViewerPose() { return { views: [leftView, rightView] }; },
+        getPose() { return null; },
+      };
+
+      await renderer.present(mockBaseSession);
+      const f = makeFrame(cinemaView, getFilm(1));
+      renderer.render(f, cinemaView.pose);
+      if (!pendingCb) throw new Error("XRWebGLLayer session did not schedule _requestAnimationFrame");
+      const cb = pendingCb;
+      pendingCb = null;
+      cb(16, xrFrameObj);
+      gl.finish();
+
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      const rawL = new Uint8Array(eyeW * eyeH * 4);
+      const rawR = new Uint8Array(eyeW * eyeH * 4);
+      gl.readPixels(0, 0, eyeW, eyeH, gl.RGBA, gl.UNSIGNED_BYTE, rawL);
+      gl.readPixels(eyeW, 0, eyeW, eyeH, gl.RGBA, gl.UNSIGNED_BYTE, rawR);
+      const imgL = flipY(rawL, eyeW, eyeH);
+      const imgR = flipY(rawR, eyeW, eyeH);
+      const err = gl.getError();
+      const sL = statsForEye(imgL, eyeW, eyeH);
+      const sR = statsForEye(imgR, eyeW, eyeH);
+      const parallax = meanAbsDiff(imgL, imgR);
+      xrBaseLayerCheck = {
+        left: sL,
+        right: sR,
+        parallax,
+        glError: err,
+        pass:
+          err === 0 &&
+          sL.screenMean > 60 && sR.screenMean > 60 &&
+          sL.roomMean > 8 && sR.roomMean > 8 &&
+          parallax > 1.0,
+      };
+      await renderer.present(null);
+    } finally {
+      globalThis.XRWebGLLayer = origXRWebGLLayer;
+      globalThis.XRWebGLBinding = origXRWebGLBinding;
+    }
+
+    // --- 1B. Native WebXR Projection Layer (XRWebGLBinding + RGBA8 + D24 textures) ---
+    let xrProjLayerCheck;
+    const makeTex = (internalFmt, fmt, type) => {
+      const t = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D, t);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+      gl.texImage2D(gl.TEXTURE_2D, 0, internalFmt, eyeW, eyeH, 0, fmt, type, null);
+      gl.bindTexture(gl.TEXTURE_2D, null);
+      return t;
+    };
+    const colL = makeTex(gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE);
+    const colR = makeTex(gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE);
+    const depL = makeTex(gl.DEPTH_COMPONENT24, gl.DEPTH_COMPONENT, gl.UNSIGNED_INT);
+    const depR = makeTex(gl.DEPTH_COMPONENT24, gl.DEPTH_COMPONENT, gl.UNSIGNED_INT);
+    const readFbo = gl.createFramebuffer();
+    try {
+      globalThis.XRWebGLBinding = class MockXRWebGLBinding {
+        createProjectionLayer() { return { fixedFoveation: 0 }; }
+        getViewSubImage(_layer, view) {
+          return {
+            colorTexture: view.eye === "left" ? colL : colR,
+            depthStencilTexture: view.eye === "left" ? depL : depR,
+            viewport: { x: 0, y: 0, width: eyeW, height: eyeH },
+          };
+        }
+      };
+      let pendingCb = null;
+      const mockProjSession = {
+        environmentBlendMode: "opaque",
+        inputSources: [],
+        async requestReferenceSpace() { return {}; },
+        updateRenderState() {},
+        addEventListener() {},
+        removeEventListener() {},
+        requestAnimationFrame(cb) { pendingCb = cb; return 1; },
+        cancelAnimationFrame() { pendingCb = null; },
+      };
+      const xrFrameObj = {
+        getViewerPose() { return { views: [leftView, rightView] }; },
+        getPose() { return null; },
+      };
+      await renderer.present(mockProjSession);
+      renderer.render(makeFrame(cinemaView, getFilm(1)), cinemaView.pose);
+      if (!pendingCb) throw new Error("XRProjectionLayer session did not schedule rAF");
+      const cb = pendingCb;
+      pendingCb = null;
+      cb(16, xrFrameObj);
+      gl.finish();
+
+      const readTex = (tex) => {
+        gl.bindFramebuffer(gl.FRAMEBUFFER, readFbo);
+        gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+        const raw = new Uint8Array(eyeW * eyeH * 4);
+        gl.readPixels(0, 0, eyeW, eyeH, gl.RGBA, gl.UNSIGNED_BYTE, raw);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        return flipY(raw, eyeW, eyeH);
+      };
+      const imgL = readTex(colL);
+      const imgR = readTex(colR);
+      const err = gl.getError();
+      const sL = statsForEye(imgL, eyeW, eyeH);
+      const sR = statsForEye(imgR, eyeW, eyeH);
+      const parallax = meanAbsDiff(imgL, imgR);
+      xrProjLayerCheck = {
+        left: sL,
+        right: sR,
+        parallax,
+        glError: err,
+        pass:
+          err === 0 &&
+          sL.screenMean > 60 && sR.screenMean > 60 &&
+          sL.roomMean > 8 && sR.roomMean > 8 &&
+          parallax > 1.0,
+      };
+      await renderer.present(null);
+    } finally {
+      globalThis.XRWebGLBinding = origXRWebGLBinding;
+      gl.makeXRCompatible = origMakeXRCompatible;
+      gl.deleteFramebuffer(readFbo);
+      gl.deleteTexture(colL);
+      gl.deleteTexture(colR);
+      gl.deleteTexture(depL);
+      gl.deleteTexture(depR);
+    }
+
+    // --- 2. Video empty (0x0 / readyState=0) -> first frame (320x180 green) -> resize (640x360 magenta) ---
+    renderer.resize(512, 320, 1);
+    const vid = document.createElement("video");
+    vid.muted = true;
+    vid.playsInline = true;
+    // Stage 2a: completely empty video (0x0, readyState=0)
+    renderer.renderView(makeFrame(cinemaView, vid), cinemaView.pose, cinemaView.fov, true);
+    const emptyErr = gl.getError();
+    const emptyStats = statsForEye(renderer.readPixels(), 512, 320);
+
+    // Stage 2b: real 320x180 bright green MediaStream into the SAME <video> element
+    const makeStreamCanvas = (w, h, color) => {
+      const c = document.createElement("canvas");
+      c.width = w; c.height = h;
+      const ctx = c.getContext("2d");
+      ctx.fillStyle = color;
+      ctx.fillRect(0, 0, w, h);
+      return { c, ctx };
+    };
+    const pumpVideo = async (videoEl, streamCanvas, color, wantW, wantH) => {
+      const stream = streamCanvas.c.captureStream(30);
+      videoEl.srcObject = stream;
+      await videoEl.play();
+      const deadline = performance.now() + 2000;
+      while (performance.now() < deadline) {
+        streamCanvas.ctx.fillStyle = color;
+        streamCanvas.ctx.fillRect(0, 0, wantW, wantH);
+        if (videoEl.readyState >= 2 && videoEl.videoWidth === wantW && videoEl.videoHeight === wantH) {
+          await new Promise((r) => setTimeout(r, 60));
+          break;
+        }
+        await new Promise((r) => setTimeout(r, 20));
+      }
+      return stream;
+    };
+
+    const sc1 = makeStreamCanvas(320, 180, "rgb(20, 235, 30)");
+    const st1 = await pumpVideo(vid, sc1, "rgb(20, 235, 30)", 320, 180);
+    renderer.renderView(makeFrame(cinemaView, vid), cinemaView.pose, cinemaView.fov, true);
+    const firstErr = gl.getError();
+    const firstStats = statsForEye(renderer.readPixels(), 512, 320);
+    for (const tr of st1.getTracks()) tr.stop();
+
+    // Stage 2c: resize to 640x360 bright magenta on the SAME <video> element
+    const sc2 = makeStreamCanvas(640, 360, "rgb(235, 25, 220)");
+    const st2 = await pumpVideo(vid, sc2, "rgb(235, 25, 220)", 640, 360);
+    renderer.renderView(makeFrame(cinemaView, vid), cinemaView.pose, cinemaView.fov, true);
+    const resizeErr = gl.getError();
+    const resizeStats = statsForEye(renderer.readPixels(), 512, 320);
+    for (const tr of st2.getTracks()) tr.stop();
+    vid.srcObject = null;
+
+    const videoCheck = {
+      emptyRoomMean: emptyStats.roomMean,
+      firstRgb: firstStats.screenRgb,
+      resizeRgb: resizeStats.screenRgb,
+      glError: emptyErr | firstErr | resizeErr,
+      pass:
+        emptyErr === 0 && firstErr === 0 && resizeErr === 0 &&
+        emptyStats.roomMean > 8 &&
+        firstStats.screenRgb[1] > 140 && firstStats.screenRgb[1] - firstStats.screenRgb[0] > 80 &&
+        resizeStats.screenRgb[0] > 140 && resizeStats.screenRgb[2] > 140 &&
+        resizeStats.screenRgb[0] - resizeStats.screenRgb[1] > 80,
+    };
+
+    // --- 3. Head-motion micro-shift shimmer check (5 x 2 mm steps in Living & Cinema) ---
+    renderer.resize(512, 320, 1);
+    const checkShimmer = (v) => {
+      const pic = getFilm(1);
+      const imgs = [];
+      for (const dx of [-0.004, -0.002, 0, 0.002, 0.004]) {
+        const p = shiftPose(v.pose, dx);
+        renderer.renderView(makeFrame(v, pic), p, v.fov, false);
+        imgs.push(renderer.readPixels());
+      }
+      const stepMaes = [];
+      for (let i = 1; i < imgs.length; i++) {
+        stepMaes.push(meanAbsDiff(imgs[i - 1], imgs[i]));
+      }
+      const maxStep = Math.max(...stepMaes);
+      return { stepMaes, maxStep, pass: maxStep > 0.02 && maxStep < 2.5 };
+    };
+    const shimmerCheck = {
+      cinema: checkShimmer(cinemaView),
+      living: checkShimmer(livingView),
+    };
+
+    return { xrBaseLayerCheck, xrProjLayerCheck, videoCheck, shimmerCheck };
+  },
 };
 } catch (err) {
   window.__bootError = String(err && err.stack ? err.stack : err);
@@ -600,6 +972,35 @@ window.__parity = {
     },
   });
 
+  interface RuntimeChecksResult {
+    xrBaseLayerCheck: {
+      left: { screenMean: number; roomMean: number };
+      right: { screenMean: number; roomMean: number };
+      parallax: number;
+      glError: number;
+      pass: boolean;
+    };
+    xrProjLayerCheck: {
+      left: { screenMean: number; roomMean: number };
+      right: { screenMean: number; roomMean: number };
+      parallax: number;
+      glError: number;
+      pass: boolean;
+    };
+    videoCheck: {
+      emptyRoomMean: number;
+      firstRgb: number[];
+      resizeRgb: number[];
+      glError: number;
+      pass: boolean;
+    };
+    shimmerCheck: {
+      cinema: { stepMaes: number[]; maxStep: number; pass: boolean };
+      living: { stepMaes: number[]; maxStep: number; pass: boolean };
+    };
+  }
+
+  let runtimeChecks: RuntimeChecksResult;
   const chrome = await launchHeadlessChrome();
   try {
     await chrome.navigate(`http://127.0.0.1:${server.port}/`);
@@ -614,6 +1015,11 @@ window.__parity = {
     await chrome.evalJson(`window.__parity.renderAll(${JSON.stringify(views)})`);
     console.log(
       `Rendered ${views.length} browser views in ${((performance.now() - t0) / 1000).toFixed(1)}s.`,
+    );
+    const cinemaView = views.find((v) => v.name === "cinema-home-bright")!;
+    const livingView = views.find((v) => v.name === "living-home-feet")!;
+    runtimeChecks = await chrome.evalJson<RuntimeChecksResult>(
+      `window.__parity.verifyRuntimeChecks(${JSON.stringify(cinemaView)}, ${JSON.stringify(livingView)})`,
     );
   } finally {
     await chrome.close();
@@ -738,10 +1144,34 @@ window.__parity = {
     );
   }
 
-  writeFileSync(
-    join(PARITY_DIR, "report.json"),
-    JSON.stringify({ total: results.length, failed: failed.length, stereoOk, results }, null, 2),
+  const xrBase = runtimeChecks.xrBaseLayerCheck;
+  const xrProj = runtimeChecks.xrProjLayerCheck;
+  const vid = runtimeChecks.videoCheck;
+  const shim = runtimeChecks.shimmerCheck;
+  const runtimeOk =
+    xrBase.pass && xrProj.pass && vid.pass && shim.cinema.pass && shim.living.pass;
+
+  console.log(
+    `WebXR XRWebGLLayer both-eyes check: L(film=${xrBase.left.screenMean.toFixed(1)}, room=${xrBase.left.roomMean.toFixed(1)}), R(film=${xrBase.right.screenMean.toFixed(1)}, room=${xrBase.right.roomMean.toFixed(1)}), ΔMAE=${xrBase.parallax.toFixed(2)}, err=${xrBase.glError} ${xrBase.pass ? "OK" : "FAIL"}`,
+  );
+  console.log(
+    `WebXR XRProjectionLayer both-eyes check: L(film=${xrProj.left.screenMean.toFixed(1)}, room=${xrProj.left.roomMean.toFixed(1)}), R(film=${xrProj.right.screenMean.toFixed(1)}, room=${xrProj.right.roomMean.toFixed(1)}), ΔMAE=${xrProj.parallax.toFixed(2)}, err=${xrProj.glError} ${xrProj.pass ? "OK" : "FAIL"}`,
+  );
+  console.log(
+    `Video 0x0->320x180->640x360 check: emptyRoom=${vid.emptyRoomMean.toFixed(1)}, greenRGB=[${vid.firstRgb.map((n) => n.toFixed(0)).join(",")}], magentaRGB=[${vid.resizeRgb.map((n) => n.toFixed(0)).join(",")}], err=${vid.glError} ${vid.pass ? "OK" : "FAIL"}`,
+  );
+  console.log(
+    `Head-motion 2mm shimmer check: Cinema maxStep=${shim.cinema.maxStep.toFixed(2)}, Living maxStep=${shim.living.maxStep.toFixed(2)} ${shim.cinema.pass && shim.living.pass ? "OK" : "FAIL"}`,
   );
 
-  return failed.length === 0 && stereoOk;
+  writeFileSync(
+    join(PARITY_DIR, "report.json"),
+    JSON.stringify(
+      { total: results.length, failed: failed.length, stereoOk, runtimeChecks, results },
+      null,
+      2,
+    ),
+  );
+
+  return failed.length === 0 && stereoOk && runtimeOk;
 }
