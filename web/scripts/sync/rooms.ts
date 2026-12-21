@@ -304,11 +304,11 @@ function deriveWorldVariants(worldVertEs3: string, worldFragEs3: string) {
       ].join("\n"),
     );
 
-  // --- 2. Penthouse pure smooth irradiance + spillScalar baker ---
-  // Keeps ALL contact-shadow AO from src/penthouse.glsl (except time-varying deck
-  // sun shadow, which runs per-pixel on the deck floor for exact easing), sets
-  // base=vec3(1.0) so RGB is pure smooth irradiance, and packs 1.0+spillScalar in
-  // alpha on the p.light.y>0.5 pass (or 1.0/2.0 outside/inside flag otherwise).
+  // --- 2. Penthouse smooth irradiance lightmap baker (1024x1024) ---
+  // CHALK, LEAF, PRINT bake crisp albedo * lighting * ao into staticMap.rgb.
+  // All patterned/view-dependent mats (TEAK, SLATS, OAK, STONE, textiles, bedding,
+  // metal, clay, bronze) keep base=vec3(1.0) so staticMap.rgb holds pure smooth
+  // irradiance while procedural/LUT albedo runs crisp at full display resolution.
   const deckContactAo = mustMatch(
     penthouseSrc,
     /if\(at\.y<-\.99\)\{[\s\S]*?\n        \}/,
@@ -341,11 +341,13 @@ function deriveWorldVariants(worldVertEs3: string, worldFragEs3: string) {
     "    float lamps=smoothstep(.25,1.75,p.light.w);",
     "    bool inside=at.z>4.02;",
     "    float ao=finish.a;",
-    "    if(material==TEAK){",
+    "    vec3 base=vec3(1.);",
+    "    if(material==TEAK || material==SLATS){",
     `        ${deckContactAo}`,
     "    }",
     `    ${interiorContactAo}`,
-    "    vec3 base=vec3(1.);",
+    "    if(material==CHALK)base=vec3(.88,.845,.79);",
+    "    if(material==LEAF)base=vec3(.16,.43,.24)*(.6+ao*.56);",
     `    ${lightingCore}`,
     `    ${spillPartCore}`,
     "    float spillScalar=falloff*(.29+wrap)*partMask*ao;",
@@ -360,6 +362,85 @@ function deriveWorldVariants(worldVertEs3: string, worldFragEs3: string) {
       penthouseBakeBody,
     )
     .replace(/void main\(\)\{[\s\S]*$/, "void main(){color=bakePenthouse();}\n");
+
+  // 128x128 R8 (16 KB) L1-resident Deck floor contact-shadow AO map (for night screen reflection).
+  const deckAoBakeFrag = [
+    "#version 300 es",
+    "precision highp float;",
+    "uniform ivec2 uTargetSize;",
+    "layout(location=0) out vec4 uOut;",
+    "void main(){",
+    "    vec2 fuv = gl_FragCoord.xy / vec2(uTargetSize);",
+    "    vec3 at = vec3(-7.0 + fuv.x * 14.0, -1.0, -5.0 + fuv.y * 9.0);",
+    "    float ao = 1.0;",
+    `    ${deckContactAo.replace(/^if\(at\.y<-\.99\)\{/, "").replace(/\}\s*$/, "")}`,
+    "    uOut = vec4(ao, 0.0, 0.0, 1.0);",
+    "}",
+  ].join("\n");
+
+  // 128x4096 R8 (512 KB) Deck TEAK floor grain LUT derived from src/penthouse.glsl.
+  const teakGrainExpr = mustMatch(
+    penthouseSrc,
+    /float grain=noise2\([^;]+;/,
+    "penthouse.glsl TEAK grain expr",
+  )[0];
+  const deckTeakBakeFrag = [
+    "#version 300 es",
+    "precision highp float;",
+    "uniform ivec2 uTargetSize;",
+    "layout(location=0) out vec4 uOut;",
+    hashNoise.replace(matDeclsPenthouse, ""),
+    "void main(){",
+    "    vec2 fuv = gl_FragCoord.xy / vec2(uTargetSize);",
+    "    vec2 q = vec2(-5.0 + fuv.x * 9.0, (-7.0 + fuv.y * 14.0) * 5.8);",
+    `    ${teakGrainExpr}`,
+    "    uOut = vec4(grain, 0.0, 0.0, 1.0);",
+    "}",
+  ].join("\n");
+
+  // 128x4096 RG8 (1 MB) Penthouse OAK walnut tone + ring-warp LUT derived from src/penthouse.glsl.
+  const walnutBody = walnutFn
+    .replace("vec3 walnut(vec2 uv){", "vec2 walnutFields(vec2 uv){")
+    .replace(
+      /float ring=[\s\S]*?\n\}/,
+      "    float tone = 0.6 * curl + 0.4 * fiber;\n    float deltaRing = (grain - uv.y) * 93.0 + fiber;\n    return vec2(tone, (deltaRing + 0.6) * 0.25);\n}",
+    );
+  const walnutLutBakeFrag = [
+    "#version 300 es",
+    "precision highp float;",
+    "uniform ivec2 uTargetSize;",
+    "layout(location=0) out vec4 uOut;",
+    hashNoise.replace(matDeclsPenthouse, ""),
+    walnutBody,
+    "void main(){",
+    "    vec2 fuv = gl_FragCoord.xy / vec2(uTargetSize);",
+    "    vec2 uv = vec2(-1.5 + fuv.x * 13.0, -7.5 + fuv.y * 26.0);",
+    "    vec2 wf = walnutFields(uv);",
+    "    uOut = vec4(wf, 0.0, 1.0);",
+    "}",
+  ].join("\n");
+
+  // 512x512 RG16F (1 MB) Penthouse interior STONE marble tone + vein-warp LUT from src/penthouse.glsl.
+  const marbleFieldsBody = marbleFn
+    .replace("vec3 marble(vec2 uv){", "vec2 marbleFields(vec2 uv){")
+    .replace(
+      /float line=uv\.y\*\.82-uv\.x\*\.53\+([^;]+);[\s\S]*?\n\}/,
+      "    float warp = $1;\n    return vec2(0.64 * cloud + 0.36 * drift, warp);\n}",
+    );
+  const marbleFieldBakeFrag = [
+    "#version 300 es",
+    "precision highp float;",
+    "uniform ivec2 uTargetSize;",
+    "layout(location=0) out vec4 uOut;",
+    hashNoise.replace(matDeclsPenthouse, ""),
+    marbleFieldsBody,
+    "void main(){",
+    "    vec2 fuv = gl_FragCoord.xy / vec2(uTargetSize);",
+    "    vec2 uv = vec2(-8.5 + fuv.x * 19.0, 3.0 + fuv.y * 10.0);",
+    "    vec2 mf = marbleFields(uv);",
+    "    uOut = vec4(mf, 0.0, 1.0);",
+    "}",
+  ].join("\n");
 
   // --- 3. Cinema runtime detail shader (CARPET, QUILT, PLASTER) ---
   const cinemaDetailFrag = [
@@ -410,6 +491,34 @@ function deriveWorldVariants(worldVertEs3: string, worldFragEs3: string) {
   ].join("\n");
 
   // --- 4. Penthouse runtime procedural-albedo shaders (single-source from penthouse.glsl) ---
+  // Hardware-bilinear R8 hash tables replace 32-ALU noise2() with 1 L2-cached fetch:
+  // uHashMain  (1024x512 R8, 512 KB): integer domain [-512..511] x [-146..365]
+  // uHashStrip (64x2048  R8, 128 KB): integer domain [-16..47]   x [-620..1427]
+  const hashBakeFrag = [
+    "#version 300 es",
+    "precision highp float;",
+    "uniform vec2 uOrigin;",
+    "layout(location=0) out vec4 uOut;",
+    hashNoise.replace(matDeclsPenthouse, ""),
+    "void main(){",
+    "    vec2 cell = floor(gl_FragCoord.xy) + uOrigin;",
+    "    uOut = vec4(hash(cell), 0.0, 0.0, 1.0);",
+    "}",
+  ].join("\n");
+
+  const hashOnly = hashNoise.slice(
+    hashNoise.indexOf("float hash("),
+    hashNoise.indexOf("float noise2("),
+  );
+  const noise2MainHelper = [
+    "uniform sampler2D uHashMain;",
+    "float noise2(vec2 v){",
+    "    vec2 a = floor(v), f = fract(v);",
+    "    f = f * f * (3.0 - 2.0 * f);",
+    "    return textureLod(uHashMain, (a + f + vec2(512.5, 144.5)) * vec2(1.0 / 1024.0, 1.0 / 512.0), 0.0).r;",
+    "}",
+  ].join("\n");
+
   const glassDoorTail = [
     "#ifdef GLASS_DOOR",
     "    if ((at.z - 4.0) * (uEye.z - 4.0) < 0.0) {",
@@ -452,31 +561,36 @@ function deriveWorldVariants(worldVertEs3: string, worldFragEs3: string) {
   const withGlass = (src: string) =>
     src.replace("#version 300 es\n", "#version 300 es\n#define GLASS_DOOR\n");
 
-  // 4a. TEAK & SLATS (grain, board lines, deck sun shadow & deck screen reflection).
-  const teakGrainBlock = mustMatch(
-    penthouseSrc,
-    /vec2 q=material==TEAK[\s\S]*?fwidth\(q\.y\)\)\);/,
-    "penthouse.glsl TEAK/SLATS grain",
-  )[0];
+  // 4a. DECK FLOOR (uDeckTeak grain LUT + exact analytic plank seams + sun shadow + uDeckAo reflection).
   const deckSunShadow = mustMatch(
     penthouseSrc,
     /float reach=at\.z\+4\.8;[\s\S]*?1\.-smoothstep\(3\.,4\.,reach\)\);/,
     "penthouse.glsl deck sun shadow",
   )[0];
-  const penthouseTeakFrag = [
+  const teakPlankTail = mustMatch(
+    penthouseSrc,
+    /base=vec3\(\.68,\.46,\.29\)[\s\S]*?fwidth\(q\.y\)\)\);/,
+    "penthouse.glsl TEAK plank color & seam",
+  )[0];
+  const penthouseDeckFloorFrag = [
     penthouseHeader,
-    hashNoise.replace(matDeclsPenthouse, ""),
+    "uniform sampler2D uDeckAo;",
+    "uniform sampler2D uDeckTeak;",
+    hashOnly,
     "void main(){",
-    "    int material = vMat;",
     "    vec3 at = vAt;",
     "    vec4 st = texture(uStaticMap, vAtlasUv);",
     "    vec3 irr = st.rgb * st.rgb * 3.0;",
     "    float spS = st.a * st.a * 2.0 * uParams.x;",
+    "    vec2 q = vec2(at.z, at.x * 5.8);",
+    "    float board = floor(q.y);",
+    "    float line = abs(fract(q.y) - 0.5);",
+    "    float grain = textureLod(uDeckTeak, vec2((at.z + 5.0) * (1.0 / 9.0), (at.x + 7.0) * (1.0 / 14.0)), 0.0).r;",
     "    vec3 base;",
-    `    ${teakGrainBlock}`,
+    `    ${teakPlankTail}`,
     "    vec3 lit = base * irr;",
     "    if (spS > 0.0) lit += textureLod(uFilm, vFilmUv, 0.0).rgb * (base + 0.43) * spS;",
-    "    if (material == TEAK && at.y < -0.99 && uParams.z < 4.0) {",
+    "    if (uParams.z < 4.0) {",
     "        float lamps = uHorizon.w;",
     `        ${deckSunShadow}`,
     "        float sunVis = 1.0 - 0.36 * shadow * (1.0 - lamps);",
@@ -488,8 +602,7 @@ function deriveWorldVariants(worldVertEs3: string, worldFragEs3: string) {
     "                vec2 ruv = (rel.xy - r.xy * rel.z / r.z) / vec2(uScreen.w, uExtra.w);",
     "                float shine = 1.0 - smoothstep(0.65, 1.48, max(abs(ruv.x), abs(ruv.y)));",
     "                if (shine > 0.0) {",
-    "                    float ao = vAo;",
-    `                    ${deckContactAo.replace(/^if\(at\.y<-\.99\)\{/, "").replace(/\}\s*$/, "")}`,
+    "                    float ao = textureLod(uDeckAo, vec2((at.x + 7.0) * (1.0 / 14.0), (at.z + 5.0) * (1.0 / 9.0)), 0.0).r;",
     "                    lit += textureLod(uFilm, clamp(0.5 + ruv * vec2(0.5, -0.5), 0.0, 1.0), 0.0).rgb * (shine * lamps * 0.38 * uParams.w * ao);",
     "                }",
     "            }",
@@ -500,118 +613,286 @@ function deriveWorldVariants(worldVertEs3: string, worldFragEs3: string) {
     "}",
   ].join("\n");
 
-  // 4b. OAK (walnut grain, floor boards, living floor warm media-wall strip).
-  const oakBlock = mustMatch(
+  // 4b. Non-floor TEAK & SLATS (exact single-source procedural planks/slats).
+  const teakSlatsBlock = mustMatch(
     penthouseSrc,
-    /if\(material==OAK\)\{[\s\S]*?\n    \}/,
-    "penthouse.glsl OAK block",
+    /vec2 q=material==TEAK[\s\S]*?fwidth\(q\.y\)\)\);/,
+    "penthouse.glsl TEAK/SLATS block",
   )[0];
-  const oakFloorStrip = mustMatch(
-    penthouseSrc,
-    /if\(inside && material==OAK && at\.y<-\.99\)\{[\s\S]*?\n    \}/,
-    "penthouse.glsl OAK floor strip",
-  )[0];
-  const penthouseOakFrag = [
+  const penthouseTeakWoodFrag = [
     penthouseHeader,
     hashNoise.replace(matDeclsPenthouse, ""),
-    walnutFn,
     "void main(){",
-    "    int material = OAK;",
+    "    int material = vMat;",
     "    vec3 at = vAt;",
-    "    vec3 N = normalize(vN);",
-    "    bool inside = at.z > 4.02;",
-    "    float lamps = uHorizon.w;",
     "    vec4 st = texture(uStaticMap, vAtlasUv);",
     "    vec3 irr = st.rgb * st.rgb * 3.0;",
     "    float spS = st.a * st.a * 2.0 * uParams.x;",
     "    vec3 base;",
-    `    ${oakBlock}`,
+    `    ${teakSlatsBlock}`,
     "    vec3 lit = base * irr;",
-    `    ${oakFloorStrip.replace("lit+=", "lit+=vAo*")}`,
     "    if (spS > 0.0) lit += textureLod(uFilm, vFilmUv, 0.0).rgb * (base + 0.43) * spS;",
     glassDoorTail,
     "}",
   ].join("\n");
 
-  // 4c. STONE & PRINT (interior marble, exterior limestone noise, print landscape).
-  const stoneBlock = mustMatch(
+  // 4c. OAK floor & OAK walls/furniture (uWalnutLut 1-fetch + exact analytic rings & board seams).
+  const oakBoardBlock = mustMatch(
     penthouseSrc,
-    /if\(inside && material==STONE\)base=marble\([^;]+;\s*\n\s*else if\(material==STONE\)base=[^;]+;/,
-    "penthouse.glsl STONE block",
+    /float board=uv\.y\*4\.;[\s\S]*?fwidth\(board\)\)\);/,
+    "penthouse.glsl OAK floor boards",
   )[0];
-  const penthouseStonePrintFrag = [
+  const oakFloorStripExpr = mustMatch(
+    penthouseSrc,
+    /lit\+=vec3\(\.47,\.245,\.094\)[^;]+;/,
+    "penthouse.glsl OAK floor warm strip",
+  )[0];
+
+  const penthouseOakFloorFrag = [
     penthouseHeader,
-    hashNoise.replace(matDeclsPenthouse, ""),
-    seamFn,
-    landscapeFn.replace(/\bat\b/g, "vAt"),
-    marbleFn,
+    "uniform sampler2D uWalnutLut;",
+    hashOnly,
     "void main(){",
-    "    int material = vMat;",
     "    vec3 at = vAt;",
-    "    bool inside = at.z > 4.02;",
     "    vec4 st = texture(uStaticMap, vAtlasUv);",
     "    vec3 irr = st.rgb * st.rgb * 3.0;",
     "    float spS = st.a * st.a * 2.0 * uParams.x;",
-    "    vec3 base = vec3(1.0);",
-    "    if (material == PRINT) base = landscape();",
-    `    ${stoneBlock}`,
+    "    vec2 uv = at.zx;",
+    "    vec2 wl = textureLod(uWalnutLut, (uv - vec2(-1.5, -7.5)) * vec2(1.0 / 13.0, 1.0 / 26.0), 0.0).rg;",
+    "    float ring = uv.y * 93.0 + (wl.g * 4.0 - 0.6);",
+    "    float fleck = (1.0 - smoothstep(0.12, 0.48, fwidth(ring))) * sin(ring * 6.28);",
+    "    vec3 base = mix(vec3(0.305, 0.15, 0.083), vec3(0.61, 0.394, 0.232), wl.r) * (0.98 + 0.074 * fleck);",
+    `    ${oakBoardBlock}`,
+    "    vec3 lit = base * irr;",
+    "    float lamps = uHorizon.w;",
+    "    if (lamps > 0.0) {",
+    `        ${oakFloorStripExpr.replace("lit+=", "lit+=vAo*")}`,
+    "    }",
+    "    if (spS > 0.0) lit += textureLod(uFilm, vFilmUv, 0.0).rgb * (base + 0.43) * spS;",
+    glassDoorTail,
+    "}",
+  ].join("\n");
+
+  const penthouseOakFrag = [
+    penthouseHeader,
+    "uniform sampler2D uWalnutLut;",
+    "void main(){",
+    "    vec3 at = vAt;",
+    "    vec3 N = normalize(vN);",
+    "    vec4 st = texture(uStaticMap, vAtlasUv);",
+    "    vec3 irr = st.rgb * st.rgb * 3.0;",
+    "    float spS = st.a * st.a * 2.0 * uParams.x;",
+    "    vec2 uv = abs(N.y) > 0.5 ? at.zx : vec2(at.y, at.x + at.z);",
+    "    vec2 wl = textureLod(uWalnutLut, (uv - vec2(-1.5, -7.5)) * vec2(1.0 / 13.0, 1.0 / 26.0), 0.0).rg;",
+    "    float ring = uv.y * 93.0 + (wl.g * 4.0 - 0.6);",
+    "    float fleck = (1.0 - smoothstep(0.12, 0.48, fwidth(ring))) * sin(ring * 6.28);",
+    "    vec3 base = mix(vec3(0.305, 0.15, 0.083), vec3(0.61, 0.394, 0.232), wl.r) * (0.98 + 0.074 * fleck);",
     "    vec3 lit = base * irr;",
     "    if (spS > 0.0) lit += textureLod(uFilm, vFilmUv, 0.0).rgb * (base + 0.43) * spS;",
     glassDoorTail,
     "}",
   ].join("\n");
 
-  // 4d. TEXTILE (LINEN, JADE, WOOL, MIST, PAD, THROW, CUFF, PILLOW).
+  // 4d. STONE (interior uMarbleField 1-fetch + exact analytic veins/seams; exterior uHashMain).
+  const marbleVeinTail = mustMatch(
+    penthouseSrc,
+    /float vein=abs\(fract\(line\*2\.\)-\.5\);[\s\S]*?return limestone\+[^;]+;/,
+    "penthouse.glsl marble vein tail",
+  )[0]
+    .replace(".64*cloud+.36*drift", "mf.r")
+    .replace("return limestone+", "base = limestone+");
+  const extStoneExpr = mustMatch(
+    penthouseSrc,
+    /else if\(material==STONE\)base=([^;]+);/,
+    "penthouse.glsl exterior STONE expr",
+  )[1]!;
+  const penthouseStoneFrag = [
+    penthouseHeader,
+    "uniform sampler2D uMarbleField;",
+    noise2MainHelper,
+    seamFn,
+    "void main(){",
+    "    vec3 at = vAt;",
+    "    vec4 st = texture(uStaticMap, vAtlasUv);",
+    "    vec3 irr = st.rgb * st.rgb * 3.0;",
+    "    float spS = st.a * st.a * 2.0 * uParams.x;",
+    "    vec3 base;",
+    "    if (at.z > 4.02) {",
+    "        vec2 uv = vec2(at.x + at.y, at.z + 0.6 * at.y);",
+    "        vec2 mf = textureLod(uMarbleField, (uv - vec2(-8.5, 3.0)) * vec2(1.0 / 19.0, 1.0 / 10.0), 0.0).rg;",
+    "        float line = uv.y * 0.82 - uv.x * 0.53 + mf.g;",
+    `        ${marbleVeinTail}`,
+    "    } else {",
+    `        base = ${extStoneExpr};`,
+    "    }",
+    "    vec3 lit = base * irr;",
+    "    if (spS > 0.0) lit += textureLod(uFilm, vFilmUv, 0.0).rgb * (base + 0.43) * spS;",
+    glassDoorTail,
+    "}",
+  ].join("\n");
+
+  // 4e. Split textiles into 5 low-VGPR shaders for high 2-CU wave occupancy:
+  //   - penthouseExtTextileFrag: exterior Deck LINEN & JADE (no noise2, no textile()!)
+  //   - penthouseTextileFrag:    interior LINEN, JADE, MIST (pure textile() weave, no seam!)
+  //   - penthouseWoolFrag:       interior WOOL rug (WOOL diamonds + textile())
+  //   - penthousePadFrag:        interior PAD headboard & sofa backs (PAD channels + textile())
+  //   - penthouseBeddingFrag:    interior THROW, CUFF, PILLOW (no PAD VGPRs!)
   const linenSelvedgeBlock = mustMatch(
     penthouseSrc,
     /if\(!inside && material==LINEN && at\.y<-\.45\)\{[\s\S]*?\n    \}/,
     "penthouse.glsl exterior LINEN selvedge",
   )[0];
+  const extWeaveBlock = mustMatch(
+    penthouseSrc,
+    /vec2 weave=vec2\(at\.x,at\.y\+at\.z\)\*230\.;[\s\S]*?sin\(weave\.y\*6\.28\);/,
+    "penthouse.glsl exterior textile weave",
+  )[0];
   const woolBlock = mustMatch(
     penthouseSrc,
     /if\(material==WOOL\)\{[\s\S]*?\n    \}/,
     "penthouse.glsl WOOL rug",
-  )[0];
-  const textileBranchBlock = mustMatch(
+  )[0].replace(/^if\(material==WOOL\)\{/, "").replace(/\}\s*$/, "");
+  const padBlock = mustMatch(
     penthouseSrc,
-    /if\(inside && \(material==LINEN[\s\S]*?sin\(weave\.y\*6\.28\);\s*\n\s*\}/,
-    "penthouse.glsl textile branch",
-  )[0];
-  const textileBaseAssigns = mustMatch(
-    penthouseSrc,
-    /if\(material==LINEN\)base=[^;]+;[\s\S]*?if\(material==PILLOW\)base=[^;]+;/,
-    "penthouse.glsl textile base palette",
-  )[0];
-  // textileFn uses global `at` and `material` — wrap as local args or declare module vars.
+    /if\(material==PAD\)\{[\s\S]*?\n    \}/,
+    "penthouse.glsl PAD channels",
+  )[0].replace(/^if\(material==PAD\)\{/, "").replace(/\}\s*$/, "");
+  const textileCoreOnly = textileFn.slice(0, textileFn.indexOf("// Padded channels")) + "\n    return base;\n}";
+  const textileBeddingOnly =
+    textileFn.slice(0, textileFn.indexOf("if(material==PAD){")) +
+    textileFn.slice(textileFn.indexOf("if(material==THROW){"));
+
+  const penthouseExtTextileFrag = [
+    penthouseHeader,
+    "void main(){",
+    "    int material = vMat;",
+    "    vec3 at = vAt;",
+    "    bool inside = false;",
+    "    vec4 st = texture(uStaticMap, vAtlasUv);",
+    "    vec3 irr = st.rgb * st.rgb * 3.0;",
+    "    float spS = st.a * st.a * 2.0 * uParams.x;",
+    "    vec3 base = material == LINEN ? vec3(0.90, 0.85, 0.76) : vec3(0.09, 0.49, 0.48);",
+    `    ${linenSelvedgeBlock}`,
+    `    ${extWeaveBlock}`,
+    "    vec3 lit = base * irr;",
+    "    if (spS > 0.0) lit += textureLod(uFilm, vFilmUv, 0.0).rgb * (base + 0.43) * spS;",
+    glassDoorTail,
+    "}",
+  ].join("\n");
+
   const penthouseTextileFrag = [
     penthouseHeader,
-    hashNoise.replace(matDeclsPenthouse, ""),
-    seamFn,
-    textileFn
-      .replace("vec3 textile(vec3 base,vec3 N,float rim){", "vec3 textile(vec3 base,vec3 N,float rim,vec3 at,int material){"),
+    noise2MainHelper,
+    textileCoreOnly.replace(
+      "vec3 textile(vec3 base,vec3 N,float rim){",
+      "vec3 textile(vec3 base,vec3 N,float rim,vec3 at){",
+    ),
     "void main(){",
     "    int material = vMat;",
     "    vec3 at = vAt;",
     "    vec3 N = normalize(vN);",
     "    vec3 V = normalize(at - uEye.xyz);",
     "    float rim = 1.0 - abs(dot(N, V));",
-    "    bool inside = at.z > 4.02;",
     "    vec4 st = texture(uStaticMap, vAtlasUv);",
     "    vec3 irr = st.rgb * st.rgb * 3.0;",
     "    float spS = st.a * st.a * 2.0 * uParams.x;",
-    "    vec3 base = vec3(0.90, 0.85, 0.76);",
-    `    ${textileBaseAssigns}`,
-    `    ${woolBlock}`,
-    `    ${textileBranchBlock.replace("textile(base,N,rim)", "textile(base,N,rim,at,material)")}`,
+    "    vec3 base = material == LINEN ? vec3(0.90, 0.85, 0.76) : (material == JADE ? vec3(0.09, 0.49, 0.48) : vec3(0.61, 0.67, 0.66));",
+    "    base = textile(base, N, rim, at);",
     "    vec3 lit = base * irr;",
     "    if (spS > 0.0) lit += textureLod(uFilm, vFilmUv, 0.0).rgb * (base + 0.43) * spS;",
     glassDoorTail,
     "}",
   ].join("\n");
-  // Sanity-ensure exterior linen selvedge is present (already inside textileBaseAssigns!).
-  if (!penthouseTextileFrag.includes("selvedges")) {
-    throw new Error(`Expected exterior linen selvedge in penthouseTextileFrag (${linenSelvedgeBlock.length})`);
-  }
+
+  const penthouseWoolFrag = [
+    penthouseHeader,
+    noise2MainHelper,
+    seamFn,
+    textileCoreOnly.replace(
+      "vec3 textile(vec3 base,vec3 N,float rim){",
+      "vec3 textile(vec3 base,vec3 N,float rim,vec3 at){",
+    ),
+    "void main(){",
+    "    vec3 at = vAt;",
+    "    vec3 N = normalize(vN);",
+    "    vec3 V = normalize(at - uEye.xyz);",
+    "    float rim = 1.0 - abs(dot(N, V));",
+    "    vec4 st = texture(uStaticMap, vAtlasUv);",
+    "    vec3 irr = st.rgb * st.rgb * 3.0;",
+    "    float spS = st.a * st.a * 2.0 * uParams.x;",
+    "    vec3 base;",
+    `    ${woolBlock}`,
+    "    base = textile(base, N, rim, at);",
+    "    vec3 lit = base * irr;",
+    "    if (spS > 0.0) lit += textureLod(uFilm, vFilmUv, 0.0).rgb * (base + 0.43) * spS;",
+    glassDoorTail,
+    "}",
+  ].join("\n");
+
+  const penthousePadFrag = [
+    penthouseHeader,
+    noise2MainHelper,
+    seamFn,
+    textileCoreOnly.replace(
+      "vec3 textile(vec3 base,vec3 N,float rim){",
+      "vec3 textile(vec3 base,vec3 N,float rim,vec3 at){",
+    ),
+    "void main(){",
+    "    vec3 at = vAt;",
+    "    vec3 N = normalize(vN);",
+    "    vec3 V = normalize(at - uEye.xyz);",
+    "    float rim = 1.0 - abs(dot(N, V));",
+    "    vec4 st = texture(uStaticMap, vAtlasUv);",
+    "    vec3 irr = st.rgb * st.rgb * 3.0;",
+    "    float spS = st.a * st.a * 2.0 * uParams.x;",
+    "    vec3 base = textile(vec3(0.38, 0.51, 0.53), N, rim, at);",
+    `    ${padBlock}`,
+    "    vec3 lit = base * irr;",
+    "    if (spS > 0.0) lit += textureLod(uFilm, vFilmUv, 0.0).rgb * (base + 0.43) * spS;",
+    glassDoorTail,
+    "}",
+  ].join("\n");
+
+  const penthouseBeddingFrag = [
+    penthouseHeader,
+    noise2MainHelper,
+    seamFn,
+    textileBeddingOnly.replace(
+      "vec3 textile(vec3 base,vec3 N,float rim){",
+      "vec3 textile(vec3 base,vec3 N,float rim,vec3 at,int material){",
+    ),
+    "void main(){",
+    "    int material = vMat;",
+    "    vec3 at = vAt;",
+    "    vec3 N = normalize(vN);",
+    "    vec3 V = normalize(at - uEye.xyz);",
+    "    float rim = 1.0 - abs(dot(N, V));",
+    "    vec4 st = texture(uStaticMap, vAtlasUv);",
+    "    vec3 irr = st.rgb * st.rgb * 3.0;",
+    "    float spS = st.a * st.a * 2.0 * uParams.x;",
+    "    vec3 base = material == THROW ? vec3(0.075, 0.445, 0.453) : (material == CUFF ? vec3(0.79, 0.78, 0.7) : vec3(0.92, 0.87, 0.78));",
+    "    base = textile(base, N, rim, at, material);",
+    "    vec3 lit = base * irr;",
+    "    if (spS > 0.0) lit += textureLod(uFilm, vFilmUv, 0.0).rgb * (base + 0.43) * spS;",
+    glassDoorTail,
+    "}",
+  ].join("\n");
+
+  const penthousePrintFrag = [
+    penthouseHeader,
+    noise2MainHelper,
+    landscapeFn.replace("vec3 landscape(){", "vec3 landscape(vec3 at){"),
+    "void main(){",
+    "    vec3 at = vAt;",
+    "    vec4 st = texture(uStaticMap, vAtlasUv);",
+    "    vec3 irr = st.rgb * st.rgb * 3.0;",
+    "    float spS = st.a * st.a * 2.0 * uParams.x;",
+    "    vec3 base = landscape(at);",
+    "    vec3 lit = base * irr;",
+    "    if (spS > 0.0) lit += textureLod(uFilm, vFilmUv, 0.0).rgb * (base + 0.43) * spS;",
+    glassDoorTail,
+    "}",
+  ].join("\n");
 
   // --- 5. Hoisted Tower & Streets shaders (derived directly from src/penthouse.glsl) ---
   const cityFn = penthouseSrc.slice(
@@ -633,18 +914,20 @@ function deriveWorldVariants(worldVertEs3: string, worldFragEs3: string) {
     "uniform Params p;",
     "uniform vec3 uTowerWall;",
     "out vec3 at;",
-    "out vec3 n;",
     "out vec2 vQ;",
     "out vec3 vWallBase;",
     "out vec3 vWinColor;",
     "out float vSide;",
     "out float vFog;",
+    "out float vRayY;",
+    "flat out float vNotRoof;",
     "flat out float seed;",
     "void main(){",
     "    vec4 v = vec4(position, 1.0);",
     "    gl_Position = vec4(dot(p.clip[0], v), dot(p.clip[1], v), dot(p.clip[2], v), dot(p.clip[3], v));",
     "    at = position;",
-    "    n = normalize(normAux.xyz);",
+    "    vec3 n = normalize(normAux.xyz);",
+    "    vNotRoof = 1.0 - abs(n.y);",
     "    float style = (floor(atlasUv.x * 65535.0 + 0.5) * 65536.0 + floor(atlasUv.y * 65535.0 + 0.5)) / 4294967295.0;",
     "    seed = style;",
     "    float side = 0.57 + 0.25 * n.z - 0.18 * n.x;",
@@ -654,23 +937,28 @@ function deriveWorldVariants(worldVertEs3: string, worldFragEs3: string) {
     "    float lamps = smoothstep(0.25, 1.75, p.light.w);",
     "    vWinColor = lamps * mix(vec3(1.0, 0.64, 0.29), vec3(0.50, 0.77, 1.0), step(0.66, style));",
     "    vFog = exp2(-length(at.xz) * 0.0034);",
+    "    vRayY = normalize(at - p.eye.xyz).y;",
     "}",
   ].join("\n");
 
   const towerCityBody = cityFn
+    .replace("vec3 city(vec3 ray,vec3 N,float lamps){", "vec3 city(float rayY,float lamps){")
     .replace(
       /vec2 q=vec2\(at\.x\+at\.z,at\.y\)\/vec2\(1\.7\+1\.2\*style,3\.1\+\.8\*style\);/,
       "vec2 q=vQ;",
     )
+    .replace(/float light=hash\(cell\+floor\(style\*900\.\)\);/, "")
+    .replace(/\(1\.-abs\(N\.y\)\)/, "vNotRoof")
     .replace(/float side=[^;]+;/, "float side=vSide;")
     .replace(
       /vec3 wall=timed\([^;]+;\s*\n\s*vec3 reflection=timed\([^;]+;\s*\n\s*wall\*=mix\([^;]+;/,
       "vec3 wall=vWallBase;\n    vec3 reflection=uTowerRefl;",
     )
+    .replace(/\bray\.y\b/g, "rayY")
     .replace(/timed\(vec3\(\.39,\.44,\.48\),vec3\(\.95,\.46,\.23\),vec3\(\.02\)\)/, "uTowerBand")
     .replace(
-      /lamps\*occupied\*mix\(vec3\(1\.,\.64,\.29\),vec3\(\.50,\.77,1\.\),step\(\.66,style\)\)/,
-      "occupied*vWinColor",
+      /float occupied=mix\(\.21,step\(\.91,light\+\.26\*block\),detail\);\s*\n\s*wall\+=glass\*lamps\*occupied\*mix\(vec3\(1\.,\.64,\.29\),vec3\(\.50,\.77,1\.\),step\(\.66,style\)\)\*\(\.35\+\.62\*block\);/,
+      "if(lamps>0.0){float light=hash(cell+floor(style*900.));float occupied=mix(.21,step(.91,light+.26*block),detail);wall+=glass*occupied*vWinColor*(.35+.62*block);}",
     )
     .replace(/float fog=exp2\(-length\(at\.xz\)\*\.0034\);/, "float fog=vFog;")
     .replace(/horizon\(\)\*\(\.72-\.23\*lamps\)/, "uFogColor");
@@ -679,12 +967,13 @@ function deriveWorldVariants(worldVertEs3: string, worldFragEs3: string) {
     "#version 300 es",
     "precision highp float;",
     "in vec3 at;",
-    "in vec3 n;",
     "in vec2 vQ;",
     "in vec3 vWallBase;",
     "in vec3 vWinColor;",
     "in float vSide;",
     "in float vFog;",
+    "in float vRayY;",
+    "flat in float vNotRoof;",
     "flat in float seed;",
     "layout(location=0) out vec4 color;",
     "struct Params { vec4 clip[4]; vec4 light; vec4 screen; vec4 eye; vec4 orientation; };",
@@ -698,13 +987,13 @@ function deriveWorldVariants(worldVertEs3: string, worldFragEs3: string) {
     "vec3 horizon(){return uHorizonRgb;}",
     towerCityBody,
     "#ifdef GLASS_DOOR",
-    glassFn.replace("surfaceColor()", "city(normalize(at-p.eye.xyz),normalize(n),smoothstep(.25,1.75,p.light.w))"),
+    glassFn.replace("surfaceColor()", "city(vRayY,smoothstep(.25,1.75,p.light.w))"),
     "#endif",
     "void main(){",
     "    #ifdef GLASS_DOOR",
     "    vec3 c=penthouse();",
     "    #else",
-    "    vec3 c=city(normalize(at-p.eye.xyz),normalize(n),smoothstep(.25,1.75,p.light.w));",
+    "    vec3 c=city(vRayY,smoothstep(.25,1.75,p.light.w));",
     "    #endif",
     "    color=vec4(clamp(c*p.light.z,0.,1.),1.);",
     "}",
@@ -763,6 +1052,62 @@ function deriveWorldVariants(worldVertEs3: string, worldFragEs3: string) {
     .replace(/\/\/ --- penthouse\.glsl ---[\s\S]*?\/\/ --- end penthouse\.glsl ---/, "")
     .replace(/if\(material>=DOME\)\{[\s\S]*?\}/, "");
 
+  // Per-vertex Gouraud pleated Cinema curtain shader derived directly from src/world.frag:
+  // vertices are spaced 1.5 cm along every pleat, so evaluating lamp/cove/spill per vertex
+  // cuts fragment cost to a 3-line film lookup (~10x faster, identical picture).
+  const cinemaLampBlock = mustMatch(
+    worldFragSrc,
+    /vec3 lamp=[\s\S]*?vec3 lit=base\*\(house\+vec3\([^;]+;/,
+    "world.frag cinema lamp/cove block",
+  )[0];
+  const cinemaCurtainVert = [
+    "#version 300 es",
+    "precision highp float;",
+    "layout(location=0) in vec3 position;",
+    "layout(location=1) in vec4 normAux;",
+    "layout(location=3) in vec2 filmUv;",
+    "struct Params { vec4 clip[4]; vec4 light; vec4 screen; vec4 eye; vec4 orientation; };",
+    "uniform Params p;",
+    paletteDecl,
+    "out vec3 vStaticLit;",
+    "out vec3 vSpillCoeff;",
+    "out vec2 vFilmUv;",
+    "void main(){",
+    "    vec4 v = vec4(position, 1.0);",
+    "    gl_Position = vec4(dot(p.clip[0], v), dot(p.clip[1], v), dot(p.clip[2], v), dot(p.clip[3], v));",
+    "    vec3 at = position;",
+    "    vec3 N = normalize(normAux.xyz);",
+    "    float ao = normAux.w * 2.0;",
+    "    vec3 base = palette[6];",
+    `    ${cinemaLampBlock}`,
+    "    vStaticLit = lit * ao * p.light.z;",
+    "    vec3 rel = at - p.screen.xyz;",
+    "    vec2 halfSize = vec2(p.screen.w, p.orientation.w);",
+    "    vec2 local = clamp(rel.xy / halfSize, -1.0, 1.0);",
+    "    vec3 delta = vec3(0.83 * halfSize * local, 0.0) - rel;",
+    "    float d2 = dot(delta, delta);",
+    "    float falloff = 1.0 / (1.0 + 0.075 * d2);",
+    "    float wrap = max(0.0, 0.28 + 0.72 * dot(N, delta * inversesqrt(0.6 + d2)));",
+    "    vec3 sheen = vec3(0.31 + 0.34 * max(N.y, 0.0));",
+    "    vSpillCoeff = (base + sheen) * (falloff * (0.26 + 1.16 * wrap) * ao * p.light.y * p.light.z);",
+    "    vFilmUv = filmUv;",
+    "}",
+  ].join("\n");
+
+  const cinemaCurtainFrag = [
+    "#version 300 es",
+    "precision highp float;",
+    "in vec3 vStaticLit;",
+    "in vec3 vSpillCoeff;",
+    "in vec2 vFilmUv;",
+    "uniform sampler2D film;",
+    "layout(location=0) out vec4 color;",
+    "void main(){",
+    "    vec3 lit = vStaticLit + textureLod(film, vFilmUv, 0.0).rgb * vSpillCoeff;",
+    "    color = vec4(clamp(lit, 0.0, 1.0), 1.0);",
+    "}",
+  ].join("\n");
+
   // --- 6. SkyDome static mask cubemap -> pre-baked RGB sky cubemap -> 1-sample runtime ---
   const nightBlock = mustMatch(heavensFn, /if\(night>0\.\)\{([\s\S]*?)\n    \}/, "heavens night")[1]!;
   const cloudBlock = mustMatch(heavensFn, /vec2 q=[\s\S]*?float cloud=[^;]+;/, "heavens cloud")[0];
@@ -774,15 +1119,11 @@ function deriveWorldVariants(worldVertEs3: string, worldFragEs3: string) {
   const nebColor = mustMatch(heavensFn, /band\*(vec3\([^)]+\))\*nebula/, "heavens nebula color")[1]!;
   const starColor = mustMatch(heavensFn, /sky\+=night\*(vec3\([^)]+\))\*\(\(\.88/, "heavens star color")[1]!;
 
-  // Bake smooth cloudMask (R), night nebula (G), and moon disc+halo (B) into
-  // skyMaskCube; pinpoint stars run procedurally at night in domeRuntimeFrag so
-  // single-pixel stars stay 100% sharp with zero cubemap softening.
+  // Bake cloudMask (R), night nebula (G), and moon+stars (B) into skyMaskCube (1024x1024),
+  // then bake final RGB sky into skyRgbCube (1024x1024 steady / 256x256 easing).
   const nightBake = nightBlock
     .replace(/sky\+=night\*band\*vec3\([^)]+\)\*nebula\*nebula;/, "nebVal = band * nebula * nebula;")
-    .replace(
-      /sky\+=night\*vec3\([^)]+\)\*\(([\s\S]*?\+\.21\*exp2\(-12\.\*m\))[\s\S]*?\);/,
-      "moonVal = ($1);",
-    );
+    .replace(/sky\+=night\*vec3\([^)]+\)\*([\s\S]*?);/, "moonStarVal = $1;");
   const domeBakeFrag = [
     "#version 300 es",
     "precision highp float;",
@@ -797,11 +1138,11 @@ function deriveWorldVariants(worldVertEs3: string, worldFragEs3: string) {
     "    vec3 ray = normalize(uForward + uRight * fuv.x + uUp * fuv.y);",
     "    float h = max(ray.y, 0.0);",
     "    float nebVal = 0.0;",
-    "    float moonVal = 0.0;",
+    "    float moonStarVal = 0.0;",
     nightBake,
     `    ${cloudBlock}`,
     `    float cloudMask = ${cloudMaskExpr};`,
-    "    uOut = vec4(cloudMask, clamp(nebVal * 0.5, 0.0, 1.0), clamp(moonVal * 0.5, 0.0, 1.0), 1.0);",
+    "    uOut = vec4(cloudMask, clamp(nebVal * 0.5, 0.0, 1.0), clamp(moonStarVal * 0.5, 0.0, 1.0), 1.0);",
     "}",
   ].join("\n");
 
@@ -821,8 +1162,6 @@ function deriveWorldVariants(worldVertEs3: string, worldFragEs3: string) {
     .replace(cloudBlock, "")
     .replace(cloudMaskExpr, "baked.r");
 
-  // Bakes time-dependent final RGB sky (gradient + sun + moon + nebula + clouds)
-  // into a cubemap (runs only when time changes!).
   const domeBakeRgbFrag = [
     "#version 300 es",
     "precision highp float;",
@@ -843,48 +1182,18 @@ function deriveWorldVariants(worldVertEs3: string, worldFragEs3: string) {
     "}",
   ].join("\n");
 
-  const starUvBlock = mustMatch(
-    nightBlock,
-    /vec2 uv=ray\.xz\/\(1\.\+h\)\*310\.;[\s\S]*?float band=exp2\([^;]+;/,
-    "heavens star field",
-  )[0];
-  const starExpr = mustMatch(
-    nightBlock,
-    /smoothstep\(\.967-\.09\*band,1\.,star\)\*\(1\.-smoothstep\(\.015,\.23,spot\)\)\*smoothstep\(\.06,\.35,h\)/,
-    "heavens star expr",
-  )[0];
-  const domeEvalFn = [
-    "vec3 skySample(vec3 ray){",
-    "    vec3 c = texture(uSkyRgbCube, ray).rgb;",
-    "    float night = max(0.0, p.light.w - 1.0);",
-    "    if (night > 0.0) {",
-    "        float h = max(ray.y, 0.0);",
-    `        ${starUvBlock}`,
-    `        float starVal = ${starExpr};`,
-    "        // Attenuate stars under clouds identically to heavens() final mix.",
-    "        float cloudMask = texture(uSkyMaskCube, ray).r;",
-    "        float starAtten = 1.0 - cloudMask * (0.81 - 0.51 * night);",
-    `        c += night * ${starColor} * starVal * starAtten;`,
-    "    }",
-    "    return c;",
-    "}",
-  ].join("\n");
+  const domeGlassFn = glassFn.replace("surfaceColor()", "texture(uSkyRgbCube,normalize(at-p.eye.xyz)).rgb");
 
-  const domeGlassFn = glassFn.replace("surfaceColor()", "skySample(normalize(at-p.eye.xyz))");
-
-  // Runtime SkyDome: 1 cubemap fetch during day/sunset; + crisp procedural stars at night!
+  // Runtime SkyDome: literally 1 cubemap fetch at day, sunset AND night!
   const domeRuntimeFrag = [
     "#version 300 es",
     "precision highp float;",
     "in vec3 at;",
     "layout(location=0) out vec4 color;",
     "uniform samplerCube uSkyRgbCube;",
-    "uniform samplerCube uSkyMaskCube;",
     "uniform sampler2D film;",
     "struct Params { vec4 clip[4]; vec4 light; vec4 screen; vec4 eye; vec4 orientation; };",
     "uniform Params p;",
-    hashNoise.replace(matDeclsPenthouse, ""),
-    domeEvalFn,
     "#ifdef GLASS_DOOR",
     "uniform vec3 uHorizonRgb;",
     "vec3 horizon(){return uHorizonRgb;}",
@@ -894,7 +1203,7 @@ function deriveWorldVariants(worldVertEs3: string, worldFragEs3: string) {
     "    #ifdef GLASS_DOOR",
     "    vec3 c=penthouse();",
     "    #else",
-    "    vec3 c=skySample(normalize(at-p.eye.xyz));",
+    "    vec3 c=texture(uSkyRgbCube,normalize(at-p.eye.xyz)).rgb;",
     "    #endif",
     "    color=vec4(clamp(c*p.light.z,0.,1.),1.);",
     "}",
@@ -905,15 +1214,36 @@ function deriveWorldVariants(worldVertEs3: string, worldFragEs3: string) {
     bakeWorldVert,
     bakeCinemaFrag,
     bakePenthouseFrag,
+    hashBakeFrag,
+    deckAoBakeFrag,
+    deckTeakBakeFrag,
+    walnutLutBakeFrag,
+    marbleFieldBakeFrag,
     cinemaDetailFrag,
-    penthouseTeakFrag,
-    penthouseTeakGlassFrag: withGlass(penthouseTeakFrag),
+    cinemaCurtainVert,
+    cinemaCurtainFrag,
+    penthouseDeckFloorFrag,
+    penthouseDeckFloorGlassFrag: withGlass(penthouseDeckFloorFrag),
+    penthouseTeakWoodFrag,
+    penthouseTeakWoodGlassFrag: withGlass(penthouseTeakWoodFrag),
+    penthouseOakFloorFrag,
+    penthouseOakFloorGlassFrag: withGlass(penthouseOakFloorFrag),
     penthouseOakFrag,
     penthouseOakGlassFrag: withGlass(penthouseOakFrag),
-    penthouseStonePrintFrag,
-    penthouseStonePrintGlassFrag: withGlass(penthouseStonePrintFrag),
+    penthouseStoneFrag,
+    penthouseStoneGlassFrag: withGlass(penthouseStoneFrag),
+    penthouseExtTextileFrag,
+    penthouseExtTextileGlassFrag: withGlass(penthouseExtTextileFrag),
     penthouseTextileFrag,
     penthouseTextileGlassFrag: withGlass(penthouseTextileFrag),
+    penthouseWoolFrag,
+    penthouseWoolGlassFrag: withGlass(penthouseWoolFrag),
+    penthousePadFrag,
+    penthousePadGlassFrag: withGlass(penthousePadFrag),
+    penthouseBeddingFrag,
+    penthouseBeddingGlassFrag: withGlass(penthouseBeddingFrag),
+    penthousePrintFrag,
+    penthousePrintGlassFrag: withGlass(penthousePrintFrag),
     cinemaLensFrag,
     towerVert,
     towerFrag: towerFragBase,

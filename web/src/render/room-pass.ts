@@ -6,18 +6,34 @@ import type { Matrix, Room, Sky } from "../contract.ts";
 import {
   bezelFrag,
   bezelGlassFrag,
+  cinemaCurtainFrag,
+  cinemaCurtainVert,
   cinemaDetailFrag,
   cinemaLensFrag,
   domeRuntimeFrag,
   domeRuntimeGlassFrag,
+  penthouseBeddingFrag,
+  penthouseBeddingGlassFrag,
+  penthouseDeckFloorFrag,
+  penthouseDeckFloorGlassFrag,
+  penthouseExtTextileFrag,
+  penthouseExtTextileGlassFrag,
+  penthouseOakFloorFrag,
+  penthouseOakFloorGlassFrag,
   penthouseOakFrag,
   penthouseOakGlassFrag,
-  penthouseStonePrintFrag,
-  penthouseStonePrintGlassFrag,
-  penthouseTeakFrag,
-  penthouseTeakGlassFrag,
+  penthousePadFrag,
+  penthousePadGlassFrag,
+  penthousePrintFrag,
+  penthousePrintGlassFrag,
+  penthouseStoneFrag,
+  penthouseStoneGlassFrag,
+  penthouseTeakWoodFrag,
+  penthouseTeakWoodGlassFrag,
   penthouseTextileFrag,
   penthouseTextileGlassFrag,
+  penthouseWoolFrag,
+  penthouseWoolGlassFrag,
   streetsFrag,
   streetsGlassFrag,
   towerFrag,
@@ -34,23 +50,32 @@ import {
   type WorldScreen,
   KIND_BAKED_RIM,
   KIND_BAKED_SOLID,
+  KIND_CINEMA_CURTAIN,
   KIND_CINEMA_DETAIL,
   KIND_CINEMA_LENS,
   KIND_EMISSIVE_CINEMA,
   KIND_PENTHOUSE_BEACON,
+  KIND_PENTHOUSE_BEDDING,
   KIND_PENTHOUSE_BEZEL,
+  KIND_PENTHOUSE_DECK_FLOOR,
   KIND_PENTHOUSE_DOME,
+  KIND_PENTHOUSE_EXT_TEXTILE,
   KIND_PENTHOUSE_GLOSS,
   KIND_PENTHOUSE_LED,
   KIND_PENTHOUSE_METAL,
   KIND_PENTHOUSE_OAK,
-  KIND_PENTHOUSE_STONE_PRINT,
+  KIND_PENTHOUSE_OAK_FLOOR,
+  KIND_PENTHOUSE_PAD,
+  KIND_PENTHOUSE_PRINT,
+  KIND_PENTHOUSE_STONE,
   KIND_PENTHOUSE_STREETS,
-  KIND_PENTHOUSE_TEAK,
+  KIND_PENTHOUSE_TEAK_WOOD,
   KIND_PENTHOUSE_TEXTILE,
   KIND_PENTHOUSE_TOWER,
+  KIND_PENTHOUSE_WOOL,
   LAYER_ENCLOSURE,
   LAYER_FG,
+  LAYER_OUTSIDE_FAR,
   LAYER_SKY,
   WORLDS,
   ZONE_BEDROOM,
@@ -130,7 +155,7 @@ layout(location=4) in vec4 meta;
 uniform vec4 uClip[4];
 out vec2 vAtlasUv;
 out vec2 vFilmUv;
-out vec3 vBase;
+out vec3 vSpillTint;
 out vec3 vAt;
 void main() {
   vec4 v = vec4(position, 1.0);
@@ -139,7 +164,8 @@ void main() {
   vFilmUv = filmUv;
   int mat = int(floor(meta.x * 255.0 + 0.5));
   float ao = normAux.w * 2.0;
-  vBase = mat == 28 ? vec3(0.88, 0.845, 0.79) : vec3(0.16, 0.43, 0.24) * (0.6 + ao * 0.56);
+  vec3 avgBase = mat == 22 ? vec3(0.16, 0.43, 0.24) * (0.6 + ao * 0.56) : vec3(0.88, 0.845, 0.79);
+  vSpillTint = avgBase + 0.43;
   vAt = position;
 }`;
 
@@ -230,7 +256,7 @@ const PENTHOUSE_SOLID_FRAG = `#version 300 es
 precision highp float;
 in vec2 vAtlasUv;
 in vec2 vFilmUv;
-in vec3 vBase;
+in vec3 vSpillTint;
 in vec3 vAt;
 layout(location=0) out vec4 color;
 uniform sampler2D uStaticMap;
@@ -244,9 +270,9 @@ uniform vec4 uExtra;
 #endif
 void main() {
   vec4 st = texture(uStaticMap, vAtlasUv);
-  vec3 lit = vBase * (st.rgb * st.rgb * 3.0);
+  vec3 lit = st.rgb * st.rgb * 3.0;
   float spS = st.a * st.a * 2.0 * uParams.x;
-  if (spS > 0.0) lit += textureLod(uFilm, vFilmUv, 0.0).rgb * (vBase + 0.43) * spS;
+  if (spS > 0.0) lit += textureLod(uFilm, vFilmUv, 0.0).rgb * vSpillTint * spS;
   ${GLASS_DOOR_SNIPPET}
   color = vec4(clamp(lit * uParams.y, 0.0, 1.0), 1.0);
 }`;
@@ -388,6 +414,11 @@ interface BakedProgInfo {
   clip: WebGLUniformLocation | null;
   staticMap: WebGLUniformLocation | null;
   film: WebGLUniformLocation | null;
+  hashMain: WebGLUniformLocation | null;
+  deckAo: WebGLUniformLocation | null;
+  deckTeak: WebGLUniformLocation | null;
+  walnutLut: WebGLUniformLocation | null;
+  marbleField: WebGLUniformLocation | null;
   params: WebGLUniformLocation | null;
   eye: WebGLUniformLocation | null;
   horizon: WebGLUniformLocation | null;
@@ -431,6 +462,11 @@ function getBakedUniforms(gl: WebGL2RenderingContext, prog: WebGLProgram): Baked
     clip: gl.getUniformLocation(prog, "uClip[0]"),
     staticMap: gl.getUniformLocation(prog, "uStaticMap"),
     film: gl.getUniformLocation(prog, "uFilm"),
+    hashMain: gl.getUniformLocation(prog, "uHashMain"),
+    deckAo: gl.getUniformLocation(prog, "uDeckAo"),
+    deckTeak: gl.getUniformLocation(prog, "uDeckTeak"),
+    walnutLut: gl.getUniformLocation(prog, "uWalnutLut"),
+    marbleField: gl.getUniformLocation(prog, "uMarbleField"),
     params: gl.getUniformLocation(prog, "uParams"),
     eye: gl.getUniformLocation(prog, "uEye"),
     horizon: gl.getUniformLocation(prog, "uHorizon"),
@@ -575,8 +611,8 @@ function aabbInPortalXZ(
 
 interface DrawItem {
   cluster: MeshCluster;
-  distSq: number;
-  glassDoor: boolean;
+  band: number;
+  glassDoor: number;
 }
 
 export class RoomRenderer {
@@ -589,20 +625,28 @@ export class RoomRenderer {
   private readonly penthouseSolid: [BakedProgInfo, BakedProgInfo];
   private readonly penthouseMetal: [BakedProgInfo, BakedProgInfo];
   private readonly penthouseGloss: [BakedProgInfo, BakedProgInfo];
-  private readonly penthouseTeak: [BakedProgInfo, BakedProgInfo];
+  private readonly penthouseDeckFloor: [BakedProgInfo, BakedProgInfo];
+  private readonly penthouseTeakWood: [BakedProgInfo, BakedProgInfo];
+  private readonly penthouseOakFloor: [BakedProgInfo, BakedProgInfo];
   private readonly penthouseOak: [BakedProgInfo, BakedProgInfo];
-  private readonly penthouseStonePrint: [BakedProgInfo, BakedProgInfo];
+  private readonly penthouseStone: [BakedProgInfo, BakedProgInfo];
+  private readonly penthouseExtTextile: [BakedProgInfo, BakedProgInfo];
   private readonly penthouseTextile: [BakedProgInfo, BakedProgInfo];
+  private readonly penthouseWool: [BakedProgInfo, BakedProgInfo];
+  private readonly penthousePad: [BakedProgInfo, BakedProgInfo];
+  private readonly penthouseBedding: [BakedProgInfo, BakedProgInfo];
+  private readonly penthousePrint: [BakedProgInfo, BakedProgInfo];
 
   private readonly emissiveCinema: FlatProgInfo;
   private readonly flatColor: [FlatProgInfo, FlatProgInfo];
   private readonly cinemaLens: WorldProgInfo;
+  private readonly cinemaCurtain: WorldProgInfo;
   private readonly tower: [WorldProgInfo, WorldProgInfo];
   private readonly streets: [WorldProgInfo, WorldProgInfo];
   private readonly bezel: [WorldProgInfo, WorldProgInfo];
   private readonly dome: [WorldProgInfo, WorldProgInfo];
 
-  // Pre-allocated scratch buffers (zero per-frame allocations).
+  // Pre-allocated scratch buffers (zero per-frame HeapNumber or object allocations).
   private readonly clip = new Float32Array(16);
   private readonly seen = new Float32Array(12);
   private readonly planes = new Float32Array(24);
@@ -613,24 +657,17 @@ export class RoomRenderer {
   private readonly towerBandRgb = new Float32Array(3);
   private readonly asphaltRgb = new Float32Array(3);
   private readonly tileRgb = new Float32Array(3);
+  // [0]=eyeX, [1]=eyeY, [2]=eyeZ, [3]=time, [4]=shade, [5]=lamps, [6]=glow, [7]=blink, [8]=spillScale
+  private readonly eyeScalars = new Float32Array(12);
   private readonly fgQueue: DrawItem[] = [];
   private readonly encQueue: DrawItem[] = [];
+  private readonly farQueue: DrawItem[] = [];
   private readonly skyQueue: DrawItem[] = [];
   private readonly itemPool: DrawItem[] = [];
 
-  // Per-eye draw state fields (avoid closures in `draw()` -> 0 B/frame).
   private curMesh: RoomGpuMesh | null = null;
   private curPenthouse = false;
   private curScr: WorldScreen | null = null;
-  private curEyeX = 0;
-  private curEyeY = 0;
-  private curEyeZ = 0;
-  private curTime = 0;
-  private curShade = 0;
-  private curLamps = 0;
-  private curGlow = 0;
-  private curBlink = 1;
-  private curSpillScale = 0;
   private curBoundProg: WebGLProgram | null = null;
 
   private lastSeenTime = -999;
@@ -681,11 +718,23 @@ export class RoomRenderer {
       withGlassDefine(PENTHOUSE_GLOSS_FRAG),
       "ph-gloss",
     );
-    this.penthouseTeak = makePair(
+    this.penthouseDeckFloor = makePair(
       DETAIL_WORLD_VERT,
-      penthouseTeakFrag,
-      penthouseTeakGlassFrag,
-      "ph-teak",
+      penthouseDeckFloorFrag,
+      penthouseDeckFloorGlassFrag,
+      "ph-deck-floor",
+    );
+    this.penthouseTeakWood = makePair(
+      DETAIL_WORLD_VERT,
+      penthouseTeakWoodFrag,
+      penthouseTeakWoodGlassFrag,
+      "ph-teak-wood",
+    );
+    this.penthouseOakFloor = makePair(
+      DETAIL_WORLD_VERT,
+      penthouseOakFloorFrag,
+      penthouseOakFloorGlassFrag,
+      "ph-oak-floor",
     );
     this.penthouseOak = makePair(
       DETAIL_WORLD_VERT,
@@ -693,17 +742,47 @@ export class RoomRenderer {
       penthouseOakGlassFrag,
       "ph-oak",
     );
-    this.penthouseStonePrint = makePair(
+    this.penthouseStone = makePair(
       DETAIL_WORLD_VERT,
-      penthouseStonePrintFrag,
-      penthouseStonePrintGlassFrag,
-      "ph-stone-print",
+      penthouseStoneFrag,
+      penthouseStoneGlassFrag,
+      "ph-stone",
+    );
+    this.penthouseExtTextile = makePair(
+      DETAIL_WORLD_VERT,
+      penthouseExtTextileFrag,
+      penthouseExtTextileGlassFrag,
+      "ph-ext-textile",
     );
     this.penthouseTextile = makePair(
       DETAIL_WORLD_VERT,
       penthouseTextileFrag,
       penthouseTextileGlassFrag,
       "ph-textile",
+    );
+    this.penthouseWool = makePair(
+      DETAIL_WORLD_VERT,
+      penthouseWoolFrag,
+      penthouseWoolGlassFrag,
+      "ph-wool",
+    );
+    this.penthousePad = makePair(
+      DETAIL_WORLD_VERT,
+      penthousePadFrag,
+      penthousePadGlassFrag,
+      "ph-pad",
+    );
+    this.penthouseBedding = makePair(
+      DETAIL_WORLD_VERT,
+      penthouseBeddingFrag,
+      penthouseBeddingGlassFrag,
+      "ph-bedding",
+    );
+    this.penthousePrint = makePair(
+      DETAIL_WORLD_VERT,
+      penthousePrintFrag,
+      penthousePrintGlassFrag,
+      "ph-print",
     );
 
     this.emissiveCinema = getFlatUniforms(
@@ -721,6 +800,10 @@ export class RoomRenderer {
     this.cinemaLens = getWorldUniforms(
       gl,
       linkProgram(gl, vrm2WorldVert, cinemaLensFrag, "cinema-lens"),
+    );
+    this.cinemaCurtain = getWorldUniforms(
+      gl,
+      linkProgram(gl, cinemaCurtainVert, cinemaCurtainFrag, "cinema-curtain"),
     );
     this.tower = [
       getWorldUniforms(gl, linkProgram(gl, towerVert, towerFrag, "tower")),
@@ -740,7 +823,7 @@ export class RoomRenderer {
     ];
 
     for (let i = 0; i < 160; i++) {
-      this.itemPool.push({ cluster: null as unknown as MeshCluster, distSq: 0, glassDoor: false });
+      this.itemPool.push({ cluster: null as unknown as MeshCluster, band: 0, glassDoor: 0 });
     }
   }
 
@@ -779,9 +862,14 @@ export class RoomRenderer {
   private sortFrontToBack(list: DrawItem[]): void {
     for (let i = 1; i < list.length; i++) {
       const cur = list[i]!;
+      const curBand = cur.band;
+      const curKey = (cur.cluster.kind << 1) | cur.glassDoor;
       let j = i - 1;
-      while (j >= 0 && list[j]!.distSq > cur.distSq) {
-        list[j + 1] = list[j]!;
+      while (j >= 0) {
+        const prev = list[j]!;
+        if (prev.band < curBand) break;
+        if (prev.band === curBand && ((prev.cluster.kind << 1) | prev.glassDoor) <= curKey) break;
+        list[j + 1] = prev;
         j--;
       }
       list[j + 1] = cur;
@@ -800,14 +888,28 @@ export class RoomRenderer {
         return this.penthouseMetal[gIdx]!;
       case KIND_PENTHOUSE_GLOSS:
         return this.penthouseGloss[gIdx]!;
-      case KIND_PENTHOUSE_TEAK:
-        return this.penthouseTeak[gIdx]!;
+      case KIND_PENTHOUSE_DECK_FLOOR:
+        return this.penthouseDeckFloor[gIdx]!;
+      case KIND_PENTHOUSE_TEAK_WOOD:
+        return this.penthouseTeakWood[gIdx]!;
+      case KIND_PENTHOUSE_OAK_FLOOR:
+        return this.penthouseOakFloor[gIdx]!;
       case KIND_PENTHOUSE_OAK:
         return this.penthouseOak[gIdx]!;
-      case KIND_PENTHOUSE_STONE_PRINT:
-        return this.penthouseStonePrint[gIdx]!;
-      default:
+      case KIND_PENTHOUSE_STONE:
+        return this.penthouseStone[gIdx]!;
+      case KIND_PENTHOUSE_EXT_TEXTILE:
+        return this.penthouseExtTextile[gIdx]!;
+      case KIND_PENTHOUSE_TEXTILE:
         return this.penthouseTextile[gIdx]!;
+      case KIND_PENTHOUSE_WOOL:
+        return this.penthouseWool[gIdx]!;
+      case KIND_PENTHOUSE_PAD:
+        return this.penthousePad[gIdx]!;
+      case KIND_PENTHOUSE_BEDDING:
+        return this.penthouseBedding[gIdx]!;
+      default:
+        return this.penthousePrint[gIdx]!;
     }
   }
 
@@ -817,14 +919,17 @@ export class RoomRenderer {
     const gl = this.gl;
     const mesh = this.curMesh!;
     const scr = this.curScr!;
+    const sc = this.eyeScalars;
+    const eyeX = sc[0]!, eyeY = sc[1]!, eyeZ = sc[2]!;
+    const t = sc[3]!, shade = sc[4]!, lamps = sc[5]!, glow = sc[6]!, blink = sc[7]!, spillScale = sc[8]!;
     gl.depthMask(depthWrite);
 
     for (let i = 0; i < len; i++) {
       const item = queue[i]!;
       const c = item.cluster;
-      const gIdx = item.glassDoor ? 1 : 0;
+      const gIdx = item.glassDoor;
 
-      if (c.kind <= KIND_PENTHOUSE_TEXTILE) {
+      if (c.kind <= KIND_PENTHOUSE_PRINT) {
         const bp = this.lookupBakedProg(c.kind, gIdx);
         if (this.curBoundProg !== bp.prog) {
           this.curBoundProg = bp.prog;
@@ -832,15 +937,20 @@ export class RoomRenderer {
           gl.uniform4fv(bp.clip, this.clip);
           gl.uniform1i(bp.film, 0);
           gl.uniform1i(bp.staticMap, 1);
-          gl.uniform4f(bp.params, this.curSpillScale, this.curBlink, scr.center[2], this.curGlow);
-          if (bp.eye) gl.uniform4f(bp.eye, this.curEyeX, this.curEyeY, this.curEyeZ, 0);
+          if (bp.hashMain) gl.uniform1i(bp.hashMain, 3);
+          if (bp.deckAo) gl.uniform1i(bp.deckAo, 4);
+          if (bp.deckTeak) gl.uniform1i(bp.deckTeak, 5);
+          if (bp.walnutLut) gl.uniform1i(bp.walnutLut, 6);
+          if (bp.marbleField) gl.uniform1i(bp.marbleField, 7);
+          gl.uniform4f(bp.params, spillScale, blink, scr.center[2], glow);
+          if (bp.eye) gl.uniform4f(bp.eye, eyeX, eyeY, eyeZ, 0);
           if (bp.horizon) {
             gl.uniform4f(
               bp.horizon,
               this.horizonRgb[0]!,
               this.horizonRgb[1]!,
               this.horizonRgb[2]!,
-              this.curLamps,
+              lamps,
             );
           }
           if (bp.screen) {
@@ -860,7 +970,7 @@ export class RoomRenderer {
           this.curBoundProg = fp.prog;
           gl.useProgram(fp.prog);
           gl.uniform4fv(fp.clip, this.clip);
-          gl.uniform4f(fp.params, (0.66 + 0.42 * this.curShade) * this.curBlink, 0, 0, 0);
+          gl.uniform4f(fp.params, (0.66 + 0.42 * shade) * blink, 0, 0, 0);
         }
         gl.drawElements(gl.TRIANGLES, c.indexCount, mesh.indexType, c.indexByteOffset);
         continue;
@@ -872,15 +982,15 @@ export class RoomRenderer {
           this.curBoundProg = fp.prog;
           gl.useProgram(fp.prog);
           gl.uniform4fv(fp.clip, this.clip);
-          gl.uniform4f(fp.params, this.curSpillScale, this.curBlink, scr.center[2], this.curGlow);
-          if (fp.eye) gl.uniform4f(fp.eye, this.curEyeX, this.curEyeY, this.curEyeZ, 0);
+          gl.uniform4f(fp.params, spillScale, blink, scr.center[2], glow);
+          if (fp.eye) gl.uniform4f(fp.eye, eyeX, eyeY, eyeZ, 0);
           if (fp.horizon) {
             gl.uniform4f(
               fp.horizon,
               this.horizonRgb[0]!,
               this.horizonRgb[1]!,
               this.horizonRgb[2]!,
-              this.curLamps,
+              lamps,
             );
           }
           if (fp.screen) {
@@ -891,18 +1001,18 @@ export class RoomRenderer {
         if (c.kind === KIND_PENTHOUSE_BEACON) {
           gl.uniform4f(
             fp.color,
-            0.49 + (1.0 - 0.49) * this.curLamps,
-            0.52 + (0.53 - 0.52) * this.curLamps,
-            0.59 + (0.26 - 0.59) * this.curLamps,
+            0.49 + (1.0 - 0.49) * lamps,
+            0.52 + (0.53 - 0.52) * lamps,
+            0.59 + (0.26 - 0.59) * lamps,
             scr.half[1],
           );
         } else {
-          const s = 0.69 + 0.54 * this.curShade;
+          const s = 0.69 + 0.54 * shade;
           gl.uniform4f(
             fp.color,
-            (0.83 + (1.0 - 0.83) * this.curLamps) * s,
-            (0.82 + (0.69 - 0.82) * this.curLamps) * s,
-            (0.72 + (0.34 - 0.72) * this.curLamps) * s,
+            (0.83 + (1.0 - 0.83) * lamps) * s,
+            (0.82 + (0.69 - 0.82) * lamps) * s,
+            (0.72 + (0.34 - 0.72) * lamps) * s,
             scr.half[1],
           );
         }
@@ -912,6 +1022,7 @@ export class RoomRenderer {
 
       let wp: WorldProgInfo;
       if (c.kind === KIND_CINEMA_LENS) wp = this.cinemaLens;
+      else if (c.kind === KIND_CINEMA_CURTAIN) wp = this.cinemaCurtain;
       else if (c.kind === KIND_PENTHOUSE_TOWER) wp = this.tower[gIdx]!;
       else if (c.kind === KIND_PENTHOUSE_STREETS) wp = this.streets[gIdx]!;
       else if (c.kind === KIND_PENTHOUSE_BEZEL) wp = this.bezel[gIdx]!;
@@ -923,10 +1034,9 @@ export class RoomRenderer {
         gl.uniform4fv(wp.clip, this.clip);
         if (wp.film) gl.uniform1i(wp.film, 0);
         if (wp.skyRgbCube) gl.uniform1i(wp.skyRgbCube, 2);
-        if (wp.skyMaskCube) gl.uniform1i(wp.skyMaskCube, 3);
-        if (wp.light) gl.uniform4f(wp.light, this.curShade, this.curGlow, this.curBlink, this.curTime);
+        if (wp.light) gl.uniform4f(wp.light, shade, glow, blink, t);
         if (wp.screen) gl.uniform4f(wp.screen, scr.center[0], scr.center[1], scr.center[2], scr.half[0]);
-        if (wp.eye) gl.uniform4f(wp.eye, this.curEyeX, this.curEyeY, this.curEyeZ, 0);
+        if (wp.eye) gl.uniform4f(wp.eye, eyeX, eyeY, eyeZ, 0);
         if (wp.orientation) {
           gl.uniform4f(wp.orientation, scr.angles[0], scr.angles[1], scr.angles[2], scr.half[1]);
         }
@@ -1014,6 +1124,7 @@ export class RoomRenderer {
 
     this.fgQueue.length = 0;
     this.encQueue.length = 0;
+    this.farQueue.length = 0;
     this.skyQueue.length = 0;
     let poolIdx = 0;
 
@@ -1076,21 +1187,24 @@ export class RoomRenderer {
         continue;
       }
       if (poolIdx >= this.itemPool.length) {
-        this.itemPool.push({ cluster: c, distSq: 0, glassDoor: false });
+        this.itemPool.push({ cluster: c, band: 0, glassDoor: 0 });
       }
       const item = this.itemPool[poolIdx++]!;
       item.cluster = c;
       const cx = Math.max(c.minX, Math.min(eyeX, c.maxX)) - eyeX;
       const cy = Math.max(c.minY, Math.min(eyeY, c.maxY)) - eyeY;
       const cz = Math.max(c.minZ, Math.min(eyeZ, c.maxZ)) - eyeZ;
-      item.distSq = cx * cx + cy * cy + cz * cz;
+      item.band = ((cx * cx + cy * cy + cz * cz) * 0.5) | 0;
       item.glassDoor =
         penthouse &&
         glassPortalVisible &&
-        ((eyeZ < 4.0 && c.maxZ > 4.0) || (eyeZ > 4.0 && c.minZ < 4.0));
+        ((eyeZ < 4.0 && c.maxZ > 4.0) || (eyeZ > 4.0 && c.minZ < 4.0))
+          ? 1
+          : 0;
 
       if (c.layer === LAYER_FG) this.fgQueue.push(item);
       else if (c.layer === LAYER_ENCLOSURE) this.encQueue.push(item);
+      else if (c.layer === LAYER_OUTSIDE_FAR) this.farQueue.push(item);
       else if (c.layer === LAYER_SKY) {
         if (!penthouse || canSeeOutside) this.skyQueue.push(item);
       }
@@ -1098,6 +1212,7 @@ export class RoomRenderer {
 
     this.sortFrontToBack(this.fgQueue);
     this.sortFrontToBack(this.encQueue);
+    this.sortFrontToBack(this.farQueue);
 
     const t = penthouse ? Math.max(0, Math.min(2, room.time)) : 0;
     const lamps = smoothstep(0.25, 1.75, t);
@@ -1122,15 +1237,16 @@ export class RoomRenderer {
     this.curMesh = mesh;
     this.curPenthouse = penthouse;
     this.curScr = scr;
-    this.curEyeX = eyeX;
-    this.curEyeY = eyeY;
-    this.curEyeZ = eyeZ;
-    this.curTime = t;
-    this.curShade = sky.shade;
-    this.curLamps = lamps;
-    this.curGlow = glow;
-    this.curBlink = blink;
-    this.curSpillScale = spillScale;
+    const sc = this.eyeScalars;
+    sc[0] = eyeX;
+    sc[1] = eyeY;
+    sc[2] = eyeZ;
+    sc[3] = t;
+    sc[4] = sky.shade;
+    sc[5] = lamps;
+    sc[6] = glow;
+    sc[7] = blink;
+    sc[8] = spillScale;
     this.curBoundProg = null;
 
     gl.enable(gl.DEPTH_TEST);
@@ -1140,22 +1256,46 @@ export class RoomRenderer {
     gl.frontFace(gl.CCW);
     gl.bindVertexArray(mesh.vao);
 
-    // Pre-bind 3 texture units once per eye: 0 = film swatch, 1 = 1024x1024 staticMap, 2 = skyRgbCube.
+    // Pre-bind texture units once per eye:
+    // 0=film, 1=staticMap, 2=skyRgbCube, 3=hashMain, 4=deckAo, 5=deckTeak, 6=walnutLut, 7=marbleField.
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, filmTex);
     gl.activeTexture(gl.TEXTURE1);
     gl.bindTexture(gl.TEXTURE_2D, baked.staticMap.texture);
-    if (penthouse && baker.activeSkyCube) {
-      gl.activeTexture(gl.TEXTURE2);
-      gl.bindTexture(gl.TEXTURE_CUBE_MAP, baker.activeSkyCube);
-    }
-    if (penthouse && baker.skyMaskCube) {
-      gl.activeTexture(gl.TEXTURE3);
-      gl.bindTexture(gl.TEXTURE_CUBE_MAP, baker.skyMaskCube);
+    if (penthouse) {
+      if (baker.activeSkyCube) {
+        gl.activeTexture(gl.TEXTURE2);
+        gl.bindTexture(gl.TEXTURE_CUBE_MAP, baker.activeSkyCube);
+      }
+      if (baker.hashMainTex) {
+        gl.activeTexture(gl.TEXTURE3);
+        gl.bindTexture(gl.TEXTURE_2D, baker.hashMainTex.texture);
+      }
+      if (baker.deckAoTex) {
+        gl.activeTexture(gl.TEXTURE4);
+        gl.bindTexture(gl.TEXTURE_2D, baker.deckAoTex.texture);
+      }
+      if (baker.deckTeakTex) {
+        gl.activeTexture(gl.TEXTURE5);
+        gl.bindTexture(gl.TEXTURE_2D, baker.deckTeakTex.texture);
+      }
+      if (baker.walnutLutTex) {
+        gl.activeTexture(gl.TEXTURE6);
+        gl.bindTexture(gl.TEXTURE_2D, baker.walnutLutTex.texture);
+      }
+      if (baker.marbleFieldTex) {
+        gl.activeTexture(gl.TEXTURE7);
+        gl.bindTexture(gl.TEXTURE_2D, baker.marbleFieldTex.texture);
+      }
     }
 
+    // 1. Foreground props (furniture, rugs, screen, divider) write depth first.
     this.drawQueue(this.fgQueue, true);
-    this.drawQueue(this.encQueue, false);
+    // 2. Building floors/walls/ceiling (HiZ-rejected behind furniture; writes depth in penthouse for skyline).
+    this.drawQueue(this.encQueue, penthouse);
+    // 3. Distant skyline & streets (HiZ-rejected behind ALL floors/walls/furniture!).
+    this.drawQueue(this.farQueue, true);
+    // 4. SkyDome LAST (HiZ-rejected everywhere except open sky, no depth writes).
     this.drawQueue(this.skyQueue, false);
 
     gl.bindVertexArray(null);
@@ -1179,10 +1319,17 @@ export class RoomRenderer {
       this.penthouseSolid,
       this.penthouseMetal,
       this.penthouseGloss,
-      this.penthouseTeak,
+      this.penthouseDeckFloor,
+      this.penthouseTeakWood,
+      this.penthouseOakFloor,
       this.penthouseOak,
-      this.penthouseStonePrint,
+      this.penthouseStone,
+      this.penthouseExtTextile,
       this.penthouseTextile,
+      this.penthouseWool,
+      this.penthousePad,
+      this.penthouseBedding,
+      this.penthousePrint,
     ]) {
       del(pair[0].prog);
       del(pair[1].prog);
@@ -1191,6 +1338,7 @@ export class RoomRenderer {
     del(this.flatColor[0].prog);
     del(this.flatColor[1].prog);
     del(this.cinemaLens.prog);
+    del(this.cinemaCurtain.prog);
     del(this.tower[0].prog);
     del(this.tower[1].prog);
     del(this.streets[0].prog);

@@ -26,18 +26,26 @@ export const KIND_BAKED_RIM = 1;
 export const KIND_CINEMA_DETAIL = 2;
 export const KIND_PENTHOUSE_METAL = 3;
 export const KIND_PENTHOUSE_GLOSS = 4;
-export const KIND_PENTHOUSE_TEAK = 5;
-export const KIND_PENTHOUSE_OAK = 6;
-export const KIND_PENTHOUSE_STONE_PRINT = 7;
-export const KIND_PENTHOUSE_TEXTILE = 8;
-export const KIND_EMISSIVE_CINEMA = 9;
-export const KIND_CINEMA_LENS = 10;
-export const KIND_PENTHOUSE_BEACON = 11;
-export const KIND_PENTHOUSE_LED = 12;
-export const KIND_PENTHOUSE_BEZEL = 13;
-export const KIND_PENTHOUSE_TOWER = 14;
-export const KIND_PENTHOUSE_STREETS = 15;
-export const KIND_PENTHOUSE_DOME = 16;
+export const KIND_PENTHOUSE_DECK_FLOOR = 5;
+export const KIND_PENTHOUSE_TEAK_WOOD = 6;
+export const KIND_PENTHOUSE_OAK_FLOOR = 7;
+export const KIND_PENTHOUSE_OAK = 8;
+export const KIND_PENTHOUSE_STONE = 9;
+export const KIND_PENTHOUSE_EXT_TEXTILE = 10;
+export const KIND_PENTHOUSE_TEXTILE = 11;
+export const KIND_PENTHOUSE_WOOL = 12;
+export const KIND_PENTHOUSE_PAD = 13;
+export const KIND_PENTHOUSE_BEDDING = 14;
+export const KIND_PENTHOUSE_PRINT = 15;
+export const KIND_EMISSIVE_CINEMA = 16;
+export const KIND_CINEMA_LENS = 17;
+export const KIND_CINEMA_CURTAIN = 18;
+export const KIND_PENTHOUSE_BEACON = 19;
+export const KIND_PENTHOUSE_LED = 20;
+export const KIND_PENTHOUSE_BEZEL = 21;
+export const KIND_PENTHOUSE_TOWER = 22;
+export const KIND_PENTHOUSE_STREETS = 23;
+export const KIND_PENTHOUSE_DOME = 24;
 
 export const ZONE_SHARED = 0;
 export const ZONE_OUTSIDE = 1;
@@ -46,7 +54,8 @@ export const ZONE_BEDROOM = 3;
 
 export const LAYER_FG = 0;
 export const LAYER_ENCLOSURE = 1;
-export const LAYER_SKY = 2;
+export const LAYER_OUTSIDE_FAR = 2;
+export const LAYER_SKY = 3;
 
 export interface MeshCluster {
   indexOffset: number;

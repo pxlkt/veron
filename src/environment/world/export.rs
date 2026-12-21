@@ -85,30 +85,39 @@ fn world_json(world: World) -> WorldJson {
     }
 }
 
-// --- VRM3 smooth-lightmap mesh & UV atlas exporter ---
-
-const ATLAS_W: u32 = 1024;
-const ATLAS_H: u32 = 1024;
+// --- VRM3 smooth lightmap (1024x1024) + LUT-accelerated procedural albedo ---
 const GUTTER: u32 = 2;
 
+fn atlas_dims(_world: World) -> (u32, u32) {
+    (1024, 1024)
+}
+
 // Shader kinds matching web/src/render/mesh.ts.
-const KIND_BAKED_SOLID: u8 = 0;
-const KIND_BAKED_RIM: u8 = 1;
-const KIND_CINEMA_DETAIL: u8 = 2;
-const KIND_PENTHOUSE_METAL: u8 = 3;
-const KIND_PENTHOUSE_GLOSS: u8 = 4;
-const KIND_PENTHOUSE_TEAK: u8 = 5;
-const KIND_PENTHOUSE_OAK: u8 = 6;
-const KIND_PENTHOUSE_STONE_PRINT: u8 = 7;
-const KIND_PENTHOUSE_TEXTILE: u8 = 8;
-const KIND_EMISSIVE_CINEMA: u8 = 9;
-const KIND_CINEMA_LENS: u8 = 10;
-const KIND_PENTHOUSE_BEACON: u8 = 11;
-const KIND_PENTHOUSE_LED: u8 = 12;
-const KIND_PENTHOUSE_BEZEL: u8 = 13;
-const KIND_PENTHOUSE_TOWER: u8 = 14;
-const KIND_PENTHOUSE_STREETS: u8 = 15;
-const KIND_PENTHOUSE_DOME: u8 = 16;
+const KIND_BAKED_SOLID: u8 = 0;           // Cinema: Panel/Brass/Black/Piping/Fluting; Penthouse: Chalk/Leaf/Print
+const KIND_BAKED_RIM: u8 = 1;             // Cinema: Velvet, Leather
+const KIND_CINEMA_DETAIL: u8 = 2;         // Cinema: Carpet, Quilt, Plaster
+const KIND_PENTHOUSE_METAL: u8 = 3;       // Penthouse: Metal
+const KIND_PENTHOUSE_GLOSS: u8 = 4;       // Penthouse: Clay, Bronze
+const KIND_PENTHOUSE_DECK_FLOOR: u8 = 5;  // Penthouse: Teak deck floor top (uDeckTeak + uDeckAo)
+const KIND_PENTHOUSE_TEAK_WOOD: u8 = 6;   // Penthouse: Teak non-floor + Slats
+const KIND_PENTHOUSE_OAK_FLOOR: u8 = 7;   // Penthouse: Oak interior floor (uWalnutLut + boards + strip)
+const KIND_PENTHOUSE_OAK: u8 = 8;         // Penthouse: Oak walls/cabinets/furniture (uWalnutLut)
+const KIND_PENTHOUSE_STONE: u8 = 9;       // Penthouse: Stone (uMarbleField + uHashMain)
+const KIND_PENTHOUSE_EXT_TEXTILE: u8 = 10;// Penthouse: exterior Linen, Jade
+const KIND_PENTHOUSE_TEXTILE: u8 = 11;    // Penthouse: interior Linen, Jade, Mist
+const KIND_PENTHOUSE_WOOL: u8 = 12;       // Penthouse: interior Wool rug
+const KIND_PENTHOUSE_PAD: u8 = 13;        // Penthouse: interior Pad headboard & sofa backs
+const KIND_PENTHOUSE_BEDDING: u8 = 14;    // Penthouse: interior Throw, Cuff, Pillow
+const KIND_PENTHOUSE_PRINT: u8 = 15;      // Penthouse: framed Print landscapes (exact albedo & spill)
+const KIND_EMISSIVE_CINEMA: u8 = 16;      // Cinema: Lamp, Cove
+const KIND_CINEMA_LENS: u8 = 17;          // Cinema: Lens, rear Black
+const KIND_CINEMA_CURTAIN: u8 = 18;       // Cinema: pleated Curtain (per-vertex Gouraud)
+const KIND_PENTHOUSE_BEACON: u8 = 19;     // Penthouse: Beacon
+const KIND_PENTHOUSE_LED: u8 = 20;        // Penthouse: Led
+const KIND_PENTHOUSE_BEZEL: u8 = 21;      // Penthouse: Bezel
+const KIND_PENTHOUSE_TOWER: u8 = 22;      // Penthouse: Tower
+const KIND_PENTHOUSE_STREETS: u8 = 23;    // Penthouse: Streets
+const KIND_PENTHOUSE_DOME: u8 = 24;       // Penthouse: SkyDome
 
 // Zone tags for exact portal/side culling.
 const ZONE_SHARED: u8 = 0;
@@ -116,13 +125,16 @@ const ZONE_OUTSIDE: u8 = 1;
 const ZONE_LIVING: u8 = 2;
 const ZONE_BEDROOM: u8 = 3;
 
-// Depth layer tags (0 = foreground depthWrite, 1 = enclosure no-depthWrite, 2 = sky).
+// Depth layer tags:
+// 0 = foreground props (depthWrite), 1 = building floors/walls/ceiling (depthWrite in penthouse),
+// 2 = distant skyline & streets (drawn AFTER floors/walls so HiZ rejects behind deck!), 3 = sky.
 const LAYER_FG: u8 = 0;
 const LAYER_ENCLOSURE: u8 = 1;
-const LAYER_SKY: u8 = 2;
+const LAYER_OUTSIDE_FAR: u8 = 2;
+const LAYER_SKY: u8 = 3;
 
 fn uses_baked_atlas(kind: u8) -> bool {
-    kind <= KIND_PENTHOUSE_TEXTILE
+    kind <= KIND_PENTHOUSE_PRINT
 }
 
 fn sub3(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
@@ -312,7 +324,7 @@ fn classify_patch(
     if !world.in_penthouse() {
         let kind = match mat {
             5 | 9 => KIND_EMISSIVE_CINEMA,         // Lamp, Cove
-            6 => KIND_CINEMA_LENS,                 // Pleated curtains (exact per-pixel fold lighting)
+            6 => KIND_CINEMA_CURTAIN,              // Pleated curtains (constant-folded fold shader)
             12 => KIND_CINEMA_LENS,                // Lens
             8 if mid[2] > 5.8 => KIND_CINEMA_LENS, // Rear projection booth fascia with lens spill
             0 | 1 => KIND_BAKED_RIM,               // Velvet, Leather
@@ -356,6 +368,7 @@ fn classify_patch(
     }
 
     // Penthouse materials (14..=37).
+    let inside = mid[2] > 4.02;
     let kind = match mat {
         14 => KIND_PENTHOUSE_DOME,
         15 => KIND_PENTHOUSE_TOWER,
@@ -365,10 +378,17 @@ fn classify_patch(
         26 => KIND_PENTHOUSE_BEZEL,
         18 => KIND_PENTHOUSE_METAL,
         29 | 31 => KIND_PENTHOUSE_GLOSS,
-        17 | 25 => KIND_PENTHOUSE_TEAK,
+        17 if max[1] < -0.98 && (max[0] - min[0]) > 4.0 => KIND_PENTHOUSE_DECK_FLOOR,
+        17 | 25 => KIND_PENTHOUSE_TEAK_WOOD,
+        24 if max[1] < -0.98 && (max[0] - min[0]) > 4.0 => KIND_PENTHOUSE_OAK_FLOOR,
         24 => KIND_PENTHOUSE_OAK,
-        19 | 32 => KIND_PENTHOUSE_STONE_PRINT,
-        20 | 21 | 30 | 33..=37 => KIND_PENTHOUSE_TEXTILE,
+        19 => KIND_PENTHOUSE_STONE,
+        20 | 21 if !inside => KIND_PENTHOUSE_EXT_TEXTILE,
+        30 => KIND_PENTHOUSE_WOOL,
+        34 => KIND_PENTHOUSE_PAD,
+        35..=37 => KIND_PENTHOUSE_BEDDING,
+        32 => KIND_PENTHOUSE_PRINT,
+        20 | 21 | 33 => KIND_PENTHOUSE_TEXTILE,
         _ => KIND_BAKED_SOLID, // Chalk, Leaf
     };
 
@@ -385,11 +405,22 @@ fn classify_patch(
         ZONE_SHARED
     };
 
-    // Keep interior Chalk walls/divider in LAYER_FG so walls write depth first
-    // and HiZ rejects occluded furniture & skyline behind them.
+    // Put outer boundary floors, ceilings and perimeter walls in LAYER_ENCLOSURE
+    // (drawn after furniture/rugs/screen so HiZ rejects occluded oak/teak/chalk pixels),
+    // and distant skyline/streets in LAYER_OUTSIDE_FAR (drawn AFTER building floors/walls!).
+    let is_floor_enclosure = (mat == Material::Oak as u8 || mat == Material::Teak as u8)
+        && max[1] < -0.98
+        && (max[0] - min[0]) > 4.0;
+    let is_outer_chalk = mat == Material::Chalk as u8
+        && (min[1] > 2.30 || min[2] > 10.95 || max[0] < -6.95 || min[0] > 6.95);
+    let is_roof_slats = mat == Material::Slats as u8 && min[1] > 2.40;
+    let is_far_outside =
+        mat == Material::Streets as u8 || r_mid >= 45.;
     let layer = if mat == Material::SkyDome as u8 {
         LAYER_SKY
-    } else if mat == Material::Streets as u8 {
+    } else if is_far_outside {
+        LAYER_OUTSIDE_FAR
+    } else if is_floor_enclosure || is_outer_chalk || is_roof_slats {
         LAYER_ENCLOSURE
     } else {
         LAYER_FG
@@ -447,12 +478,13 @@ fn detail_weight(mat: u8, _inside: bool, world: World, zone: u8, min: [f32; 3], 
             return 1.0;
         }
     }
-    // Smooth lighting & shadow density (high-frequency surface patterns run in the shader).
+    // All patterned materials run procedural/LUT albedo at runtime, so the 1024x1024
+    // lightmap holds smooth irradiance + contact shadows.
     let base = match mat {
         17 if max[1] < -0.95 => 95., // Deck teak floor (contact shadows + curb glow)
         24 if max[1] < -0.95 => 95., // Interior oak floor (contact shadows)
         30 => 90.,                   // Wool rug (furniture contact shadows)
-        2 | 3 | 6 | 13 => 80.,       // Cinema carpet, sconce walls, fluting, pleated curtains
+        2 | 3 | 6 | 13 => 80.,       // Cinema carpet, sconce walls, fluting
         28 => 58.,                   // Penthouse chalk walls & ceiling (coves, sconces, pendants)
         17 | 19 | 20 | 21 | 24 | 25 | 32..=37 => 48.,
         0 | 1 | 11 => 38.,           // Cinema chairs (velvet, leather, quilt)
@@ -474,7 +506,7 @@ fn detail_weight(mat: u8, _inside: bool, world: World, zone: u8, min: [f32; 3], 
     } else if zone == ZONE_SHARED {
         base * 1.0
     } else {
-        base * 0.35
+        base * 0.38
     }
 }
 
@@ -520,7 +552,7 @@ fn sample_indices(
     min: [f32; 3],
     max: [f32; 3],
     is_cols: bool,
-    _cols: usize,
+    cols: usize,
     rows: usize,
 ) -> Vec<usize> {
     if n == 17 {
@@ -534,6 +566,16 @@ fn sample_indices(
         // rounded_mesh::<6> (Living sofa cushions).
         return vec![0, 2, 4, 6, 7, 9, 11, 13];
     }
+    // Cinema top valance: height j is strictly linear (x, z, normal, ao independent of j).
+    // Brass hems are 2.3 cm tall (exact 1 row); Curtain swag uses 3 rows to hit cove peak.
+    if !is_cols && cols == 90 && n == 6 {
+        if mat == Material::Brass as u8 {
+            return vec![0, 6];
+        }
+        if mat == Material::Curtain as u8 {
+            return vec![0, 2, 4, 6];
+        }
+    }
     // Cinema chair sewn piping [36, 1] -> 18 smooth segments.
     if mat == Material::Piping as u8 && is_cols && n == 36 {
         return (0..=36).step_by(2).collect();
@@ -545,8 +587,8 @@ fn sample_indices(
     (0..=n).collect()
 }
 
-/// Shelf-packs rectangles with `GUTTER` padding into `ATLAS_W x ATLAS_H`.
-fn try_pack(patches: &mut [PreparedPatch], scale: f32) -> bool {
+/// Shelf-packs rectangles with `GUTTER` padding into `atlas_w x atlas_h`.
+fn try_pack(patches: &mut [PreparedPatch], scale: f32, atlas_w: u32, atlas_h: u32) -> bool {
     let mut order: Vec<(usize, u32, u32)> = patches
         .iter()
         .enumerate()
@@ -569,12 +611,12 @@ fn try_pack(patches: &mut [PreparedPatch], scale: f32) -> bool {
     let mut y = GUTTER;
     let mut shelf_h = 0u32;
     for (idx, pw, ph) in order {
-        if x + pw + GUTTER > ATLAS_W {
+        if x + pw + GUTTER > atlas_w {
             x = GUTTER;
             y += shelf_h + GUTTER;
             shelf_h = 0;
         }
-        if y + ph + GUTTER > ATLAS_H {
+        if y + ph + GUTTER > atlas_h {
             return false;
         }
         patches[idx].rect = [x, y, pw, ph];
@@ -808,14 +850,19 @@ fn encode_vrm2(world: World, mesh: &Builder) -> (Vec<u8>, usize, usize, usize, f
         };
 
         let double_sided = p.material == Material::Leaf as u8
-            || p.material == Material::Curtain as u8
             || (p.material == Material::Mist as u8 && min[2] < 4.5 && max[2] > 4.1);
 
         let (want_w, want_h, min_px) = if uses_baked_atlas(kind) {
             let d = nearest_seat_dist(world, min, max);
             let w = detail_weight(p.material, inside, world, zone, min, max);
             let ppm = w / d.powf(0.75);
-            let mpx = if w < 5. { 2 } else { 4 };
+            let mpx = if p.material == Material::Mist as u8 && p.cols == 48 {
+                24
+            } else if w < 5. {
+                2
+            } else {
+                4
+            };
             ((wm * ppm).max(mpx as f32), (hm * ppm).max(mpx as f32), mpx)
         } else {
             (0., 0., 0)
@@ -841,22 +888,24 @@ fn encode_vrm2(world: World, mesh: &Builder) -> (Vec<u8>, usize, usize, usize, f
         });
     }
 
-    // Binary search optimal scale factor so all baked charts fit in ATLAS_W x ATLAS_H.
+    let (atlas_w, atlas_h) = atlas_dims(world);
+
+    // Binary search optimal scale factor so all baked charts fit in atlas_w x atlas_h.
     let mut lo = 0.05f32;
     let mut hi = 4.0f32;
-    while !try_pack(&mut patches, lo) {
+    while !try_pack(&mut patches, lo, atlas_w, atlas_h) {
         lo *= 0.5;
         assert!(lo > 1e-4, "atlas overflow for {world:?}");
     }
     for _ in 0..14 {
         let mid = 0.5 * (lo + hi);
-        if try_pack(&mut patches, mid) {
+        if try_pack(&mut patches, mid, atlas_w, atlas_h) {
             lo = mid;
         } else {
             hi = mid;
         }
     }
-    assert!(try_pack(&mut patches, lo), "final pack failed");
+    assert!(try_pack(&mut patches, lo, atlas_w, atlas_h), "final pack failed");
 
     // Compute atlas fill ratio.
     let used_area: u64 = patches
@@ -864,7 +913,7 @@ fn encode_vrm2(world: World, mesh: &Builder) -> (Vec<u8>, usize, usize, usize, f
         .filter(|p| uses_baked_atlas(p.kind))
         .map(|p| u64::from(p.rect[2]) * u64::from(p.rect[3]))
         .sum();
-    let fill_pct = used_area as f32 * 100. / (ATLAS_W as f32 * ATLAS_H as f32);
+    let fill_pct = used_area as f32 * 100. / (atlas_w as f32 * atlas_h as f32);
 
     // Group patches into clusters keyed by (layer, kind, zone, cell).
     let mut groups: BTreeMap<(u8, u8, u8, u16), Vec<usize>> = BTreeMap::new();
@@ -879,7 +928,18 @@ fn encode_vrm2(world: World, mesh: &Builder) -> (Vec<u8>, usize, usize, usize, f
     let mut indices: Vec<u32> = Vec::new();
     let mut clusters: Vec<ClusterMeta> = Vec::new();
 
-    for ((layer, kind, zone, _cell), patch_ids) in groups {
+    for ((layer, kind, zone, _cell), mut patch_ids) in groups {
+        // Sort skyline towers strictly front-to-back by radial distance so nearer
+        // towers write depth first and HiZ rejects occluded distant towers.
+        if kind == KIND_PENTHOUSE_TOWER {
+            patch_ids.sort_by(|&a, &b| {
+                let pa = &patches[a];
+                let pb = &patches[b];
+                let ra = (0.5 * (pa.min[0] + pa.max[0])).hypot(0.5 * (pa.min[2] + pa.max[2]));
+                let rb = (0.5 * (pb.min[0] + pb.max[0])).hypot(0.5 * (pb.min[2] + pb.max[2]));
+                ra.total_cmp(&rb)
+            });
+        }
         let index_offset = indices.len() as u32;
         let mut aabb = [
             f32::INFINITY,
@@ -900,22 +960,22 @@ fn encode_vrm2(world: World, mesh: &Builder) -> (Vec<u8>, usize, usize, usize, f
             let stride = (p.cols + 1) as u32;
             let [rx, ry, rw, rh] = p.rect;
             let u0 = if rw > 0 {
-                (rx as f32 + 0.5) / ATLAS_W as f32
+                (rx as f32 + 0.5) / atlas_w as f32
             } else {
                 0.
             };
             let u1 = if rw > 0 {
-                ((rx + rw) as f32 - 0.5) / ATLAS_W as f32
+                ((rx + rw) as f32 - 0.5) / atlas_w as f32
             } else {
                 0.
             };
             let v0 = if rh > 0 {
-                (ry as f32 + 0.5) / ATLAS_H as f32
+                (ry as f32 + 0.5) / atlas_h as f32
             } else {
                 0.
             };
             let v1 = if rh > 0 {
-                ((ry + rh) as f32 - 0.5) / ATLAS_H as f32
+                ((ry + rh) as f32 - 0.5) / atlas_h as f32
             } else {
                 0.
             };
@@ -1045,8 +1105,8 @@ fn encode_vrm2(world: World, mesh: &Builder) -> (Vec<u8>, usize, usize, usize, f
     out.extend_from_slice(&(v_count as u32).to_le_bytes());
     out.extend_from_slice(&(indices.len() as u32).to_le_bytes());
     out.extend_from_slice(&(clusters.len() as u32).to_le_bytes());
-    out.extend_from_slice(&ATLAS_W.to_le_bytes());
-    out.extend_from_slice(&ATLAS_H.to_le_bytes());
+    out.extend_from_slice(&atlas_w.to_le_bytes());
+    out.extend_from_slice(&atlas_h.to_le_bytes());
     out.extend_from_slice(&flags.to_le_bytes());
     out.extend_from_slice(&0u32.to_le_bytes());
 

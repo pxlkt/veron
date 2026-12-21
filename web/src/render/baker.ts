@@ -7,8 +7,13 @@ import {
   bakeCinemaFrag,
   bakePenthouseFrag,
   bakeWorldVert,
+  deckAoBakeFrag,
+  deckTeakBakeFrag,
   domeBakeFrag,
   domeBakeRgbFrag,
+  hashBakeFrag,
+  marbleFieldBakeFrag,
+  walnutLutBakeFrag,
 } from "../../generated/shaders.ts";
 import {
   type Caps,
@@ -193,6 +198,11 @@ export class RoomBaker {
   private readonly compPenthouseProg: WebGLProgram;
   private readonly domeBakeProg: WebGLProgram;
   private readonly domeBakeRgbProg: WebGLProgram;
+  private readonly hashBakeProg: WebGLProgram;
+  private readonly deckAoBakeProg: WebGLProgram;
+  private readonly deckTeakBakeProg: WebGLProgram;
+  private readonly walnutLutBakeProg: WebGLProgram;
+  private readonly marbleFieldBakeProg: WebGLProgram;
 
   // Cached uniform locations for zero-allocation steady & easing updates.
   private readonly uCompCinBase: WebGLUniformLocation | null;
@@ -222,6 +232,11 @@ export class RoomBaker {
 
   readonly rooms = new Map<World, BakedRoomTextures>();
   activeSkyCube: WebGLTexture | null = null;
+  hashMainTex: RenderTarget2D | null = null;
+  deckAoTex: RenderTarget2D | null = null;
+  deckTeakTex: RenderTarget2D | null = null;
+  walnutLutTex: RenderTarget2D | null = null;
+  marbleFieldTex: RenderTarget2D | null = null;
 
   constructor(
     gl: WebGL2RenderingContext,
@@ -245,6 +260,11 @@ export class RoomBaker {
     this.compPenthouseProg = linkProgram(gl, FULLSCREEN_VERT, COMP_PENTHOUSE_FRAG, "comp-penthouse");
     this.domeBakeProg = linkProgram(gl, FULLSCREEN_VERT, domeBakeFrag, "bake-sky-mask");
     this.domeBakeRgbProg = linkProgram(gl, FULLSCREEN_VERT, domeBakeRgbFrag, "bake-sky-rgb");
+    this.hashBakeProg = linkProgram(gl, FULLSCREEN_VERT, hashBakeFrag, "bake-hash-lut");
+    this.deckAoBakeProg = linkProgram(gl, FULLSCREEN_VERT, deckAoBakeFrag, "bake-deck-ao");
+    this.deckTeakBakeProg = linkProgram(gl, FULLSCREEN_VERT, deckTeakBakeFrag, "bake-deck-teak");
+    this.walnutLutBakeProg = linkProgram(gl, FULLSCREEN_VERT, walnutLutBakeFrag, "bake-walnut-lut");
+    this.marbleFieldBakeProg = linkProgram(gl, FULLSCREEN_VERT, marbleFieldBakeFrag, "bake-marble-field");
 
     this.uCompCinBase = gl.getUniformLocation(this.compCinemaProg, "uBase");
     this.uCompCinHouse = gl.getUniformLocation(this.compCinemaProg, "uHouse");
@@ -308,7 +328,58 @@ export class RoomBaker {
     gl.bindTexture(gl.TEXTURE_2D, null);
   }
 
+  private ensureHashLuts(): void {
+    if (this.hashMainTex) return;
+    const gl = this.gl;
+    this.hashMainTex = createRenderTarget2D(gl, 1024, 512, gl.R8, gl.RED, gl.UNSIGNED_BYTE, gl.LINEAR);
+    this.deckAoTex = createRenderTarget2D(gl, 128, 128, gl.R8, gl.RED, gl.UNSIGNED_BYTE, gl.LINEAR);
+    this.deckTeakTex = createRenderTarget2D(gl, 128, 4096, gl.R8, gl.RED, gl.UNSIGNED_BYTE, gl.LINEAR);
+    this.walnutLutTex = createRenderTarget2D(gl, 128, 4096, gl.RG8, gl.RG, gl.UNSIGNED_BYTE, gl.LINEAR);
+    const mfFmt = this.caps.colorBufferHalfFloat ? gl.RG16F : gl.RG8;
+    const mfType = this.caps.colorBufferHalfFloat ? gl.HALF_FLOAT : gl.UNSIGNED_BYTE;
+    this.marbleFieldTex = createRenderTarget2D(gl, 512, 512, mfFmt, gl.RG, mfType, gl.LINEAR);
+
+    gl.disable(gl.DEPTH_TEST);
+    gl.disable(gl.BLEND);
+    gl.disable(gl.CULL_FACE);
+    gl.bindVertexArray(this.emptyVao);
+
+    gl.useProgram(this.hashBakeProg);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, this.hashMainTex.fbo);
+    gl.viewport(0, 0, 1024, 512);
+    gl.uniform2f(gl.getUniformLocation(this.hashBakeProg, "uOrigin"), -512, -144);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+
+    gl.useProgram(this.deckAoBakeProg);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, this.deckAoTex.fbo);
+    gl.viewport(0, 0, 128, 128);
+    gl.uniform2i(gl.getUniformLocation(this.deckAoBakeProg, "uTargetSize"), 128, 128);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+
+    gl.useProgram(this.deckTeakBakeProg);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, this.deckTeakTex.fbo);
+    gl.viewport(0, 0, 128, 4096);
+    gl.uniform2i(gl.getUniformLocation(this.deckTeakBakeProg, "uTargetSize"), 128, 4096);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+
+    gl.useProgram(this.walnutLutBakeProg);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, this.walnutLutTex.fbo);
+    gl.viewport(0, 0, 128, 4096);
+    gl.uniform2i(gl.getUniformLocation(this.walnutLutBakeProg, "uTargetSize"), 128, 4096);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+
+    gl.useProgram(this.marbleFieldBakeProg);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, this.marbleFieldTex.fbo);
+    gl.viewport(0, 0, 512, 512);
+    gl.uniform2i(gl.getUniformLocation(this.marbleFieldBakeProg, "uTargetSize"), 512, 512);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+
+    gl.bindVertexArray(null);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  }
+
   private ensureSkyCubes(): void {
+    this.ensureHashLuts();
     if (this.skyMaskCube) return;
     const gl = this.gl;
     this.skyMaskCube = this.createCubemap(SKY_HI_RES);
@@ -697,6 +768,11 @@ export class RoomBaker {
     if (this.skyRgbHiCube) { gl.deleteTexture(this.skyRgbHiCube); this.skyRgbHiCube = null; }
     if (this.skyRgbEaseCube) { gl.deleteTexture(this.skyRgbEaseCube); this.skyRgbEaseCube = null; }
     if (this.skyFbo) { gl.deleteFramebuffer(this.skyFbo); this.skyFbo = null; }
+    if (this.hashMainTex) { disposeRenderTarget2D(gl, this.hashMainTex); this.hashMainTex = null; }
+    if (this.deckAoTex) { disposeRenderTarget2D(gl, this.deckAoTex); this.deckAoTex = null; }
+    if (this.deckTeakTex) { disposeRenderTarget2D(gl, this.deckTeakTex); this.deckTeakTex = null; }
+    if (this.walnutLutTex) { disposeRenderTarget2D(gl, this.walnutLutTex); this.walnutLutTex = null; }
+    if (this.marbleFieldTex) { disposeRenderTarget2D(gl, this.marbleFieldTex); this.marbleFieldTex = null; }
     this.activeSkyCube = null;
     gl.deleteTexture(this.blackTex);
     gl.deleteProgram(this.bakeCinemaProg);
@@ -708,5 +784,10 @@ export class RoomBaker {
     gl.deleteProgram(this.compPenthouseProg);
     gl.deleteProgram(this.domeBakeProg);
     gl.deleteProgram(this.domeBakeRgbProg);
+    gl.deleteProgram(this.hashBakeProg);
+    gl.deleteProgram(this.deckAoBakeProg);
+    gl.deleteProgram(this.deckTeakBakeProg);
+    gl.deleteProgram(this.walnutLutBakeProg);
+    gl.deleteProgram(this.marbleFieldBakeProg);
   }
 }

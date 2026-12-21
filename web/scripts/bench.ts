@@ -538,10 +538,10 @@ window.__coldDone = (async () => {
     }
 
     // 3. Steady-state per-frame heap allocation check via slope (500 vs 100 frames)
-    // so constant CDP/eval overhead cancels out cleanly.
+    // after full JIT warmup so one-time compilation & CDP overhead cancel out.
     await chrome.call("HeapProfiler.enable");
     await chrome.call("Performance.enable");
-    await chrome.evalJson("window.__bench.runAllocLoop(20)");
+    await chrome.evalJson("window.__bench.runAllocLoop(120)");
     await chrome.call("HeapProfiler.collectGarbage");
     const m0 = await chrome.call<{ metrics: Array<{ name: string; value: number }> }>(
       "Performance.getMetrics",
