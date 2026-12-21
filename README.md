@@ -1,4 +1,4 @@
-<img src="assets/steam/wide.png" alt="Veron" width="400">
+<p align="center"><img src="assets/steam/wide.png" alt="Veron" width="400"></p>
 
 Veron is a desktop environment for VR. My agent told me it was a "Wayland compositor with no monitor", but I decided it's a desktop environment.
 
