@@ -313,7 +313,6 @@ pub fn update(r: &mut Registry, time: u32) {
     }
     let d = &mut r.desktop;
     d.layout.eyes = d.shell.head.map(|h| Pose(h).origin());
-    porthole::face_user(d);
     let view = &mut d.shell.view;
     if let Some(turn) = view.heading {
         d.layout.heading = wrap(turn.value(now));
@@ -598,7 +597,8 @@ fn recenter(d: &mut Desktop) {
     };
     d.shell.view.lean = Some([azimuth, glide(l.lean.tilt, to.lean.tilt)]);
     d.layout.gather();
-    grab::gather(&mut d.shell, now)
+    grab::gather(&mut d.shell, now);
+    porthole::face(d, to)
 }
 /// Face buttons and the stick, which act wherever the lasers point.
 pub fn shortcuts(router: &Router, r: &mut Registry, sample: &Sample, clients: [Option<Client>; 2]) {

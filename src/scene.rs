@@ -82,12 +82,11 @@ pub struct Quad {
     /// Which is in front where two share a plane. Depth decides otherwise.
     pub order: ZOrder,
 }
-/// A window into the real world, whose place and opacity nothing else in the
-/// scene has a say in.
+/// A window into the real world, whose place nothing else in the scene has
+/// a say in. It is all there: Steam Link sees through pure green alone.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Porthole {
     pub place: Placement,
-    pub alpha: f32,
 }
 /// A hand's laser: the ray it runs along, and how far before it stops.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -219,7 +218,7 @@ fn paint(
     let far = |place: &Placement| distance(Pose(place.pose).origin(), eye);
     let pictures =
         (scene.quads.iter()).map(|q| (Fill::Picture(q.image.clone()), q.place, q.alpha, q.order));
-    let porthole = (scene.porthole).map(|p| (real, p.place, p.alpha, ZOrder::Window));
+    let porthole = (scene.porthole).map(|p| (real, p.place, 1., ZOrder::Window));
     let mut standing: Vec<_> = pictures.chain(porthole).filter(|v| v.2 > 0.).collect();
     standing.sort_by(|a, b| far(&b.1).total_cmp(&far(&a.1)).then(a.3.cmp(&b.3)));
     let mut sheets: Vec<_> = standing
@@ -761,7 +760,6 @@ pub mod tests {
         let mut scene = world(dim, &film, quads);
         scene.porthole = Some(Porthole {
             place: Placement::flat(Pose(v.pose).translate_local(-0.3, 0., -1.5), [2., 1.]),
-            alpha: 1.,
         });
         let px = |data: &[u8], x: usize, y: usize| -> [u8; 3] {
             data[(y * 200 + x) * 4..][..3].try_into().unwrap()
@@ -841,7 +839,6 @@ pub mod tests {
                 // The window is open, behind the viewer.
                 let hole = Porthole {
                     place: Placement::flat(Pose(v.pose).translate_local(0., 0., 1.), [0.5, 0.5]),
-                    alpha: 1.,
                 };
                 for (i, porthole) in [None, Some(hole)].into_iter().enumerate() {
                     scene.porthole = porthole;

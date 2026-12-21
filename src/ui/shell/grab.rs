@@ -52,7 +52,7 @@ impl Handle {
         match self {
             Self::Taskbar => d.layout.room(Pose(s.dock.at(d.now)).then(taskbar::home())),
             Self::Keyboard => d.layout.room(s.keyboard.apart.at.at(d.now)),
-            Self::Porthole => s.porthole.stood(),
+            Self::Porthole => s.porthole.stood(d.now),
         }
     }
     /// Stand it there. The desktop's own surfaces go with the desktop from

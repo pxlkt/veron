@@ -271,11 +271,17 @@ the drawn scene behind each surface would not be.
 
 ## Passthrough
 
-The control panel's Passthrough tile opens a window into the real world. It
-moves, resizes and closes like any other and goes in front of and behind
-them by depth, but it keeps its real place through recentering, snap turns
-and theater, and nothing dims it. Wherever it is, it faces the user's head. It needs SteamVR 2.19 and Steam Link 2.1
-on the headset; without them the window says so.
+The control panel's Passthrough tile opens a window into the real world. The
+headset shows the room in it where the room really is, whatever the window
+does, so the window is only the hole, and the hole is a thing of the room
+too: it stands rigid where it was put, and the head, snap turns, theater and
+SteamVR recentering leave it there. Nothing dims it. A grip carries it like
+any window (src/hold.rs): round the user at the distance it has, turning to
+face them, and the stick pushes it behind the windows or pulls it in front,
+which depth alone decides. Face me turns it to the user where it stands. It
+opens and closes as an iris, as half a green is a green tint and not half a
+view. It needs SteamVR 2.19 and Steam Link 2.1 on the headset; without them
+the window says so.
 
 SteamVR shows the headset's cameras wherever the picture is pure green
 (src/resolve.frag). veron turns that on in its own section of SteamVR's

@@ -146,6 +146,11 @@ impl Glide {
     pub fn follow(&mut self, to: Matrix) {
         self.to = to
     }
+    /// What it is measured from has changed: where it was, is and is going
+    /// are each what `f` makes of them.
+    pub fn map(&mut self, f: impl Fn(Matrix) -> Matrix) {
+        (self.from, self.to) = (f(self.from), f(self.to))
+    }
 }
 #[cfg(test)]
 mod tests {
