@@ -310,11 +310,12 @@ whose `WAYLAND_DISPLAY` is a veron's is handed on to veron's companion
 (services/sharing.py), and any other to the desktop's own backend, as when
 veron is not running. So it works for every app that uses the portal.
 
-The user picks a window or their entire view, which becomes a PipeWire stream
-(src/share.rs). The frame thread
-only asks the GPU for a copy of the window, without its shadow and at most
-2560 × 1440 pixels large, when it has changed and up to 60 times a second. The
-stream's own thread waits for the copy and hands it out. A shared window keeps
+An app asks for a screen, a window or either. For a window the user picks one,
+and for a screen they say whether it may have their entire view. That becomes
+a PipeWire stream (src/share.rs). The frame thread only asks the GPU for a copy
+of the window, without its shadow and at most 2560 × 1440 pixels large, when it
+has changed and up to 60 times a second. The stream's own thread waits for the
+copy and hands it out. A shared window keeps
 being drawn while it is minimized or out of sight in theater. An app that asks
 again while it runs gets what it had, if its first request wanted that.
 

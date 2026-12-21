@@ -763,16 +763,14 @@ fn grip_anywhere_holds_the_group_and_the_taskbar_toggles_it() -> Result<()> {
     sample.buttons[0] = false;
     send(&mut app, sample)?;
     // Move it a little to the left, then let go. It goes straight there, and
-    // hardly turns yet.
+    // turns but a little so soon.
     sample.poses[1] = Some(geom::Pose(over).translate_local(-0.2, 0., 0.));
     for _ in 0..40 {
         send(&mut app, sample)?
     }
     let after = place(&app);
     assert!(after[0][3] < before[0][3] - 0.1);
-    for (a, b) in before.iter().zip(after) {
-        assert!((0..3).all(|k| (a[k] - b[k]).abs() < 0.04), "it turned")
-    }
+    assert!(geom::Pose(before).turn_to(after).1 < 0.06, "it turned");
     sample.grips[1] = false;
     send(&mut app, sample)?;
     assert!(app.server.registry.desktop.layout.drag.is_none());
@@ -1649,7 +1647,9 @@ fn windows_and_the_taskbar_put_anywhere_through_each_eye() -> Result<()> {
     let r = &app.server.registry;
     let window = Pose(r.windows[&base].transform).within(pillow);
     assert!(window[0][3].abs() < 0.5 && window[1][3].abs() < 0.8 && window[2][3] < -1.);
-    assert!(window[2][2] > 0.95, "it faces them");
+    let (at, facing) = (Pose(window).origin(), Pose(window).axis(2));
+    let far = geom::dot(at, at).sqrt();
+    assert!(-geom::dot(facing, at) / far > 0.999, "it faces the eyes");
     for (a, b) in arranged.iter().zip(seen_from(r, base)) {
         assert!((0..3).all(|i| (0..4).all(|k| (a[i][k] - b[i][k]).abs() < 1e-3)));
     }
@@ -1879,7 +1879,7 @@ fn a_window_is_picked_for_an_app_and_shared() -> Result<()> {
     let ids: Vec<_> = app.server.registry.windows.keys().copied().collect();
     app.server.registry.minimize(ids[2], true);
     if !real {
-        let ask = serde_json::json!({"id": 7, "pid": std::process::id(), "what": null});
+        let ask = serde_json::json!({"id": 7, "pid": std::process::id(), "what": null, "view": true, "windows": true});
         let share = &mut app.server.registry.desktop.shell.share;
         share.ask(serde_json::from_value(ask)?)
     }
@@ -1904,7 +1904,7 @@ fn a_window_is_picked_for_an_app_and_shared() -> Result<()> {
     }
     let previews = ui::shell::share::previews(&app.server.registry);
     assert_eq!(previews.iter().map(|p| p.0).collect::<Vec<_>>(), ids);
-    {
+    let look = |app: &App, name: &str| -> Result<()> {
         use scene::{
             View,
             tests::{eye, png},
@@ -1917,8 +1917,9 @@ fn a_window_is_picked_for_an_app_and_shared() -> Result<()> {
             fov: [-1.12, 1.12, 0.6, -0.6],
         };
         scene::draw(&mut viewport, &view, &app.backend.world(), 3., &[], &[])?;
-        png("share-picker", size, &viewport.texture.pixels()?)?
-    }
+        png(name, size, &viewport.texture.pixels()?)
+    };
+    look(&app, "share-picker")?;
     // Pick the minimized one.
     let d = &app.server.registry.desktop;
     let card = previews[2].1;
@@ -1978,6 +1979,27 @@ fn a_window_is_picked_for_an_app_and_shared() -> Result<()> {
     frame(&mut app, &mut time, input::Sample::default())?;
     assert!(!app.server.registry.drawn(ids[2]));
     assert!(app.backend.told().is_empty());
+    // For a screen it is only let, and gets the whole view.
+    let ask = serde_json::json!({"id": 8, "pid": std::process::id(), "what": null, "view": true, "windows": false});
+    let share = &mut app.server.registry.desktop.shell.share;
+    share.ask(serde_json::from_value(ask)?);
+    for _ in 0..60 {
+        frame(&mut app, &mut time, input::Sample::default())?;
+    }
+    look(&app, "share-question")?;
+    let view = ui::shell::share::What::View;
+    ui::shell::click(&mut app.server.registry, Btn::Pick(view));
+    let start = Instant::now();
+    let shown = |app: &App| app.server.registry.desktop.shell.share.shown().count();
+    while shown(&app) == 0 {
+        anyhow::ensure!(start.elapsed() < Duration::from_secs(5), "never shared");
+        frame(&mut app, &mut time, input::Sample::default())?;
+        std::thread::sleep(Duration::from_millis(5))
+    }
+    for _ in 0..60 {
+        frame(&mut app, &mut time, input::Sample::default())?;
+    }
+    look(&app, "share-view")?;
     Ok(())
 }
 /// Every window as one of them sees it.

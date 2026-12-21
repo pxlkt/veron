@@ -1,6 +1,5 @@
-"""Apps in veron that want to show the user's screen to others: they are
-offered the user's whole view and veron's windows, one of which the user picks
-in the headset.
+"""Apps in veron that want to show the user's screen to others: the user
+is asked in the headset for their whole view, or which of veron's windows.
 
 portal.py hands on what apps ask of the desktop portal. The picture itself is
 a PipeWire stream that veron makes (src/share.rs), whose number the app gets.
@@ -12,8 +11,7 @@ import uuid
 from gi.repository import Gio, GLib
 from portal import VERON, Backend, caller
 
-# The kinds of picture there are. The user may pick either, whatever was asked
-# for.
+# The kinds of picture there are: the user's whole view, or a window.
 MONITOR, WINDOW = 1, 2
 DECLINED = (1, {})
 # Permission lasts as long as the app runs, at most.
@@ -37,19 +35,23 @@ class Sharing(Backend):
         handle, session, *_, options = args.unpack()
         if method == "CreateSession":
             self.sessions[session] = dict(id=next(self.numbers), pid=caller(self.bus, handle), what=None,
+                                          kinds=MONITOR,
                                           keep=0, answer=None)
             return answer(0, {})
         share = self.sessions.get(session)
         if not share:
             return answer(2, {})
         if method == "SelectSources":
+            # A screen, when the app does not say.
+            share["kinds"] = options.get("types", MONITOR)
             share["keep"] = min(options.get("persist_mode", 0), WHILE_RUNNING)
             vendor, _, picked = options.get("restore_data", ("", 0, None))
             if vendor == "veron" and isinstance(picked, tuple) and picked[0] == self.run:
                 share["what"] = json.loads(picked[1])
             return answer(0, {})
         share["answer"] = answer
-        self.emit("share", id=share["id"], pid=share["pid"], what=share["what"])
+        self.emit("share", id=share["id"], pid=share["pid"], what=share["what"],
+                  view=bool(share["kinds"] & MONITOR), windows=bool(share["kinds"] & WINDOW))
 
     def cancel(self, handle, session):
         self.end(session)

@@ -1,8 +1,8 @@
 //! Showing windows to other apps, such as to a call in Discord. An app in
-//! veron that asks for a screen or a window is offered the whole view and
-//! veron's windows, on a panel above the taskbar with each window's live
-//! picture. What is picked is told of on the now bar for as long as it is
-//! shown, with a button that stops it.
+//! veron that asks for a window is offered veron's, on a panel above the
+//! taskbar with each one's live picture. One that asks for a screen can have
+//! the user's whole view, of which there is one, so they only say yes or no.
+//! What is shown is told of on the now bar, with a button that stops it.
 //!
 //! services/sharing.py speaks to the apps, and src/share.rs has the pictures.
 use super::{services::App, *};
@@ -20,6 +20,8 @@ const PAD: f32 = 14.;
 /// More windows than fit in this many columns and rows make for smaller cards.
 const COLUMNS: usize = 4;
 const ROWS: usize = 3;
+/// The size of the panel that only asks.
+const QUESTION: [f32; 2] = [420., 122.];
 const TILT: f32 = 10.;
 /// The pictures stand this far in front of the panel, in meters.
 const FRONT: f32 = 0.004;
@@ -45,13 +47,17 @@ impl What {
             Self::View => None,
             Self::Window(id) => r.windows.get(&id),
         };
-        let Some(w) = window else {
-            return (None, "Entire view".into());
-        };
-        let (app, title) = chrome::label(w);
-        let title = if title.is_empty() { &app } else { &title }.to_string();
-        (Some(app), title)
+        match window.map(name_of) {
+            Some((app, title)) => (Some(app), title),
+            None => (None, "Entire view".into()),
+        }
     }
+}
+/// A window's app, and what to call it.
+fn name_of(w: &crate::registry::Window) -> (String, String) {
+    let (app, title) = chrome::label(w);
+    let title = if title.is_empty() { &app } else { &title }.to_string();
+    (app, title)
 }
 /// An app wants to be shown something.
 #[derive(Debug, Clone, Deserialize)]
@@ -60,6 +66,9 @@ pub struct Ask {
     pid: u32,
     /// What it was shown before and may be again without asking.
     what: Option<What>,
+    /// What it asks for: a screen, a window, or either.
+    view: bool,
+    windows: bool,
 }
 #[derive(Debug, Clone)]
 pub struct Share {
@@ -70,12 +79,21 @@ pub struct Share {
     /// The app has it.
     live: bool,
 }
+/// What the user is asked: who wants something, and what they may have.
+#[derive(Default)]
+struct Offer {
+    to: String,
+    view: bool,
+    windows: bool,
+}
 #[derive(Default)]
 pub struct State {
     /// Those still to be answered. The panel is for the first.
     asks: Vec<Ask>,
-    /// The panel shows this one.
+    /// The panel is for this one.
     offered: Option<u32>,
+    /// What the panel shows, on its way out too.
+    panel: Offer,
     /// Its panel is to be seen, if only on its way out.
     seen: bool,
     pub shares: Vec<Share>,
@@ -92,7 +110,7 @@ impl State {
     }
     /// Whether the window's picture is needed even where nobody sees it.
     pub fn wants(&self, id: Id) -> bool {
-        self.seen || self.shares.iter().any(|s| s.what == What::Window(id))
+        self.seen && self.panel.windows || self.shares.iter().any(|s| s.what == What::Window(id))
     }
     /// What apps are shown right now.
     pub fn shown(&self) -> impl Iterator<Item = &Share> {
@@ -130,11 +148,17 @@ pub fn update(r: &mut Registry) {
         .filter(|s| !s.what.there(r))
         .map(|s| s.id)
         .collect();
+    let first = r.desktop.shell.share.asks.first().cloned();
+    let offer = first.as_ref().map(|ask| Offer {
+        to: asker(r, ask.pid),
+        view: ask.view,
+        windows: ask.windows || !ask.view,
+    });
     let s = &mut r.desktop.shell;
     for id in gone {
         stop(s, id)
     }
-    let first = s.share.asks.first().map(|a| a.id);
+    let first = first.map(|a| a.id);
     if s.share.offered.is_some() && s.share.offered == first && s.open != Some(Panel::Share) {
         // Put away without picking.
         let id = s.share.asks.remove(0).id;
@@ -142,7 +166,8 @@ pub fn update(r: &mut Registry) {
         s.send(Request::Unshared(id))
     } else if s.share.offered != first {
         s.share.offered = first;
-        if first.is_some() {
+        if let Some(offer) = offer {
+            s.share.panel = offer;
             // The panel stands above the taskbar, in theater too.
             s.theater.menu |= s.theater.active();
             s.show(now, Some(Panel::Share));
@@ -204,16 +229,15 @@ pub fn told(r: &mut Registry, id: u32, size: [u32; 2], told: Told) {
         Told::Ended => stop(s, id),
     }
 }
-/// What there is to pick from: the whole view, theater's screen, then the
-/// windows in sight, then those that are minimized.
-fn offered(r: &Registry) -> Vec<What> {
+/// The windows to pick from: theater's screen, then those in sight, then
+/// those that are minimized.
+fn offered(r: &Registry) -> Vec<Id> {
     let screen = r.desktop.shell.theater.screen;
     let mut ids: Vec<_> = (r.windows.iter())
         .map(|(&id, w)| (screen != Some(id), w.minimized, id))
         .collect();
     ids.sort();
-    let windows = ids.into_iter().map(|v| What::Window(v.2));
-    std::iter::once(What::View).chain(windows).collect()
+    ids.into_iter().map(|v| v.2).collect()
 }
 /// How the cards stand on the panel.
 struct Grid {
@@ -261,40 +285,64 @@ impl Grid {
         d.shell.above(d, Panel::Share, self.size[1], TILT)
     }
 }
+/// Whether the app may have the whole view. There is nothing to pick.
+fn draw_question(d: &Desktop, a: f32) -> Spec {
+    let [w, h] = QUESTION;
+    let mut c = Canvas::new(w, h);
+    c.fill([0., 0., w, h], 22., GLASS);
+    c.glyph(Glyph::View, [PAD + 4., 14., 36., 36.], 30., Ink::Bright);
+    let text = format!("Share your entire view with {}?", d.shell.share.panel.to);
+    let line = [PAD + 52., 14., w - 2. * PAD - 56., 36.];
+    c.line(line, text, 15., Ink::Bright);
+    let (y, wide) = (h - PAD - 38., (w - 2. * PAD - GAP) / 2.);
+    c.button([PAD, y, wide, 38.], "Cancel", Btn::Decline);
+    let share = [PAD + wide + GAP, y, wide, 38.];
+    c.primary(share, "Share", Btn::Pick(What::View));
+    let pose = d.shell.above(d, Panel::Share, h, TILT);
+    c.finish(Panel::Share.key(), pose, a)
+}
 pub fn draw(r: &Registry, a: f32) -> Spec {
     let d = &r.desktop;
+    let offer = &d.shell.share.panel;
+    if !offer.windows {
+        return draw_question(d, a);
+    }
     let all = offered(r);
     let grid = Grid::of(all.len());
     let [w, h] = grid.size;
     let mut c = Canvas::new(w, h);
     c.fill([0., 0., w, h], 22., GLASS);
-    let to = (d.shell.share.asks.first()).map(|ask| asker(r, ask.pid));
-    let title = to.map_or("Share".into(), |to| format!("Share with {to}"));
+    let title = format!("Share a window with {}", offer.to);
     c.glyph(Glyph::Screen, [PAD + 2., 9., 32., 32.], 24., Ink::Bright);
-    c.line([PAD + 42., 8., w - 172., 34.], title, 15., Ink::Bright);
+    let view = if offer.view { 104. } else { 0. };
+    c.line(
+        [PAD + 42., 8., w - 172. - view, 34.],
+        title,
+        15.,
+        Ink::Bright,
+    );
     c.button([w - PAD - 76., 9., 76., 32.], "Cancel", Btn::Decline);
-    for (i, what) in all.into_iter().enumerate() {
+    if offer.view {
+        let r = [w - PAD - 76. - view, 9., view - GAP, 32.];
+        c.button(r, "Entire view", Btn::Pick(What::View))
+    }
+    if all.is_empty() {
+        c.text(grid.card(0), "No windows are open", 13.)
+    }
+    for (i, id) in all.into_iter().enumerate() {
         let k = grid.scale;
         let [x, y, w, h] = grid.card(i);
         c.fill([x, y, w, h], RADIUS * k, HI);
-        c.hit([x, y, w, h], RADIUS * k, Btn::Pick(what));
-        let (app, title) = what.label(r);
+        c.hit([x, y, w, h], RADIUS * k, Btn::Pick(What::Window(id)));
+        let (app, title) = name_of(&r.windows[&id]);
         // Until there is a picture.
         let [px, py, pw, ph] = picture([x, y, w, h], k);
         let line = y + h - (LABEL + 1.) * k;
         let small = [x + 9. * k, line + 6. * k, 18. * k, 18. * k];
-        match app {
-            Some(app) => {
-                let icon = 44. * k;
-                let middle = [px + (pw - icon) / 2., py + (ph - icon) / 2., icon, icon];
-                c.icon(middle, &app, 1.);
-                c.icon(small, &app, 1.)
-            }
-            None => {
-                c.glyph(Glyph::View, [px, py, pw, ph], 72. * k, Ink::Bright);
-                c.glyph(Glyph::View, small, 18. * k, Ink::Bright)
-            }
-        }
+        let icon = 44. * k;
+        let middle = [px + (pw - icon) / 2., py + (ph - icon) / 2., icon, icon];
+        c.icon(middle, &app, 1.);
+        c.icon(small, &app, 1.);
         let text = [x + 33. * k, line, w - 42. * k, 30. * k];
         c.line(text, title, 12. * k.max(0.8), Ink::Bright)
     }
@@ -309,17 +357,14 @@ fn picture([x, y, ..]: Rect, scale: f32) -> Rect {
 pub fn previews(r: &Registry) -> Vec<(Id, Placement, f32)> {
     let d = &r.desktop;
     let a = d.shell.progress(d.now, Panel::Share);
-    if a <= 0. {
+    if a <= 0. || !d.shell.share.panel.windows {
         return vec![];
     }
     let all = offered(r);
     let grid = Grid::of(all.len());
     let pose = grid.pose(d);
     (all.into_iter().enumerate())
-        .filter_map(|(i, what)| {
-            let What::Window(id) = what else {
-                return None;
-            };
+        .map(|(i, id)| {
             let w = &r.windows[&id];
             let [x, y, width, height] = picture(grid.card(i), grid.scale);
             let of = |v: i32| v.max(1) as f32;
@@ -334,7 +379,7 @@ pub fn previews(r: &Registry) -> Vec<(Id, Placement, f32)> {
             ];
             let at = Pose(place(pose, grid.size, middle)).translate_local(0., 0., FRONT);
             let size = [bw, bh].map(|v| v * fit * UNIT);
-            Some((id, Placement::flat(at, size), a.clamp(0., 1.)))
+            (id, Placement::flat(at, size), a.clamp(0., 1.))
         })
         .collect()
 }
@@ -342,7 +387,10 @@ pub fn previews(r: &Registry) -> Vec<(Id, Placement, f32)> {
 mod tests {
     use super::*;
     fn ask(id: u32) -> Ask {
-        serde_json::from_value(serde_json::json!({"id": id, "pid": 0, "what": null})).unwrap()
+        serde_json::from_value(
+            serde_json::json!({"id": id, "pid": 0, "what": null, "view": false, "windows": true}),
+        )
+        .unwrap()
     }
     #[test]
     fn many_windows_fit_on_smaller_cards() {
@@ -384,6 +432,46 @@ mod tests {
         click(&mut r, Btn::Open(Panel::Launcher));
         update(&mut r);
         assert_eq!(s(&r), (Some(Panel::Launcher), 0))
+    }
+    #[test]
+    fn an_app_that_wants_a_screen_is_only_let_or_not() {
+        let mut r = Registry::default();
+        let picks = |r: &Registry| -> Vec<What> {
+            let regions = draw(r, 1.).regions.into_iter();
+            let action = regions.filter_map(|g| match g.action {
+                Action::Shell(Btn::Pick(what)) => Some(what),
+                _ => None,
+            });
+            action.collect()
+        };
+        for (view, windows, offered) in [
+            (false, true, vec![]),
+            (true, true, vec![What::View]),
+            (true, false, vec![What::View]),
+        ] {
+            r.desktop.shell.share.ask(Ask {
+                view,
+                windows,
+                ..ask(1)
+            });
+            update(&mut r);
+            assert_eq!(picks(&r), offered);
+            assert_eq!(draw(&r, 1.).size[1] < 0.2, !windows);
+            click(&mut r, Btn::Decline);
+            update(&mut r);
+            assert!(r.desktop.shell.share.shares.is_empty())
+        }
+        r.desktop.shell.share.ask(Ask {
+            view: true,
+            windows: false,
+            ..ask(1)
+        });
+        update(&mut r);
+        click(&mut r, Btn::Pick(What::View));
+        assert_eq!(r.desktop.shell.share.shares[0].what, What::View);
+        // It stays the same panel until it is gone.
+        update(&mut r);
+        assert_eq!(picks(&r), [What::View])
     }
     #[test]
     fn in_theater_the_taskbar_comes_with_it() {

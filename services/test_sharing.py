@@ -123,10 +123,10 @@ class SharingTest(unittest.TestCase):
     desktop_says = (0, {"restore_data": ("KDE", 1, "x")})
 
     def test_an_app_in_veron_gets_the_window_picked_there(self):
-        self.begin(options={"persist_mode": GLib.Variant("u", 2)})
+        self.begin(options={"persist_mode": GLib.Variant("u", 2), "types": GLib.Variant("u", 3)})
         got = self.ask("Start", "c")
         self.until(lambda: self.said)
-        self.assertEqual(self.said, [("share", dict(id=1, pid=os.getpid(), what=None))])
+        self.assertEqual(self.said, [("share", dict(id=1, pid=os.getpid(), what=None, view=True, windows=True))])
         self.settle()
         self.assertEqual(got, [], "the user takes their time")
         self.sharing.shared(dict(id=1, node=42, serial=99, size=[800, 600], what={"window": 5}))
@@ -154,6 +154,7 @@ class SharingTest(unittest.TestCase):
         closed = self.watch()
         got = self.ask("Start", "c")
         self.until(lambda: self.said)
+        self.assertEqual([self.said[0][1][kind] for kind in ("view", "windows")], [True, False])
         self.sharing.unshared(1)
         self.until(lambda: got)
         self.assertEqual((got[0], closed), ((1, {}), []))
