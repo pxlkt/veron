@@ -517,7 +517,7 @@ fn desktop_controls() -> Result<()> {
                 };
                 let before = far(server);
                 sample.scroll[1] = -1.;
-                send(server, &sample);
+                settle(&mut send, server, &sample);
                 assert!(far(server) > before + 0.01);
                 sample.grips[1] = false;
                 sample.scroll[1] = 0.;
@@ -764,7 +764,9 @@ fn grip_anywhere_holds_the_group_and_the_taskbar_toggles_it() -> Result<()> {
     // Move it a little to the left, then let go. It goes straight there,
     // facing the way it did.
     sample.poses[1] = Some(geom::Pose(over).translate_local(-0.2, 0., 0.));
-    send(&mut app, sample)?;
+    for _ in 0..40 {
+        send(&mut app, sample)?
+    }
     let after = place(&app);
     assert!(after[0][3] < before[0][3] - 0.1);
     for (a, b) in before.iter().zip(after) {
@@ -1037,7 +1039,7 @@ fn the_world_through_each_eye() -> Result<()> {
     };
     // The place of one window as another sees it.
     let seen = |a, b| Pose(Pose(tile(a).at).within(tile(b).at)).origin();
-    assert!(seen(right, base)[0] > 1.2 && seen(high, low)[0] > 1.2);
+    assert!(seen(right, base)[0] > 1.1 && seen(high, low)[0] > 1.1);
     assert!(seen(low, base)[1] > 0.7 && seen(high, right)[1] > 0.7);
     // One bar for the group of four.
     let bars = [base, right, low, high].map(|id| tile(id).bar.is_some());
@@ -1471,7 +1473,7 @@ fn windows_and_the_taskbar_put_anywhere_through_each_eye() -> Result<()> {
     };
     // The outer two lean in by the same little, and nothing crosses.
     let (a, b) = (seen(&app, right, base), seen(&app, left, base));
-    assert!((a[0][2] + b[0][2]).abs() < 1e-3 && a[0][2] < -0.15 && a[0][2] > -0.35);
+    assert!((a[0][2] + b[0][2]).abs() < 1e-3 && a[0][2] < -0.4 && a[0][2] > -0.6);
     assert!((a[0][3] + b[0][3]).abs() < 1e-3 && a[0][3] > 1.1 && a[2][3] > 0.);
 
     // Apart again and put anywhere: one near on the left and low, one far
@@ -1533,14 +1535,13 @@ fn windows_and_the_taskbar_put_anywhere_through_each_eye() -> Result<()> {
         hand[1][3] += 0.16 * k;
         sample.poses[0] = Some(hand);
         frame(&mut app, &mut time, sample)?;
-        // In the frame drawn for this very input, the bar is at the tip of
-        // the laser that holds it: the steadied one the eyes see.
+        // The bar trails the tip of the laser that holds it, never by much.
         let d = &app.server.registry.desktop;
         let held = Pose(Pose(bar(&app)).translate_local(-0.06, 0., 0.)).origin();
         let (laser, _) = d.beams[0].expect("the hand's laser");
         let tip = Pose(Pose(laser).translate_local(0., 0., -0.3)).origin();
         let off: f32 = (0..3).map(|k| (held[k] - tip[k]).powi(2)).sum();
-        assert!(off.sqrt() < 2e-3, "{} m from the laser's tip", off.sqrt());
+        assert!(off.sqrt() < 0.12, "{} m from the laser's tip", off.sqrt());
     }
     for _ in 0..30 {
         frame(&mut app, &mut time, sample)?
@@ -1860,7 +1861,7 @@ fn join(r: &mut registry::Registry, id: registry::Id, zone: layout::Zone) {
     let l = &mut r.desktop.layout;
     l.pickup(id, false, ray, length);
     assert!(l.zones().iter().any(|z| z.0 == zone));
-    l.motion(ray, 0., Some((zone, 1.)));
+    l.motion(ray, 0., 9., Some((zone, 1.)));
     l.release();
     r.arrange()
 }
@@ -1871,8 +1872,8 @@ fn put(r: &mut registry::Registry, id: registry::Id, to: [f32; 3], push: f32) {
     let (over, _) = toward(r, to);
     let l = &mut r.desktop.layout;
     l.pickup(id, false, ray, length);
-    l.motion(ray, push, None);
-    l.motion(over, 0., None);
+    l.motion(ray, push, 9., None);
+    l.motion(over, 0., 9., None);
     l.release();
     r.arrange()
 }

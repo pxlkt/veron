@@ -495,6 +495,9 @@ pub fn apply(r: &mut Registry) {
             w.scale = width / natural;
             w.curve = t.bend.value(now) * a * (1. - immersion) * ARC / 360.;
             w.opacity *= 1. - blink;
+            if a * immersion > 0.5 {
+                w.order = ZOrder::Room
+            }
             let amount = GLOW * a * t.spill.value(now);
             if amount > 0. {
                 // The environment and its halo stand in the world's frame.

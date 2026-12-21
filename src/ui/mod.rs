@@ -198,7 +198,7 @@ pub enum Capture {
     Primary,
     Grip(usize),
 }
-/// A grip let go within `TAP` seconds without moving the laser `DRAG` is a
+/// A grip let go within `TAP` seconds without moving the laser `SLACK` is a
 /// tap.
 #[derive(Clone, Copy)]
 pub struct Tap {
@@ -212,6 +212,8 @@ pub const TAP: f32 = 0.25;
 /// How far a laser moves, in radians, before a press becomes a drag: the
 /// same at any distance.
 pub const DRAG: f32 = 0.06;
+/// The same for a grip: squeezing turns the hand more than a finger does.
+pub const SLACK: f32 = 0.11;
 /// How far the laser `from` has moved to `to`, as the angle at its origin
 /// between the point it met `distance` along it and where `to` points at
 /// that distance: turning the hand and moving it both count.
@@ -553,13 +555,13 @@ mod tests {
         };
         assert_eq!(tap(ray, 200), Some(1));
         // A shaking hand is still a tap.
-        let shake = Pose(ray).about([0., 1.4, 0.], [0., 1., 0.], 0.02);
+        let shake = Pose(ray).about([0., 1.4, 0.], [0., 1., 0.], 0.08);
         assert_eq!(tap(shake, 200), Some(1));
         // Held on, or moved, it is not: turned or carried sideways alike.
         assert_eq!(tap(ray, 400), None);
-        let turned = Pose(ray).about([0., 1.4, 0.], [0., 1., 0.], 0.1);
+        let turned = Pose(ray).about([0., 1.4, 0.], [0., 1., 0.], 0.15);
         assert_eq!(tap(turned, 200), None);
-        assert_eq!(tap(Pose(ray).translate_local(0.2, 0., 0.), 200), None);
+        assert_eq!(tap(Pose(ray).translate_local(0.3, 0., 0.), 200), None);
         assert!(moved(ray, ray, 2.) < 1e-3);
         let far = Pose(ray).translate_local(0.2, 0., 0.);
         assert!((moved(ray, far, 2.) - 0.1f32.atan()).abs() < 1e-4);

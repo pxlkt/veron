@@ -3,7 +3,7 @@
 //! it comes along. The separate keyboard and the window into the real world
 //! are held the same way, each by itself. None moves anything else.
 use super::*;
-use crate::hold::Hold;
+use crate::hold::{Hold, Trail};
 
 /// Face me brings a surface home that is this far from there, as an angle
 /// from the eyes.
@@ -42,7 +42,8 @@ pub struct Grab {
     hand: usize,
     pub handle: Handle,
     held: Hold,
-    /// The last frame's time, for the stick.
+    trail: Trail,
+    /// The last frame's time.
     time: f32,
 }
 impl Handle {
@@ -81,6 +82,7 @@ pub fn take(d: &mut Desktop, handle: Handle, hand: usize, ray: Matrix, length: f
             Handle::Taskbar | Handle::Keyboard => held.leaning(),
             Handle::Porthole => held,
         },
+        trail: Trail::from(held.pose),
         time: d.now,
     });
     d.cues.push((Cue::Pickup, hand, ray))
@@ -94,7 +96,7 @@ pub fn hold(d: &mut Desktop, sample: &Sample) -> bool {
     let ray = sample.poses[grab.hand];
     if !sample.grips[grab.hand] {
         d.shell.grab = None;
-        let at = ray.unwrap_or(grab.held.pose);
+        let at = ray.unwrap_or(grab.trail.at);
         d.cues.push((Cue::Place, grab.hand, at));
         return true;
     }
@@ -102,7 +104,8 @@ pub fn hold(d: &mut Desktop, sample: &Sample) -> bool {
         let dt = (d.now - grab.time).clamp(0., 0.05);
         let user = d.layout.user();
         let push = crate::hold::push(sample.scroll[1], dt);
-        grab.handle.stand(d, grab.held.follow(ray, push, user))
+        let to = grab.held.follow(ray, push, user);
+        grab.handle.stand(d, grab.trail.step(to, dt))
     }
     grab.time = d.now;
     d.shell.grab = Some(grab);

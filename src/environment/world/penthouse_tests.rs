@@ -103,7 +103,7 @@ fn penthouse_views() -> Result<()> {
                 image: screen.image().unwrap(),
                 place: Placement::flat(frame.then(picture.pose()), picture.half.map(|v| 2. * v)),
                 alpha: 1.,
-                order: ZOrder::Window,
+                order: ZOrder::Room,
             }],
         );
         scene.room = Some(Arc::new(room.build(&gpu)?));

@@ -426,7 +426,7 @@ mod tests {
                             picture.half.map(|v| 2. * v),
                         ),
                         alpha: 1.,
-                        order: ZOrder::Window,
+                        order: ZOrder::Room,
                     }],
                 );
                 scene.room = Some(hall.clone());

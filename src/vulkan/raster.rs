@@ -483,6 +483,9 @@ pub struct Sheet {
 pub struct Picture<'a> {
     pub world: Option<WorldDraw<'a>>,
     pub sky: Option<Sky<'a>>,
+    /// Sheets the world's own things may stand in front of. The world hides
+    /// nothing of what is drawn after them.
+    pub fixed: &'a [Sheet],
     pub meshes: &'a [Draw],
     pub sheets: &'a [Sheet],
     /// Keeps all but `Fill::Real` from being taken for the real world: how far
@@ -576,6 +579,7 @@ impl Viewport {
         let Picture {
             world,
             sky,
+            fixed,
             meshes,
             sheets,
             guard,
@@ -589,7 +593,7 @@ impl Viewport {
         self.texture.record(|t, cmd| {
             let g = t.gpu.clone();
             let (d, p) = (&g.device, g.raster()?);
-            let pictures = sheets.iter().filter_map(|s| match &s.fill {
+            let pictures = fixed.iter().chain(*sheets).filter_map(|s| match &s.fill {
                 Fill::Picture(image) => Some(image),
                 _ => None,
             });
@@ -668,6 +672,41 @@ impl Viewport {
                     d.cmd_push_constants(cmd, p.layout, STAGES, 0, bytes);
                     d.cmd_draw(cmd, 3, 1, 0, 0);
                 }
+                let paint = |sheets: &[Sheet]| -> Result<()> {
+                    let mut bound = None;
+                    for sheet in sheets {
+                        let pipeline = match sheet.fill {
+                            Fill::Real => p.real,
+                            _ => p.sheet[sheet.solid as usize],
+                        };
+                        if bound != Some(pipeline) {
+                            bind(pipeline);
+                            bound = Some(pipeline)
+                        }
+                        let (image, kind) = match &sheet.fill {
+                            Fill::Picture(image) => (image, 0.),
+                            Fill::Ribbon => (&blank, 1.),
+                            Fill::Dot => (&blank, 2.),
+                            Fill::Real => (&blank, 3.),
+                            Fill::Dark => (&blank, 4.),
+                        };
+                        let mut words = sheet.clip.as_flattened().to_vec();
+                        words.extend([sheet.size[0], sheet.size[1], sheet.curve, sheet.alpha]);
+                        words.extend([kind, sheet.nudge, 0., 0.]);
+                        show(image);
+                        d.cmd_push_constants(cmd, p.layout, STAGES, 0, &constants(&bits(&words))?);
+                        d.cmd_draw(cmd, STRIP, 1, 0, 0)
+                    }
+                    Ok(())
+                };
+                paint(fixed)?;
+                if world.is_some() {
+                    let depth = vk::ClearAttachment::default()
+                        .aspect_mask(vk::ImageAspectFlags::DEPTH)
+                        .clear_value(vk::ClearValue::default());
+                    let all = vk::ClearRect::default().rect(area).layer_count(1);
+                    d.cmd_clear_attachments(cmd, &[depth], &[all])
+                }
                 if !meshes.is_empty() {
                     bind(p.model)
                 }
@@ -681,30 +720,7 @@ impl Viewport {
                     d.cmd_push_constants(cmd, p.layout, STAGES, 0, &constants(&bits(&words))?);
                     draw.mesh.geometry.draw(d, cmd)
                 }
-                let mut bound = None;
-                for sheet in *sheets {
-                    let pipeline = match sheet.fill {
-                        Fill::Real => p.real,
-                        _ => p.sheet[sheet.solid as usize],
-                    };
-                    if bound != Some(pipeline) {
-                        bind(pipeline);
-                        bound = Some(pipeline)
-                    }
-                    let (image, kind) = match &sheet.fill {
-                        Fill::Picture(image) => (image, 0.),
-                        Fill::Ribbon => (&blank, 1.),
-                        Fill::Dot => (&blank, 2.),
-                        Fill::Real => (&blank, 3.),
-                        Fill::Dark => (&blank, 4.),
-                    };
-                    let mut words = sheet.clip.as_flattened().to_vec();
-                    words.extend([sheet.size[0], sheet.size[1], sheet.curve, sheet.alpha]);
-                    words.extend([kind, sheet.nudge, 0., 0.]);
-                    show(image);
-                    d.cmd_push_constants(cmd, p.layout, STAGES, 0, &constants(&bits(&words))?);
-                    d.cmd_draw(cmd, STRIP, 1, 0, 0)
-                }
+                paint(sheets)?;
                 d.cmd_next_subpass(cmd, vk::SubpassContents::INLINE);
                 bind(p.resolve);
                 let samples = [vk::DescriptorImageInfo::default()

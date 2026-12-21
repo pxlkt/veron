@@ -11,6 +11,10 @@ pub const TASKBAR_DEPTH: f32 = 0.60;
 /// that, depth decides.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ZOrder {
+    /// The theater screen where a room has it: a thing of that room, which
+    /// the room's own things may stand in front of. Everything else of the
+    /// desktop is drawn over the room, wherever it is.
+    Room,
     Zone,
     Window,
     Chrome,

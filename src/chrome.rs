@@ -116,9 +116,10 @@ pub fn parts(r: &Registry) -> Vec<Part> {
     }
     if let Some(Drag::Pill {
         id,
-        hold,
+        trail,
         floating,
         hover,
+        ..
     }) = l.drag
     {
         let tile = |id, at| Tile {
@@ -141,7 +142,7 @@ pub fn parts(r: &Registry) -> Vec<Part> {
             });
         }
         out.push(Part {
-            tile: tile(id, Pose(hold.pose).within(l.frame())),
+            tile: tile(id, Pose(trail.at).within(l.frame())),
             kind: Kind::Pill,
             pose: floating,
             size: [0.63, 0.077],
@@ -679,7 +680,8 @@ impl Router {
         self.tap.is_some_and(|t| {
             t.hand == hand
                 && time.wrapping_sub(t.time) as f32 <= crate::ui::TAP * 1000.
-                && ray.is_some_and(|ray| crate::ui::moved(t.ray, ray, t.distance) < crate::ui::DRAG)
+                && ray
+                    .is_some_and(|ray| crate::ui::moved(t.ray, ray, t.distance) < crate::ui::SLACK)
         })
     }
     /// Let go of whatever is held and settle it into the layout. A grip
@@ -788,7 +790,7 @@ impl Router {
                     .min_by(|a, b| a.1.total_cmp(&b.1));
                 if self.tap.is_none() {
                     let push = crate::hold::push(sample.scroll[1], dt);
-                    r.desktop.layout.motion(ray, push, hover)
+                    r.desktop.layout.motion(ray, push, dt, hover)
                 }
             }
             if pressed {

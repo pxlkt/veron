@@ -501,7 +501,7 @@ mod tests {
         s.grips[1] = true;
         frames(&mut r, &mut router, &mut time, &s, 2);
         s.poses[1] = Some(Pose(s.poses[1].unwrap()).translate_local(0.3, 0.1, 0.));
-        frames(&mut r, &mut router, &mut time, &s, 2);
+        frames(&mut r, &mut router, &mut time, &s, 40);
         s.grips[1] = false;
         frames(&mut r, &mut router, &mut time, &s, 2);
         let to = Pose(Pose(at).translate_local(0.3, 0.1, 0.)).origin();

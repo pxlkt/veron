@@ -113,6 +113,8 @@ pub enum Btn {
     /// Backspace or Enter on the dictation caption.
     Caption(voice::Key),
     Dnd,
+    /// A page of the control panel.
+    Settings(control::Page),
     /// The window into the real world, opened or closed.
     Passthrough,
     Porthole(porthole::Part),
@@ -206,6 +208,9 @@ pub struct Shell {
 }
 impl Shell {
     fn show(&mut self, now: f32, p: Option<Panel>) {
+        if p == Some(Panel::Control) && self.open != p {
+            self.control.page = Default::default()
+        }
         self.open = p;
         for (panel, tween) in Panel::ALL.into_iter().zip(&mut self.panels) {
             tween.toggle(now, p == Some(panel), PANEL, Ease::Out)
@@ -532,6 +537,7 @@ pub(crate) fn click(r: &mut Registry, b: Btn) {
         Btn::Desktop(e) => r.desktop.environment = e,
         Btn::Voice => voice::toggle(&mut r.desktop),
         Btn::Caption(key) => voice::press(r, key),
+        Btn::Settings(page) => s.control.page = page,
         Btn::Dnd => s.control.dnd = !s.control.dnd,
         Btn::Passthrough => porthole::toggle(&mut r.desktop),
         Btn::Porthole(porthole::Part::Close) => porthole::close(&mut r.desktop),
@@ -934,15 +940,12 @@ mod tests {
             };
             frames(&mut r, &mut router, &sample, &mut time, 1);
             assert_eq!(r.desktop.cues.last().unwrap().0, Cue::Pickup, "{x} {y}");
-            // The hand goes right, up and nearer: so does the taskbar, one
-            // to one, without turning for so little.
-            let by = [0.02, 0.02, 0.02];
-            let mut moved = at;
-            for i in 0..3 {
-                moved[i][3] += by[i]
-            }
+            // The hand goes right and up: so does the taskbar, one to one,
+            // without turning for so little.
+            let moved = Pose(at).translate_local(0.02, 0.02, 0.);
+            let by: [f32; 3] = std::array::from_fn(|i| moved[i][3] - at[i][3]);
             sample.poses[0] = Some(moved);
-            frames(&mut r, &mut router, &sample, &mut time, 2);
+            frames(&mut r, &mut router, &sample, &mut time, 12);
             for (was, key) in [(bar, "taskbar"), (panel, "control")] {
                 let (is, _) = surface(&r, key);
                 for i in 0..3 {
@@ -992,7 +995,7 @@ mod tests {
             frames(r, &mut router, &sample, &mut time, 1);
             sample.scroll[1] = push;
             sample.poses[0] = Some(Pose(from).about(Pose(from).origin(), [0., 1., 0.], turn));
-            frames(r, &mut router, &sample, &mut time, 4);
+            frames(r, &mut router, &sample, &mut time, 12);
             sample.grips[0] = false;
             sample.scroll[1] = 0.;
             frames(r, &mut router, &sample, &mut time, 1);
@@ -1052,12 +1055,12 @@ mod tests {
                 ..Default::default()
             };
             frames(&mut r, &mut router, &sample, &mut time, 1);
-            sample.poses[0] = Some(Pose(from).translate_local(0.04, 0.02, 0.04));
-            frames(&mut r, &mut router, &sample, &mut time, 2);
+            sample.poses[0] = Some(Pose(from).translate_local(0.04, 0.03, 0.));
+            frames(&mut r, &mut router, &sample, &mut time, 12);
             sample.grips[0] = false;
             frames(&mut r, &mut router, &sample, &mut time, 1);
             let (after, _) = surface(&r, keyboard::APART);
-            assert!((apart(keys, after) - 0.06).abs() < 1e-3);
+            assert!((apart(keys, after) - 0.05).abs() < 1e-3);
             assert!((0..3).all(|i| (0..3).all(|k| (keys[i][k] - after[i][k]).abs() < 1e-5)));
         }
         assert!(apart(surface(&r, "taskbar").0, bar) < 1e-5);
@@ -1425,6 +1428,7 @@ mod tests {
             ),
         ] {
             r.desktop.shell.show(r.desktop.now, panel);
+            r.desktop.shell.control.page = control::Page::Environment;
             r.desktop.highlights.hover = Some(Lit::Shell(lit));
             update(&mut r, time - 900);
             update(&mut r, time);
@@ -1596,6 +1600,11 @@ mod tests {
         pass(&mut r, Some(Panel::Keyboard), "keyboard", 4000)?;
         click(&mut r, Btn::Voice);
         pass(&mut r, Some(Panel::Control), "control", 5000)?;
+        for (i, page) in control::Page::ALL.into_iter().enumerate() {
+            click(&mut r, Btn::Settings(page));
+            pass(&mut r, Some(Panel::Control), "control", 5010 + i as u32)?
+        }
+        click(&mut r, Btn::Settings(control::Page::Home));
         let session = &mut r.desktop.shell.dictation.session;
         session.phase = crate::dictation::Phase::Listening;
         session.level = 0.7;

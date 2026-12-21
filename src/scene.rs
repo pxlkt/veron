@@ -32,6 +32,9 @@ const GUARD: f32 = crate::vr::passthrough::THRESHOLD - 0.03;
 /// A laser's width as a share of its length, and its tip's size in meters.
 const BEAM_WIDTH: f32 = 1. / 160.;
 const TIP: f32 = 0.011;
+/// The tip is drawn over what is no more than this far in front of it, so
+/// that it is whole on whatever it points at, however that is turned.
+const TIP_LIFT: f32 = 0.1;
 
 /// An eye or a camera: where it is in the room, and the tangents of the
 /// edges of what it sees: left, right, top and bottom, with y up.
@@ -220,18 +223,19 @@ fn paint(
     let porthole = (scene.porthole).map(|p| (real, p.place, 1., ZOrder::Window));
     let mut standing: Vec<_> = pictures.chain(porthole).filter(|v| v.2 > 0.).collect();
     standing.sort_by(|a, b| far(&b.1).total_cmp(&far(&a.1)).then(a.3.cmp(&b.3)));
-    let mut sheets: Vec<_> = standing
-        .into_iter()
-        .map(|(fill, place, alpha, order)| Sheet {
-            fill,
-            clip: view.clip(place.pose).0,
-            size: place.size,
-            curve: place.curve,
-            alpha: alpha.min(1.),
-            nudge: STEP * order as u32 as f32,
-            solid: true,
-        })
-        .collect();
+    let sheet = |(fill, place, alpha, order): (Fill, Placement, f32, ZOrder)| Sheet {
+        fill,
+        clip: view.clip(place.pose).0,
+        size: place.size,
+        curve: place.curve,
+        alpha: alpha.min(1.),
+        nudge: STEP * order as u32 as f32,
+        solid: true,
+    };
+    let (fixed, standing): (Vec<_>, Vec<_>) =
+        (standing.into_iter()).partition(|v| v.3 == ZOrder::Room);
+    let fixed: Vec<_> = fixed.into_iter().map(sheet).collect();
+    let mut sheets: Vec<_> = standing.into_iter().map(sheet).collect();
     // Lasers are light: they hide nothing, and end at what they point at.
     let light = |fill, pose, size| Sheet {
         fill,
@@ -247,8 +251,16 @@ fn paint(
         sheets.push(light(Fill::Ribbon, beam(b.ray, b.length, eye), ribbon))
     }
     for b in beams {
-        let tip = Pose(b.ray).translate_local(0., 0., -b.length);
-        sheets.push(light(Fill::Dot, tip, [TIP; 2]))
+        // It is as round from anywhere: it faces the eye.
+        let (at, mut tip) = (Pose(b.ray).translate_local(0., 0., -b.length), view.pose);
+        for i in 0..3 {
+            tip[i][3] = at[i][3]
+        }
+        let near = distance(Pose(tip).origin(), eye).max(TIP_LIFT);
+        sheets.push(Sheet {
+            nudge: TIP_LIFT / near,
+            ..light(Fill::Dot, tip, [TIP; 2])
+        })
     }
     viewport.render(&Picture {
         world: room,
@@ -256,6 +268,7 @@ fn paint(
             params: &params,
             film: &scene.film,
         }),
+        fixed: &fixed,
         meshes: &meshes,
         sheets: &sheets,
         guard,
@@ -439,6 +452,54 @@ pub mod tests {
         lit.map(|p| p[0] as f64 + p[1] as f64 + p[2] as f64)
             .sum::<f64>()
             / rgba.len() as f64
+    }
+    #[test]
+    #[ignore = "requires Vulkan"]
+    fn the_desktop_is_drawn_over_a_room_and_the_screen_within_it() -> Result<()> {
+        use crate::environment::World;
+        let gpu = Gpu::new()?;
+        let size = [480, 512];
+        let mut viewport = Viewport::new(&Raster::new(&gpu, size)?)?;
+        let film = solid(&gpu, FILM, [20, 20, 20, 255])?;
+        let hall = Arc::new(World::Cinema.build(&gpu)?);
+        let mut seen = |order: ZOrder, out: f32| -> Result<usize> {
+            let quad = Quad {
+                image: solid(&gpu, [8, 8], [255, 0, 255, 255])?,
+                place: Placement::flat(
+                    eye([0., crate::geom::CENTER[1], -out], 0., 0.),
+                    [out / 3., out / 6.],
+                ),
+                alpha: 1.,
+                order,
+            };
+            let mut sky = sky(Environment::Black);
+            sky.room = Some(crate::environment::Room {
+                world: World::Cinema,
+                time: 0.,
+                amount: 1.,
+                frame: sky.frame,
+                blink: 0.,
+            });
+            let mut scene = world(sky, &film, vec![quad]);
+            scene.room = Some(hall.clone());
+            let from = view(eye(crate::geom::CENTER, 0., 0.));
+            draw(&mut viewport, &from, &scene, 0., &[], &[])?;
+            let rgba = viewport.texture.pixels()?;
+            let pixels = rgba.as_chunks::<4>().0.iter();
+            Ok(pixels
+                .filter(|p| p[0] > 200 && p[1] < 60 && p[2] > 200)
+                .count())
+        };
+        // As large to the eye in the open and far behind the stage's wall.
+        let whole = seen(ZOrder::Window, 1.)?;
+        let (over, within) = (seen(ZOrder::Window, 60.)?, seen(ZOrder::Room, 60.)?);
+        assert!(
+            whole > 1000 && over.abs_diff(whole) < whole / 10,
+            "{over} of {whole}"
+        );
+        assert_eq!(within, 0);
+        assert!(seen(ZOrder::Room, 1.)? > whole * 9 / 10);
+        Ok(())
     }
     #[test]
     #[ignore = "requires Vulkan"]

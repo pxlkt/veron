@@ -2,7 +2,10 @@
 //! The laser slides the point it holds straight over the plane the thing
 //! faced along, and that plane comes and goes with the hand and with the
 //! stick. A small move is only that. Taken farther round the user it swings
-//! round them at the distance it has, and turns to face them.
+//! round them at the distance it has, and turns to face them. Reaching out
+//! or in takes it farther or nearer by a share of how far it is, and what is
+//! shown trails the hand a little (`Trail`), so that a hand's tremor does not
+//! shake it.
 use crate::geom::{Matrix, Pose, dot};
 
 /// The stick pushes or pulls what is held at up to this many meters a second.
@@ -23,6 +26,37 @@ const TURN: [f32; 2] = [0.17, 0.6];
 const ASKEW: f32 = 0.35;
 const FIRST: f32 = 0.08;
 
+/// Reaching a meter along the laser moves what is held by this many times its
+/// distance, where that is more than the meter.
+const EXTEND: f32 = 3.;
+/// What is shown follows the hand in two steps, each this many seconds behind
+/// the one before.
+const EASE: f32 = 0.045;
+
+/// Where something in the hand is shown, on its way to where the hand has it.
+#[derive(Clone, Copy, Debug)]
+pub struct Trail {
+    between: Matrix,
+    pub at: Matrix,
+}
+impl Trail {
+    pub fn from(at: Matrix) -> Self {
+        Self { between: at, at }
+    }
+    pub fn step(&mut self, to: Matrix, dt: f32) -> Matrix {
+        let share = 1. - (-dt / EASE).exp();
+        self.between = Pose(self.between).blend(to, share);
+        self.at = Pose(self.at).blend(self.between, share);
+        self.at
+    }
+    /// It is now what stands at `by`, seen from what it was.
+    pub fn pass(&mut self, by: Matrix) {
+        *self = Self {
+            between: Pose(self.between).then(by),
+            at: Pose(self.at).then(by),
+        }
+    }
+}
 /// How far the stick pushes what is held in `dt` seconds.
 pub fn push(stick: f32, dt: f32) -> f32 {
     if stick.abs() > DEAD {
@@ -50,6 +84,8 @@ pub struct Hold {
     normal: [f32; 3],
     /// How far the plane is from the hand.
     depth: f32,
+    /// Where the hand was last.
+    hand: [f32; 3],
     /// Where grazing begins, as a cosine. No later than the angle it was
     /// taken at, so that taking hold never moves it.
     grazing: f32,
@@ -77,6 +113,7 @@ impl Hold {
             arm: Pose(Pose(pose).inverse()).apply(held),
             normal,
             depth: length * level,
+            hand,
             grazing: level.min(GRAZING),
             leans: false,
         }
@@ -93,6 +130,12 @@ impl Hold {
         let (hand, back) = (Pose(ray).origin(), Pose(ray).axis(2));
         let level = dot(self.normal, back).max(self.grazing);
         let mut length = self.depth / level;
+        // Only a move along the laser reaches: one across it carries.
+        let moved: [f32; 3] = std::array::from_fn(|i| hand[i] - self.hand[i]);
+        self.hand = hand;
+        let (along, whole) = (-dot(moved, back), dot(moved, moved));
+        let reach = along * along * along / whole.max(1e-12);
+        let push = push + reach * (EXTEND * length - 1.).max(0.);
         if push != 0. {
             length = (length + push).clamp(REACH[0], REACH[1]);
             self.depth = length * level
@@ -179,10 +222,64 @@ mod tests {
             let to = Pose(panel).translate_local(-1.5 * f32::tan(turn), 0., 0.);
             assert!(near(at, to), "{at:?}")
         }
-        // The hand's own way is the panel's, one to one, all three ways.
-        let moved = Pose(ray).translate_local(0.1, 0.1, 0.3);
-        let to = Pose(panel).translate_local(0.1, 0.1, 0.3);
+        // Across the laser the hand's own way is the panel's, one to one.
+        let moved = Pose(ray).translate_local(0.1, 0.1, 0.);
+        let to = Pose(panel).translate_local(0.1, 0.1, 0.);
+        assert!(near(hold.follow(ray, 0., USER), panel));
         assert!(near(hold.follow(moved, 0., USER), to))
+    }
+    /// How far out a panel taken at `far` is once the hand has gone `by`
+    /// along the laser, `steps` at a time.
+    fn reached(far: f32, by: f32, steps: usize) -> f32 {
+        let panel = Pose(LEVEL).translate_local(0., 0., -far);
+        let mut hold = Hold::take(panel, LEVEL, far);
+        for i in 1..=steps {
+            let at = -by * i as f32 / steps as f32;
+            hold.follow(Pose(LEVEL).translate_local(0., 0., at), 0., USER);
+        }
+        -hold.pose[2][3]
+    }
+    #[test]
+    fn a_small_reach_goes_far() {
+        // A hand's breadth out, and in: by a share of the distance.
+        let (out, back) = (reached(1.5, 0.15, 10), reached(1.5, -0.15, 10));
+        assert!((2.2..2.5).contains(&out), "{out}");
+        assert!((0.9..1.1).contains(&back), "{back}");
+        // Close by it is finer, but never less than the hand itself.
+        assert!((0.1..0.15).contains(&(reached(0.6, 0.06, 10) - 0.6)));
+        assert!((reached(0.25, 0.05, 10) - 0.3).abs() < 1e-3);
+        // As far at any frame rate, and there and back is nowhere.
+        assert!((reached(1.5, 0.15, 200) - out).abs() < 0.1);
+        let panel = Pose(LEVEL).translate_local(0., 0., -1.5);
+        let mut hold = Hold::take(panel, LEVEL, 1.5);
+        for i in 0..=200 {
+            let z = 0.15 * (i as f32 / 100. * std::f32::consts::PI).sin();
+            hold.follow(Pose(LEVEL).translate_local(0., 0., z), 0., USER);
+        }
+        assert!((hold.pose[2][3] + 1.5).abs() < 0.05, "{:?}", hold.pose);
+    }
+    #[test]
+    fn what_is_shown_trails_the_hand_and_does_not_shake() {
+        let at = |x: f32| Pose(LEVEL).translate_local(x, 0., -1.);
+        // It gets there soon, without going past, at any frame rate.
+        for rate in [60, 90, 120] {
+            let mut trail = Trail::from(at(0.));
+            let mut seen = vec![];
+            for _ in 0..rate / 2 {
+                seen.push(trail.step(at(1.), 1. / rate as f32)[0][3])
+            }
+            assert!(seen.windows(2).all(|w| w[1] >= w[0] && w[1] <= 1.0001));
+            assert!(seen[rate / 60] < 0.3, "it starts softly");
+            assert!(seen[rate / 4] > 0.95 && seen[rate / 2 - 1] > 0.999);
+        }
+        // A hand that shakes ten times a second hardly shows.
+        let mut trail = Trail::from(at(0.));
+        let most = (0..180).fold(0f32, |most, i| {
+            let t = i as f32 / 90.;
+            let x = trail.step(at((t * 10. * std::f32::consts::TAU).sin()), 1. / 90.);
+            most.max(if t > 0.5 { x[0][3].abs() } else { 0. })
+        });
+        assert!(most < 0.2, "{most}")
     }
     #[test]
     fn carried_round_the_user_it_faces_them_all_the_way() {

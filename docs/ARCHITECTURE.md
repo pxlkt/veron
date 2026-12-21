@@ -45,8 +45,8 @@ python-gobject and PipeWire with pipewire-pulse (`pactl`, `pw-cat`).
 Without it the desktop still runs, with an empty launcher and no sound.
 
 The now bar below the taskbar shows what plays, the call in Discord's desktop
-app and the threads of T3 Code. The **Discord calls** and
-**T3 Code threads** tiles of the control panel turn each on and off, which
+app and the threads of T3 Code. **Calls and threads** in the control panel
+turns each on and off, which
 `~/.config/veron/taskbar.json` remembers, and connect to them the first time.
 Discord asks in its own window, for StreamKit, which is
 one of the few apps it lets see calls. T3 Code asks on a page in the browser,
@@ -142,13 +142,17 @@ then the left, then above, then farther round.
 
 What is held slides straight for a small move and turns to face you on the
 way round you (src/hold.rs). The laser slides the point it holds over the
-plane the thing faced along; moving the hand nearer or farther, or the stick
-at up to 1 m/s, takes that plane along, from 0.2 to 9 m. More than 30° off
+plane the thing faced along; reaching out or in, or the stick
+at up to 1 m/s, takes that plane along, from 0.2 to 9 m. A reach along the
+laser counts for three times the distance the thing is at, so 15 cm takes a
+window from 1.5 m to well over 2, and never for less than itself. More than 30° off
 straight at that plane, the point swings round at the distance it has there.
 Seen from your eyes, a thing starts to turn 10° from where it was taken and
 faces you from 34° on, so it can go to your side, behind you or overhead.
 Moved there in small steps, it still ends within 20° of facing you. The
-taskbar and the separate keyboard keep their tilt while they turn.
+taskbar and the separate keyboard keep their tilt while they turn. What is
+shown trails the hand by about 0.1 s (`Trail`), which keeps a hand's tremor
+out of it; let go, it stays where it is seen.
 
 The one rule kept is that windows do not go through or cover one another
 where they stand together. Two windows, pill and bar included, have to be
@@ -158,7 +162,7 @@ break that slides past the other in its own plane, by the shortest way.
 A group is columns of windows side by side, each column as wide as its
 widest window, with no limit to either way; one bar under the bottom window
 nearest its middle moves it all. Its windows tilt toward you a little the
-farther they are from its middle, 0.22 radians a meter and at most 0.45. They
+farther they are from its middle, 0.42 radians a meter and at most 0.8. They
 are hinged at the edges they share, so they meet there and never cross.
 Joining, resizing or taking a window out moves the group only as far as
 the others make it.
@@ -198,7 +202,9 @@ the others make it.
 Everything is drawn in one scene with depth, for each eye, at the size
 SteamVR asks for: the environment, the windows, their pills and bars, drop
 zones, every shell surface, the controllers and the lasers. What is nearer
-hides what is farther, whatever it is.
+hides what is farther, except that a theater room never hides the desktop:
+the taskbar and the windows are drawn over its seats and walls. Only the
+theater's screen (`ZOrder::Room`) stands in the room.
 
 - Each frame the compositor describes the world as a `Scene` (src/scene.rs):
   the sky, optional room geometry, a list of `Quad`s (a picture on a `Placement`: pose, size in
@@ -214,9 +220,11 @@ hides what is farther, whatever it is.
 - src/vulkan/raster.rs draws it at 4× MSAA with a reversed, infinite depth
   buffer: the sky (src/eye.frag evaluates src/environment.glsl along every
   pixel's ray, in the world's frame (`Layout::frame`), so the environment
-  turns with a snap turn and leans with Face me), then the controllers' SteamVR render models with their
-  moving parts, then the quads from far to near (src/sheet.vert,
-  src/sheet.frag), then the lasers. Surfaces on one plane are ordered by
+  turns with a snap turn and leans with Face me) or the room with its screen,
+  after which the depth is cleared, then the controllers' SteamVR render
+  models with their moving parts, then the quads from far to near (src/sheet.vert,
+  src/sheet.frag), then the lasers, whose dot faces the eye and is drawn over
+  what is up to 10 cm in front of it. Surfaces on one plane are ordered by
   their layer (`ZOrder`).
 - A laser stops at the first thing it meets: a shell surface anywhere on
   it (`ui::touch`), a window's controls or a window. What is behind is
@@ -275,7 +283,7 @@ the drawn scene behind each surface would not be.
 
 ## Passthrough
 
-The control panel's Passthrough tile opens a window into the real world. The
+The control panel's Passthrough button opens a window into the real world. The
 headset shows the room in it where the room really is, whatever the window
 does, so the window is only the hole, and the hole is a thing of the room
 too: it stands rigid where it was put, and the head, snap turns, theater and
@@ -328,7 +336,7 @@ environment leans with it. From a seat, a gaze that is level or down, at
 a window or at the taskbar, stands the desktop upright with eye level at
 the head's height. The lean eases in between 11° and 23° of upward gaze, so
 it never jumps with a small change (`Layout::facing`). Hold Y again sitting
-up and the desktop stands upright. The Recenter tile does the same. Windows
+up and the desktop stands upright. Recenter in the control panel does the same. Windows
 keep the arrangement they are in: if none is in front of you afterwards, all
 turn about you together until the nearest is, and a taskbar or separate
 keyboard left where you would not find it comes home. The lean is one rigid
@@ -440,7 +448,7 @@ desktop stays where it is.
   buttons can be reached after dictation stops. While it listens, other
   apps' microphones are muted (services/microphones.py), so a call does not
   hear what is typed. A turns dictation on and off, and its failures are
-  notifications. Two tiles of the control panel say how it writes, kept in
+  notifications. **Dictation** in the control panel says how it writes, kept in
   `~/.config/veron/dictation.json`: **Smileys** (src/dictation/faces.rs)
   types “colon three” as :3 and “smiley face” as :), and **Capitals** starts
   sentences with one.
@@ -522,7 +530,8 @@ brings it in and out.
   Euro filter: held still it ignores the hand's tremor, and the smoothing
   eases off as the hand speeds up. The last trigger hand takes
   priority when both hit. Either trigger sends click. A quick still grip tap
-  right-clicks where the grip went down; a click lands where it was pressed.
+  right-clicks where the grip went down (within 0.25 s and 6° of laser,
+  `ui::SLACK`); a click lands where it was pressed.
   Scroll uses either stick or pad: gentle for a light push, gliding to a
   start and a stop, and capped at 600 px/s. The face buttons are bound per
   controller in actions/; the generic binding is a template for compatible
