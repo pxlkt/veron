@@ -12,6 +12,7 @@ use crate::{
     registry::Matrix,
     scene::{
         Scene,
+        cast::Audience,
         presenter::{Event, Presenter},
     },
     vulkan::Gpu,
@@ -190,6 +191,12 @@ impl Headset {
     /// The headset's clock, while in.
     pub fn beat(&self) -> Option<Beat> {
         self.attached()?.presenter.beat()
+    }
+    /// Show the whole view to these from now on, while in.
+    pub fn cast(&self, to: &Audience) {
+        if let Some(a) = self.attached() {
+            a.presenter.cast(to)
+        }
     }
     /// Photograph the scene. Whether anyone is there to do it.
     pub fn shoot(&self, scene: Arc<Scene>, corners: [[f32; 3]; 4]) -> bool {

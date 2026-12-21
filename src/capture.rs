@@ -61,7 +61,7 @@ impl Shot {
             pose: view.pose,
             fov: crop.tangents,
         };
-        scene::photograph(&mut viewport, &view, scene)?;
+        scene::photograph(&mut viewport, &view, scene, &[], &[])?;
         Ok(Self(viewport))
     }
     /// The finished image, once the GPU is done.

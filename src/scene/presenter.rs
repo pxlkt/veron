@@ -1,7 +1,12 @@
 //! The thread that draws the scene for the headset. It sleeps on the
 //! headset's frame clock, takes the latest scene the compositor described
 //! and draws it for both eyes from where the head and hands are by then.
-use super::{Scene, View, draw, models::Models};
+use super::{
+    Scene, View,
+    cast::{Audience, Cast},
+    draw,
+    models::Models,
+};
 use crate::{
     capture::{self, Image, Shot},
     geom::Pose,
@@ -44,6 +49,7 @@ pub enum Event {
 pub struct Presenter {
     latest: Arc<Mutex<Option<Arc<Scene>>>>,
     beat: Arc<Mutex<Option<Beat>>>,
+    audience: Arc<Mutex<Audience>>,
     orders: mpsc::Sender<Order>,
     events: mpsc::Receiver<Event>,
     stop: Arc<AtomicBool>,
@@ -62,6 +68,7 @@ impl Presenter {
     pub fn start(vr: SceneApp, gpu: Arc<Gpu>, aims: [u64; 2]) -> Result<Self> {
         let latest = Arc::new(Mutex::new(None));
         let beat = Arc::new(Mutex::new(None));
+        let audience = Arc::new(Mutex::new(vec![]));
         let (orders, ordered) = mpsc::channel();
         let (tell, events) = mpsc::channel();
         let stop = Arc::new(AtomicBool::new(false));
@@ -71,6 +78,7 @@ impl Presenter {
             aims,
             latest: latest.clone(),
             beat: beat.clone(),
+            audience: audience.clone(),
             ordered,
             tell: tell.clone(),
             stop: stop.clone(),
@@ -85,6 +93,7 @@ impl Presenter {
         Ok(Self {
             latest,
             beat,
+            audience,
             orders,
             events,
             stop,
@@ -98,6 +107,19 @@ impl Presenter {
     /// The headset's clock, once it has asked for a picture.
     pub fn beat(&self) -> Option<Beat> {
         *self.beat.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+    /// Show the whole view to these from now on. Their streams end on this
+    /// thread, not on the one that draws.
+    pub fn cast(&self, to: &Audience) {
+        let mut audience = self.audience.lock().unwrap_or_else(PoisonError::into_inner);
+        let same =
+            audience.len() == to.len() && audience.iter().zip(to).all(|(a, b)| Arc::ptr_eq(a, b));
+        if !same {
+            let gone = std::mem::replace(&mut *audience, to.clone());
+            // A stream takes a moment to end, which must not hold up drawing.
+            drop(audience);
+            drop(gone)
+        }
     }
     /// Photograph `scene` through the left eye, cropped to the frame with
     /// these corners. The picture comes back as an `Event`.
@@ -147,6 +169,7 @@ struct Stage {
     aims: [u64; 2],
     latest: Arc<Mutex<Option<Arc<Scene>>>>,
     beat: Arc<Mutex<Option<Beat>>>,
+    audience: Arc<Mutex<Audience>>,
     ordered: mpsc::Receiver<Order>,
     tell: mpsc::Sender<Event>,
     stop: Arc<AtomicBool>,
@@ -158,6 +181,7 @@ impl Stage {
         let raster = Raster::new(gpu, size)?;
         let mut rings = [Ring::new(&raster)?, Ring::new(&raster)?];
         let mut models = Models::default();
+        let mut cast = Cast::default();
         let mut developing: Vec<Shot> = vec![];
         eprintln!("scene: drawing {}×{} per eye", size[0], size[1]);
         while !self.stop.load(Ordering::Relaxed) {
@@ -203,6 +227,11 @@ impl Stage {
                 let viewport = ring.next()?;
                 draw(viewport, &view, &scene, seconds, &props, &beams)?;
                 vr.submit(i, &mut viewport.texture)?
+            }
+            // What others see is not worth the user's own view.
+            let seen = (&*scene, &props[..], &beams[..]);
+            if let Err(e) = cast.show(gpu, &self.audience, frame.head, seen) {
+                eprintln!("sharing the view: {e:#}")
             }
             let left = left.expect("two eyes");
             // As sharp as the eye itself sees it.

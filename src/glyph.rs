@@ -59,6 +59,7 @@ glyphs! {
     Space "material/space_bar",
     Theater "material/theaters",
     Tilt "material/screen_rotation_up",
+    View "material/head_mounted_device",
     Widgets "material/widgets",
     Window "material/web_asset",
     ThreadApproval "lucide/shield-question-mark",

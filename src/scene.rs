@@ -7,6 +7,7 @@
 //! eye, as often as the headset asks and from wherever the head is by then,
 //! so the picture keeps up with the head whatever the compositor is busy
 //! with, and the compositor never waits on the headset's frame clock.
+pub mod cast;
 mod models;
 pub mod presenter;
 use crate::{
@@ -161,11 +162,17 @@ pub fn draw(
 ) -> Result<()> {
     paint(viewport, view, scene, seconds, props, beams, Fill::Real)
 }
-/// Draw the scene alone for a picture to keep. The headset's cameras are
+/// Draw the scene for a picture outside the headset. The headset's cameras are
 /// not in reach, so a window into the real world is dark in it.
-pub fn photograph(viewport: &mut Viewport, view: &View, scene: &Scene) -> Result<()> {
+pub fn photograph(
+    viewport: &mut Viewport,
+    view: &View,
+    scene: &Scene,
+    props: &[Prop],
+    beams: &[Beam],
+) -> Result<()> {
     let seconds = scene.seconds();
-    paint(viewport, view, scene, seconds, &[], &[], Fill::Dark)
+    paint(viewport, view, scene, seconds, props, beams, Fill::Dark)
 }
 fn paint(
     viewport: &mut Viewport,
@@ -862,7 +869,7 @@ pub mod tests {
         assert!(blend[1] > 100 && keyed(blend) < THRESHOLD, "{blend:?}");
         // A picture to keep is dark there, and keeps its greens.
         scene.quads = vec![quad(&green, 0., 1., 1.)];
-        photograph(&mut viewport, &v, &scene)?;
+        photograph(&mut viewport, &v, &scene, &[], &[])?;
         let kept = viewport.texture.pixels()?;
         assert!(px(&kept, 50, 100).iter().all(|c| *c < 32));
         assert_eq!(px(&kept, 100, 100), [0, 255, 0]);

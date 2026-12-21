@@ -136,13 +136,13 @@ pub enum Request {
     Dictating(bool),
     /// Open a capture card in a window, by its ID.
     Capture(String),
-    /// The window an app asked to be shown, as a PipeWire stream.
+    /// What an app asked to be shown, as a PipeWire stream.
     Shared {
         id: u32,
         node: u32,
         serial: u64,
         size: [u32; 2],
-        window: Id,
+        what: super::share::What,
     },
     /// The app is shown nothing, or no longer.
     Unshared(u32),

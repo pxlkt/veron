@@ -5,14 +5,18 @@ use crate::{
     capture::Image,
     environment::{Clock, Film, Hall, Lighting, Room, Sky, World},
     registry::{Id, Registry},
-    scene::{Beam, Quad, Scene},
+    scene::{Beam, Quad, Scene, cast},
     share::{Stream, Told},
-    ui::{Backdrop, Renderer, Surface, isolate},
+    ui::{Backdrop, Renderer, Surface, isolate, shell::share::What},
     vr::headset::Headset,
     vulkan::{Gpu, Texture},
 };
 use anyhow::Result;
-use std::{collections::BTreeMap, sync::Arc, time::Instant};
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, Mutex, PoisonError},
+    time::Instant,
+};
 /// The panorama that glass and drop zones blur. Nobody sees it sharp: the
 /// scene draws the environment itself. A small one for headless tests.
 const PANORAMA: [u32; 2] = [1024, 512];
@@ -66,7 +70,7 @@ pub struct Backend {
     spoiled: Vec<anyhow::Error>,
     /// The windows other apps are shown, by the number of their request,
     /// and which picture of the window they had last.
-    streams: BTreeMap<u32, (Stream, u64)>,
+    streams: BTreeMap<u32, (Arc<Mutex<Stream>>, u64)>,
 }
 impl Backend {
     #[cfg(test)]
@@ -220,15 +224,22 @@ impl Backend {
         self.scene = Some(scene);
         Ok(true)
     }
-    /// Pass the windows' new pictures on to the apps that are shown them.
+    /// Pass the windows' new pictures on to the apps that are shown them. The
+    /// whole view is the headset's to pass on.
     fn share(&mut self, r: &Registry) {
         let shares = &r.desktop.shell.share.shares;
         self.streams
             .retain(|id, _| shares.iter().any(|s| s.id == *id));
+        let stream = |size| (Arc::new(Mutex::new(Stream::new(size))), 0);
+        let mut audience = vec![];
         for share in shares {
-            let (Some(w), Some(panel)) =
-                (r.windows.get(&share.window), self.panels.get(&share.window))
-            else {
+            let What::Window(id) = share.what else {
+                let (stream, _) =
+                    (self.streams.entry(share.id)).or_insert_with(|| stream(cast::SIZE));
+                audience.push(stream.clone());
+                continue;
+            };
+            let (Some(w), Some(panel)) = (r.windows.get(&id), self.panels.get(&id)) else {
                 continue;
             };
             let texture = &panel.surface.texture;
@@ -236,18 +247,22 @@ impl Backend {
                 continue;
             };
             let size = [part[2] - part[0], part[3] - part[1]].map(|v| v as u32);
-            let (stream, revision) =
-                (self.streams.entry(share.id)).or_insert_with(|| (Stream::new(size), 0));
+            let (stream, revision) = (self.streams.entry(share.id)).or_insert_with(|| stream(size));
             let changed = std::mem::replace(revision, panel.revision) != panel.revision;
+            let mut stream = stream.lock().unwrap_or_else(PoisonError::into_inner);
             if let Err(e) = stream.feed(&self.gpu, texture, part, changed) {
-                eprintln!("window sharing: {e:#}")
+                eprintln!("sharing a window: {e:#}")
             }
+        }
+        if let Some(h) = &self.headset {
+            h.cast(&audience)
         }
     }
     /// What the streams have told of themselves since last time.
     pub fn told(&mut self) -> Vec<(u32, [u32; 2], Told)> {
         (self.streams.iter())
             .flat_map(|(&id, (stream, _))| {
+                let stream = stream.lock().unwrap_or_else(PoisonError::into_inner);
                 std::iter::from_fn(move || Some((id, stream.size, stream.told()?)))
             })
             .collect()

@@ -1879,7 +1879,7 @@ fn a_window_is_picked_for_an_app_and_shared() -> Result<()> {
     let ids: Vec<_> = app.server.registry.windows.keys().copied().collect();
     app.server.registry.minimize(ids[2], true);
     if !real {
-        let ask = serde_json::json!({"id": 7, "pid": std::process::id(), "window": null});
+        let ask = serde_json::json!({"id": 7, "pid": std::process::id(), "what": null});
         let share = &mut app.server.registry.desktop.shell.share;
         share.ask(serde_json::from_value(ask)?)
     }
@@ -1910,11 +1910,11 @@ fn a_window_is_picked_for_an_app_and_shared() -> Result<()> {
             tests::{eye, png},
         };
         use vulkan::{Raster, Viewport};
-        let size = [1200, 900];
+        let size = [1400, 750];
         let mut viewport = Viewport::new(&Raster::new(&app.backend.gpu, size)?)?;
         let view = View {
             pose: Pose(app.server.registry.desktop.layout.frame()).then(eye([0.; 3], 0., -0.3)),
-            fov: [-0.9, 0.9, 0.6, -0.75],
+            fov: [-1.12, 1.12, 0.6, -0.6],
         };
         scene::draw(&mut viewport, &view, &app.backend.world(), 3., &[], &[])?;
         png("share-picker", size, &viewport.texture.pixels()?)?
@@ -1933,8 +1933,8 @@ fn a_window_is_picked_for_an_app_and_shared() -> Result<()> {
     }
     let shares = &app.server.registry.desktop.shell.share.shares;
     assert_eq!(
-        shares.iter().map(|s| s.window).collect::<Vec<_>>(),
-        [ids[2]]
+        shares.iter().map(|s| s.what).collect::<Vec<_>>(),
+        [ui::shell::share::What::Window(ids[2])]
     );
     let id = shares[0].id;
     let start = Instant::now();

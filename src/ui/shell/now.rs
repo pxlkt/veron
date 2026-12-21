@@ -51,10 +51,10 @@ enum View {
         player: Option<Player>,
         cinema: services::Cinema,
     },
-    /// A window that an app is shown.
+    /// What an app is shown.
     Share {
         id: u32,
-        icon: String,
+        icon: Option<String>,
         title: String,
         to: String,
     },
@@ -174,15 +174,13 @@ fn going_on(r: &Registry) -> Vec<View> {
         })
     }
     for share in s.share.shown() {
-        if let Some(w) = r.windows.get(&share.window) {
-            let (icon, title) = chrome::label(w);
-            out.push(View::Share {
-                id: share.id,
-                icon,
-                title,
-                to: share.to.clone(),
-            })
-        }
+        let (icon, title) = share.what.label(r);
+        out.push(View::Share {
+            id: share.id,
+            icon,
+            title,
+            to: share.to.clone(),
+        })
     }
     let (call, threads) = (&s.now.call, &s.now.threads);
     if s.now.shown.calls && call.state == Access::Live {
@@ -387,6 +385,11 @@ impl Row {
         self.put(move |c| c.icon(r, &app, 1.));
         self.x += PICTURE + 12.
     }
+    fn glyph(&mut self, glyph: Glyph) {
+        let r = [self.x + 2., (HEIGHT - PICTURE) / 2., PICTURE, PICTURE];
+        self.put(move |c| c.glyph(glyph, r, PICTURE * 0.9, Ink::Bright));
+        self.x += PICTURE + 12.
+    }
     /// All there is so far, but for the pill's end, shows more of itself.
     fn more(&mut self, part: Part) {
         let r = [END - 3., 4., self.x - END - 2., HEIGHT - 8.];
@@ -503,7 +506,10 @@ impl View {
                 title,
                 to,
             } => {
-                row.icon(icon.clone());
+                match icon {
+                    Some(app) => row.icon(app.clone()),
+                    None => row.glyph(Glyph::View),
+                }
                 row.lines(124., title.clone(), format!("Shared with {to}"), None);
                 row.words(50., RED, Ink::Bright, "Stop", Some(Btn::Unshare(*id)))
             }

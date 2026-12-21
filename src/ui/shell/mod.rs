@@ -160,7 +160,7 @@ pub enum Btn {
     Quit,
     Close(Id),
     /// Show this window to the app that asks for one.
-    Pick(Id),
+    Pick(share::What),
     /// Show it none.
     Decline,
     /// Stop showing a window to an app, by the number of its request.
@@ -615,7 +615,7 @@ pub(crate) fn click(r: &mut Registry, b: Btn) {
             *value = !*value;
             s.dictation.restyle(style)
         }
-        Btn::Pick(id) => share::pick(r, id),
+        Btn::Pick(what) => share::pick(r, what),
         Btn::Decline => s.show(now, None),
         Btn::Unshare(id) => share::stop(s, id),
         Btn::Close(id) => r.command(Command::Close(id)),

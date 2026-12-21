@@ -1,5 +1,6 @@
-//! A window's picture for other apps to show, as a PipeWire video stream. The
-//! frame thread asks the GPU for a copy when the window has changed, and all
+//! A picture for other apps to show, of a window or of the user's whole view
+//! (scene/cast.rs), as a PipeWire video stream. Whoever draws it asks the GPU
+//! for a copy when it has changed, and all
 //! the rest happens on the stream's own thread: waiting for the copy and
 //! handing it out. Who may have it is for the user to say (ui/shell/share.rs),
 //! and the app learns the stream's number from the companion
@@ -79,7 +80,7 @@ impl Stream {
         let (size, done) = (fit(window), busy.clone());
         let thread = std::thread::spawn(move || {
             if let Err(e) = run(size, taken, give, tell.clone(), done) {
-                eprintln!("window sharing: {e:#}")
+                eprintln!("sharing: {e:#}")
             }
             let _ = tell.send(Told::Ended);
         });
@@ -94,6 +95,11 @@ impl Stream {
             stale: true,
         }
     }
+    /// Whether it is time for another picture.
+    pub fn due(&self) -> bool {
+        let rested = self.last.is_none_or(|at| at.elapsed() >= PERIOD);
+        rested && !self.busy.load(Ordering::Acquire)
+    }
     /// Pass on the window's picture, which is within `part` of the texture,
     /// if it is time for another. `changed` says whether it is a new one.
     pub fn feed(
@@ -104,8 +110,7 @@ impl Stream {
         changed: bool,
     ) -> Result<()> {
         self.stale |= changed;
-        let due = self.last.is_none_or(|at| at.elapsed() >= PERIOD);
-        if !self.stale || !due || self.busy.load(Ordering::Acquire) {
+        if !self.stale || !self.due() {
             return Ok(());
         }
         self.size = fit([part[2] - part[0], part[3] - part[1]].map(|v| v.max(1) as u32));
@@ -314,13 +319,13 @@ fn run(
     let core = context.connect_rc(None)?;
     let stream = pw::stream::StreamRc::new(
         core.clone(),
-        "veron-window",
+        "veron-share",
         pw::properties::properties! {
             *pw::keys::MEDIA_TYPE => "Video",
             *pw::keys::MEDIA_CATEGORY => "Source",
             *pw::keys::MEDIA_ROLE => "Screen",
             *pw::keys::MEDIA_CLASS => "Stream/Output/Video",
-            *pw::keys::NODE_DESCRIPTION => "A window in veron",
+            *pw::keys::NODE_DESCRIPTION => "Shared from veron",
         },
     )?;
     let out = Rc::new(RefCell::new(Out {
@@ -335,7 +340,7 @@ fn run(
     }));
     let report = |r: Result<()>| {
         if let Err(e) = r {
-            eprintln!("window sharing: {e:#}")
+            eprintln!("sharing: {e:#}")
         }
     };
     let quit = main.downgrade();

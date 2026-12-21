@@ -126,10 +126,10 @@ class SharingTest(unittest.TestCase):
         self.begin(options={"persist_mode": GLib.Variant("u", 2)})
         got = self.ask("Start", "c")
         self.until(lambda: self.said)
-        self.assertEqual(self.said, [("share", dict(id=1, pid=os.getpid(), window=None))])
+        self.assertEqual(self.said, [("share", dict(id=1, pid=os.getpid(), what=None))])
         self.settle()
         self.assertEqual(got, [], "the user takes their time")
-        self.sharing.shared(dict(id=1, node=42, serial=99, size=[800, 600], window=5))
+        self.sharing.shared(dict(id=1, node=42, serial=99, size=[800, 600], what={"window": 5}))
         self.until(lambda: got)
         response, results = got[0]
         self.assertEqual(response, 0)
@@ -143,11 +143,11 @@ class SharingTest(unittest.TestCase):
         # It asks for the same again, and is not asked again.
         self.said.clear()
         vendor, version, picked = results["restore_data"]
-        again = GLib.Variant("(suv)", (vendor, version, GLib.Variant("(su)", picked)))
+        again = GLib.Variant("(suv)", (vendor, version, GLib.Variant("(ss)", picked)))
         self.begin(options={"restore_data": again})
         self.ask("Start", "c")
         self.until(lambda: self.said)
-        self.assertEqual(self.said[0][1]["window"], 5)
+        self.assertEqual(self.said[0][1]["what"], {"window": 5})
 
     def test_the_user_declines_and_later_stops_it(self):
         self.begin()
@@ -159,8 +159,9 @@ class SharingTest(unittest.TestCase):
         self.assertEqual((got[0], closed), ((1, {}), []))
         got = self.ask("Start", "d")
         self.until(lambda: len(self.said) == 2)
-        self.sharing.shared(dict(id=1, node=42, serial=99, size=[8, 6], window=5))
+        self.sharing.shared(dict(id=1, node=42, serial=99, size=[8, 6], what="view"))
         self.until(lambda: got)
+        self.assertEqual(got[0][1]["streams"][0][1]["source_type"], 1)
         self.sharing.unshared(1)
         self.until(lambda: closed)
 

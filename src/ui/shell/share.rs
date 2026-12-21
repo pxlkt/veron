@@ -1,12 +1,13 @@
 //! Showing windows to other apps, such as to a call in Discord. An app in
-//! veron that asks for a screen or a window is offered veron's, on a panel
-//! above the taskbar with each window's live picture. One picked is told of
-//! on the now bar for as long as it is shown, with a button that stops it.
+//! veron that asks for a screen or a window is offered the whole view and
+//! veron's windows, on a panel above the taskbar with each window's live
+//! picture. What is picked is told of on the now bar for as long as it is
+//! shown, with a button that stops it.
 //!
 //! services/sharing.py speaks to the apps, and src/share.rs has the pictures.
 use super::{services::App, *};
 use crate::share::Told;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 /// The picture of a window, and the card round it.
 const PICTURE: [f32; 2] = [208., 130.];
 const EDGE: f32 = 6.;
@@ -23,18 +24,47 @@ const TILT: f32 = 10.;
 /// The pictures stand this far in front of the panel, in meters.
 const FRONT: f32 = 0.004;
 
-/// An app wants to be shown a window.
+/// What an app can be shown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum What {
+    /// Everything, as the user sees it.
+    View,
+    Window(Id),
+}
+impl What {
+    fn there(self, r: &Registry) -> bool {
+        match self {
+            Self::View => true,
+            Self::Window(id) => r.windows.contains_key(&id),
+        }
+    }
+    /// The app whose icon it has, if any, and what to call it.
+    pub fn label(self, r: &Registry) -> (Option<String>, String) {
+        let window = match self {
+            Self::View => None,
+            Self::Window(id) => r.windows.get(&id),
+        };
+        let Some(w) = window else {
+            return (None, "Entire view".into());
+        };
+        let (app, title) = chrome::label(w);
+        let title = if title.is_empty() { &app } else { &title }.to_string();
+        (Some(app), title)
+    }
+}
+/// An app wants to be shown something.
 #[derive(Debug, Clone, Deserialize)]
 pub struct Ask {
     pub id: u32,
     pid: u32,
     /// What it was shown before and may be again without asking.
-    window: Option<Id>,
+    what: Option<What>,
 }
 #[derive(Debug, Clone)]
 pub struct Share {
     pub id: u32,
-    pub window: Id,
+    pub what: What,
     /// The app that is shown it.
     pub to: String,
     /// The app has it.
@@ -62,7 +92,7 @@ impl State {
     }
     /// Whether the window's picture is needed even where nobody sees it.
     pub fn wants(&self, id: Id) -> bool {
-        self.seen || self.shares.iter().any(|s| s.window == id)
+        self.seen || self.shares.iter().any(|s| s.what == What::Window(id))
     }
     /// What apps are shown right now.
     pub fn shown(&self) -> impl Iterator<Item = &Share> {
@@ -92,12 +122,12 @@ pub fn update(r: &mut Registry) {
     let now = r.desktop.now;
     // What an app was shown before it is shown again.
     let again = (r.desktop.shell.share.asks.iter())
-        .find_map(|a| Some((a.id, a.window.filter(|w| r.windows.contains_key(w))?)));
-    if let Some((id, window)) = again {
-        begin(r, id, window)
+        .find_map(|a| Some((a.id, a.what.filter(|w| w.there(r))?)));
+    if let Some((id, what)) = again {
+        begin(r, id, what)
     }
     let gone: Vec<_> = (r.desktop.shell.share.shares.iter())
-        .filter(|s| !r.windows.contains_key(&s.window))
+        .filter(|s| !s.what.there(r))
         .map(|s| s.id)
         .collect();
     let s = &mut r.desktop.shell;
@@ -126,7 +156,7 @@ pub fn update(r: &mut Registry) {
     let s = &mut r.desktop.shell;
     s.share.seen = s.progress(now, Panel::Share) > 0.
 }
-fn begin(r: &mut Registry, id: u32, window: Id) {
+fn begin(r: &mut Registry, id: u32, what: What) {
     let asks = &mut r.desktop.shell.share.asks;
     let Some(i) = asks.iter().position(|a| a.id == id) else {
         return;
@@ -135,17 +165,17 @@ fn begin(r: &mut Registry, id: u32, window: Id) {
     let to = asker(r, to);
     r.desktop.shell.share.shares.push(Share {
         id,
-        window,
+        what,
         to,
         live: false,
     })
 }
-/// The user has picked this window.
-pub fn pick(r: &mut Registry, window: Id) {
+/// The user has picked this.
+pub fn pick(r: &mut Registry, what: What) {
     if let Some(id) = r.desktop.shell.share.offered
-        && r.windows.contains_key(&window)
+        && what.there(r)
     {
-        begin(r, id, window)
+        begin(r, id, what)
     }
 }
 /// The app is shown it no longer.
@@ -153,7 +183,7 @@ pub fn stop(s: &mut Shell, id: u32) {
     s.share.over(id);
     s.send(Request::Unshared(id))
 }
-/// What a window's stream says of itself.
+/// What a stream says of itself.
 pub fn told(r: &mut Registry, id: u32, size: [u32; 2], told: Told) {
     let s = &mut r.desktop.shell;
     let Some(share) = s.share.shares.iter_mut().find(|s| s.id == id) else {
@@ -162,27 +192,28 @@ pub fn told(r: &mut Registry, id: u32, size: [u32; 2], told: Told) {
     match told {
         Told::Ready { node, serial } => {
             share.live = true;
-            let window = share.window;
+            let what = share.what;
             s.send(Request::Shared {
                 id,
                 node,
                 serial,
                 size,
-                window,
+                what,
             })
         }
         Told::Ended => stop(s, id),
     }
 }
-/// The windows to pick from: theater's screen, then those in sight, then
-/// those that are minimized.
-fn offered(r: &Registry) -> Vec<Id> {
+/// What there is to pick from: the whole view, theater's screen, then the
+/// windows in sight, then those that are minimized.
+fn offered(r: &Registry) -> Vec<What> {
     let screen = r.desktop.shell.theater.screen;
     let mut ids: Vec<_> = (r.windows.iter())
         .map(|(&id, w)| (screen != Some(id), w.minimized, id))
         .collect();
     ids.sort();
-    ids.into_iter().map(|v| v.2).collect()
+    let windows = ids.into_iter().map(|v| What::Window(v.2));
+    std::iter::once(What::View).chain(windows).collect()
 }
 /// How the cards stand on the panel.
 struct Grid {
@@ -232,38 +263,38 @@ impl Grid {
 }
 pub fn draw(r: &Registry, a: f32) -> Spec {
     let d = &r.desktop;
-    let ids = offered(r);
-    let grid = Grid::of(ids.len());
+    let all = offered(r);
+    let grid = Grid::of(all.len());
     let [w, h] = grid.size;
     let mut c = Canvas::new(w, h);
     c.fill([0., 0., w, h], 22., GLASS);
     let to = (d.shell.share.asks.first()).map(|ask| asker(r, ask.pid));
-    let title = to.map_or("Share a window".into(), |to| {
-        format!("Share a window with {to}")
-    });
+    let title = to.map_or("Share".into(), |to| format!("Share with {to}"));
     c.glyph(Glyph::Screen, [PAD + 2., 9., 32., 32.], 24., Ink::Bright);
     c.line([PAD + 42., 8., w - 172., 34.], title, 15., Ink::Bright);
     c.button([w - PAD - 76., 9., 76., 32.], "Cancel", Btn::Decline);
-    if ids.is_empty() {
-        c.text(grid.card(0), "No windows are open", 13.)
-    }
-    for (i, id) in ids.iter().enumerate() {
+    for (i, what) in all.into_iter().enumerate() {
         let k = grid.scale;
         let [x, y, w, h] = grid.card(i);
         c.fill([x, y, w, h], RADIUS * k, HI);
-        c.hit([x, y, w, h], RADIUS * k, Btn::Pick(*id));
-        let (app, title) = chrome::label(&r.windows[id]);
+        c.hit([x, y, w, h], RADIUS * k, Btn::Pick(what));
+        let (app, title) = what.label(r);
         // Until there is a picture.
         let [px, py, pw, ph] = picture([x, y, w, h], k);
-        let icon = 44. * k;
-        c.icon(
-            [px + (pw - icon) / 2., py + (ph - icon) / 2., icon, icon],
-            &app,
-            1.,
-        );
         let line = y + h - (LABEL + 1.) * k;
-        c.icon([x + 9. * k, line + 6. * k, 18. * k, 18. * k], &app, 1.);
-        let title = if title.is_empty() { app } else { title };
+        let small = [x + 9. * k, line + 6. * k, 18. * k, 18. * k];
+        match app {
+            Some(app) => {
+                let icon = 44. * k;
+                let middle = [px + (pw - icon) / 2., py + (ph - icon) / 2., icon, icon];
+                c.icon(middle, &app, 1.);
+                c.icon(small, &app, 1.)
+            }
+            None => {
+                c.glyph(Glyph::View, [px, py, pw, ph], 72. * k, Ink::Bright);
+                c.glyph(Glyph::View, small, 18. * k, Ink::Bright)
+            }
+        }
         let text = [x + 33. * k, line, w - 42. * k, 30. * k];
         c.line(text, title, 12. * k.max(0.8), Ink::Bright)
     }
@@ -281,11 +312,14 @@ pub fn previews(r: &Registry) -> Vec<(Id, Placement, f32)> {
     if a <= 0. {
         return vec![];
     }
-    let ids = offered(r);
-    let grid = Grid::of(ids.len());
+    let all = offered(r);
+    let grid = Grid::of(all.len());
     let pose = grid.pose(d);
-    (ids.into_iter().enumerate())
-        .map(|(i, id)| {
+    (all.into_iter().enumerate())
+        .filter_map(|(i, what)| {
+            let What::Window(id) = what else {
+                return None;
+            };
             let w = &r.windows[&id];
             let [x, y, width, height] = picture(grid.card(i), grid.scale);
             let of = |v: i32| v.max(1) as f32;
@@ -300,7 +334,7 @@ pub fn previews(r: &Registry) -> Vec<(Id, Placement, f32)> {
             ];
             let at = Pose(place(pose, grid.size, middle)).translate_local(0., 0., FRONT);
             let size = [bw, bh].map(|v| v * fit * UNIT);
-            (id, Placement::flat(at, size), a.clamp(0., 1.))
+            Some((id, Placement::flat(at, size), a.clamp(0., 1.)))
         })
         .collect()
 }
@@ -308,7 +342,7 @@ pub fn previews(r: &Registry) -> Vec<(Id, Placement, f32)> {
 mod tests {
     use super::*;
     fn ask(id: u32) -> Ask {
-        serde_json::from_value(serde_json::json!({"id": id, "pid": 0, "window": null})).unwrap()
+        serde_json::from_value(serde_json::json!({"id": id, "pid": 0, "what": null})).unwrap()
     }
     #[test]
     fn many_windows_fit_on_smaller_cards() {
