@@ -1368,7 +1368,7 @@ fn the_world_through_each_eye() -> Result<()> {
         assert!(above(r, id) < -0.15);
     }
     look(&app, "theater", &eyes(-0.15, 1.3), &[])?;
-    // More of what is on the now bar, right on its pill.
+    // More of what is on the now bar, right over its pill.
     use ui::shell::activity::{Part, tests as activity};
     for (part, name) in [
         (Part::Thread(1), "now-thread"),

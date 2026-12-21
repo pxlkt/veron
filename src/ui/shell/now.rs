@@ -281,12 +281,13 @@ impl State {
     pub fn any(&self) -> bool {
         self.pills.iter().any(|p| p.show.target() > 0.)
     }
-    /// Where the middle of this pill's top edge is headed, in pixels right of
-    /// and below the taskbar's middle, while it is there.
+    /// Where the middle of this pill is headed, in pixels right of and below
+    /// the taskbar's middle, while it is there.
     pub fn place(&self, key: &str) -> Option<[f32; 2]> {
         let mut pills = self.pills.iter().filter(|p| p.show.target() > 0.);
         let pill = pills.find(|p| p.view.key() == key)?;
-        let down = taskbar::HEIGHT / 2. + BELOW + ROW_STEP * pill.row.target();
+        let half = pill.view.draw().1[1] / 2.;
+        let down = taskbar::HEIGHT / 2. + BELOW + half + ROW_STEP * pill.row.target();
         Some([pill.x.target(), down])
     }
 }
@@ -298,7 +299,14 @@ pub fn draw(d: &Desktop) -> Vec<Spec> {
     for pill in &s.now.pills {
         let (a, row) = (pill.show.value(d.now), pill.row.value(d.now));
         let clear = 1. - row.min(1.) * keyboard;
-        let alpha = bar * a * clear;
+        // What shows more of it stands in its place.
+        let over = s.activity.over(&pill.view.key());
+        let more = if over {
+            s.progress(d.now, Panel::Activity)
+        } else {
+            0.
+        };
+        let alpha = bar * a * clear * (1. - more);
         if alpha <= 0. {
             continue;
         }
@@ -308,7 +316,8 @@ pub fn draw(d: &Desktop) -> Vec<Spec> {
             Pose(taskbar::pose(d)).translate_local(pill.x.value(d.now) * UNIT, -down * UNIT, 0.);
         let mut spec = canvas.finish(&pill.view.key(), pose, alpha);
         // On its way out it is no longer in the way.
-        let covered = row > 0. && s.open == Some(Panel::Keyboard);
+        let covered =
+            row > 0. && s.open == Some(Panel::Keyboard) || over && s.open == Some(Panel::Activity);
         if pill.show.target() == 0. || covered {
             spec.regions.clear();
             spec.solid = false
@@ -605,22 +614,26 @@ fn draw_call(row: &mut Row, call: &Call) {
     };
     row.lines(96., name.into(), note, None);
     row.more(Part::Call);
+    for (color, action, glyph, size) in call_controls(call) {
+        row.button(color, Btn::Call(action), glyph, size)
+    }
+}
+/// The buttons a call has, how each is lit and how large its icon is.
+pub fn call_controls(call: &Call) -> [([f64; 4], CallAction, Glyph, f32); 3] {
+    let lit = |off| if off { RED_GLASS } else { HI };
     // Deafened, he is not heard either.
     let silent = call.muted || call.deafened;
-    for (off, on_glyph, off_glyph, action) in [
-        (silent, Glyph::Mic, Glyph::MicOff, CallAction::Mute),
-        (
-            call.deafened,
-            Glyph::Headset,
-            Glyph::HeadsetOff,
-            CallAction::Deafen,
-        ),
-    ] {
-        let color = if off { RED_GLASS } else { HI };
-        let glyph = if off { off_glyph } else { on_glyph };
-        row.button(color, Btn::Call(action), glyph, 21.)
-    }
-    row.button(RED, Btn::Call(CallAction::Leave), Glyph::HangUp, 24.)
+    let mic = if silent { Glyph::MicOff } else { Glyph::Mic };
+    let ears = if call.deafened {
+        Glyph::HeadsetOff
+    } else {
+        Glyph::Headset
+    };
+    [
+        (lit(silent), CallAction::Mute, mic, 21.),
+        (lit(call.deafened), CallAction::Deafen, ears, 21.),
+        (RED, CallAction::Leave, Glyph::HangUp, 24.),
+    ]
 }
 #[cfg(test)]
 pub mod tests {

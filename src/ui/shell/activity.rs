@@ -1,8 +1,8 @@
 //! What the now bar only hints at. Selecting a thread, the people in a call or
-//! what plays opens a small panel right on top of the pill it is on, with
-//! more of it: the thread's latest messages laid out as in T3 Code (`talk`),
-//! everyone in the call, or the player at a size to look at. Selecting it
-//! again puts the panel away, and so does the end of what it shows.
+//! what plays opens a larger version of the pill it is on, hovering right over
+//! it in its place, with more of it: the thread's latest messages laid out as in T3 Code (`talk`),
+//! everyone in the call, or the player at a size to look at. Its cross or a
+//! press elsewhere puts the panel away, and so does the end of what it shows.
 use super::{
     services::{Access, Player, Reading, Status},
     talk::{Page, Setter},
@@ -10,11 +10,8 @@ use super::{
 };
 use crate::input::Glide;
 
-/// Between it and its pill, how far it rises as it opens, and how far it
-/// stands in front of the taskbar, which it covers, in pixels.
-const GAP: f32 = 8.;
-const RISE: f32 = 12.;
-const FRONT: f32 = 12.;
+/// How far in front of its pill it hovers, in pixels.
+const FRONT: f32 = 110.;
 const PAD: f32 = 12.;
 const RADIUS: f32 = 22.;
 const HEADER: f32 = 36.;
@@ -25,11 +22,14 @@ const MARGIN: f32 = 14.;
 const VIEW: [f32; 2] = [90., 210.];
 /// Below the messages of a thread that is working.
 const WORKING: f32 = 34.;
-const PEOPLE: f32 = 230.;
+const PEOPLE: f32 = 260.;
 const PERSON: f32 = 34.;
 const MOST: usize = 6;
 const PLAYER: f32 = 320.;
 const COVER: f32 = 84.;
+/// The cross in its corner, and the round buttons at its foot.
+const CROSS: f32 = 24.;
+const BUTTON: f32 = 40.;
 
 /// A part of the now bar that shows more when it is selected.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -73,14 +73,18 @@ pub struct State {
     read: Option<String>,
     /// What plays and who is in the call, as last seen, for the way out.
     player: Player,
-    people: Vec<services::Person>,
-    /// Where it stands on its pill, in pixels right of and below the taskbar's
-    /// middle.
+    call: services::Call,
+    /// Where its middle is, its pill's, in pixels right of and below the
+    /// taskbar's middle.
     at: [Tween; 2],
     glide: Glide,
     last: f32,
 }
 impl State {
+    /// Whether it stands in the place of this pill.
+    pub fn over(&self, pill: &str) -> bool {
+        self.subject.as_ref().is_some_and(|s| s.pill() == pill)
+    }
     /// What the companion says of a thread.
     pub fn told(&mut self, reading: Reading) {
         let open = matches!(&self.subject, Some(Subject::Thread(id)) if *id == reading.id);
@@ -217,7 +221,7 @@ fn follow(d: &mut Desktop) {
         Subject::Call => {
             let live = s.now.call.state == Access::Live;
             if live {
-                s.activity.people = s.now.call.people.clone()
+                s.activity.call = s.now.call.clone()
             }
             live
         }
@@ -258,6 +262,27 @@ fn glass(size: [f32; 2]) -> Canvas {
     c.fill([0., 0., size[0], size[1]], RADIUS, GLASS);
     c
 }
+fn cross(c: &mut Canvas, width: f32) {
+    let r = [width - CROSS - 6., 6., CROSS, CROSS];
+    c.glyph(Glyph::Close, r, 16., Ink::Dim);
+    c.hit(r, CROSS / 2., Btn::Decline)
+}
+/// Round buttons side by side in the middle, their top at `y`.
+fn buttons(
+    c: &mut Canvas,
+    width: f32,
+    y: f32,
+    all: impl ExactSizeIterator<Item = ([f64; 4], Btn, Glyph, f32)>,
+) {
+    let step = BUTTON + 10.;
+    let left = (width - step * all.len() as f32 + step - BUTTON) / 2.;
+    for (i, (color, b, glyph, size)) in all.enumerate() {
+        let r = [left + i as f32 * step, y, BUTTON, BUTTON];
+        c.fill(r, BUTTON / 2., color);
+        c.glyph(glyph, r, size, Ink::Bright);
+        c.hit(r, BUTTON / 2., b)
+    }
+}
 fn draw_talk(talk: &Talk) -> (Canvas, [f32; 2]) {
     let (width, view) = (LANE + 2. * MARGIN, talk.view());
     let size = [width, HEADER + view];
@@ -265,15 +290,16 @@ fn draw_talk(talk: &Talk) -> (Canvas, [f32; 2]) {
     let (label, glyph, color) = now::dress(talk.status);
     let ink = Ink::Color(color);
     c.line(
-        [MARGIN, 3., width - 128., 30.],
+        [MARGIN, 3., width - 128. - CROSS, 30.],
         &*talk.title,
         13.,
         Ink::Bright,
     );
-    let status = width - 100.;
+    let status = width - 100. - CROSS;
     c.glyph(glyph, [status, 3., 16., 30.], 16., ink);
     c.line([status + 21., 3., 72., 30.], label, 12., ink);
     c.fill([0., HEADER - 1., width, 1.], 0., HI);
+    cross(&mut c, width);
     let sight = [0., HEADER, width, view - RADIUS / 2.];
     let Some(page) = &talk.page else {
         if talk.told.is_none() {
@@ -303,7 +329,8 @@ fn draw_talk(talk: &Talk) -> (Canvas, [f32; 2]) {
     c.clip(None);
     (c, size)
 }
-fn draw_people(people: &[services::Person], name: &str) -> (Canvas, [f32; 2]) {
+fn draw_call(call: &services::Call) -> (Canvas, [f32; 2]) {
+    let (people, name) = (&call.people, &call.name);
     // Whoever talks is among those shown.
     let mut shown: Vec<_> = people.iter().collect();
     if shown.len() > MOST {
@@ -312,11 +339,13 @@ fn draw_people(people: &[services::Person], name: &str) -> (Canvas, [f32; 2]) {
     }
     let more = people.len() - shown.len();
     let rows = shown.len() + usize::from(more > 0);
-    let size = [PEOPLE, HEADER + rows as f32 * PERSON + PAD - 4.];
+    let foot = HEADER + rows as f32 * PERSON + 8.;
+    let size = [PEOPLE, foot + BUTTON + PAD];
     let mut c = glass(size);
+    cross(&mut c, PEOPLE);
     let name = if name.is_empty() { "Call" } else { name };
     c.line(
-        [PAD + 2., 5., PEOPLE - 2. * PAD, 30.],
+        [PAD + 2., 5., PEOPLE - 2. * PAD - CROSS, 30.],
         name,
         13.,
         Ink::Bright,
@@ -342,14 +371,21 @@ fn draw_people(people: &[services::Person], name: &str) -> (Canvas, [f32; 2]) {
         let line = [PAD + 38., y, PEOPLE - 62., PERSON];
         c.line(line, format!("and {more} more"), 12., Ink::Dim)
     }
+    let controls = now::call_controls(call).into_iter();
+    buttons(
+        &mut c,
+        PEOPLE,
+        foot,
+        controls.map(|(color, action, glyph, size)| (color, Btn::Call(action), glyph, size)),
+    );
     (c, size)
 }
 fn draw_player(p: &Player) -> (Canvas, [f32; 2]) {
-    const BUTTONS: f32 = 44.;
     let along = now::played(p);
     let times = if along.is_some() { 30. } else { 0. };
-    let size = [PLAYER, PAD + COVER + 8. + times + BUTTONS + PAD - 4.];
+    let size = [PLAYER, PAD + COVER + 8. + times + BUTTON + PAD];
     let mut c = glass(size);
+    cross(&mut c, PLAYER);
     let cover = [PAD, PAD, COVER, COVER];
     if p.art.is_empty() || !c.art(cover, 12., &p.art, 1.) {
         c.fill(cover, 12., HI);
@@ -377,32 +413,31 @@ fn draw_player(p: &Player) -> (Canvas, [f32; 2]) {
         c.tail([PLAYER - PAD - 80., y + 10., 80., 16.], to, 11., Ink::Dim);
         y += times
     }
-    let mut buttons = now::controls(p);
+    let mut controls = now::controls(p);
     if p.volume {
-        buttons.insert(0, (Glyph::Quieter, services::MediaAction::Quieter));
-        buttons.push((Glyph::Louder, services::MediaAction::Louder))
+        controls.insert(0, (Glyph::Quieter, services::MediaAction::Quieter));
+        controls.push((Glyph::Louder, services::MediaAction::Louder))
     }
-    let (round, step) = (40., 50.);
-    let left = (PLAYER - step * buttons.len() as f32 + step - round) / 2.;
-    for (i, (glyph, action)) in buttons.into_iter().enumerate() {
-        let r = [left + i as f32 * step, y, round, round];
-        c.fill(r, round / 2., HI);
-        c.glyph(glyph, r, 24., Ink::Bright);
-        c.hit(r, round / 2., Btn::Media(p.id, action))
-    }
+    let controls = controls.into_iter();
+    buttons(
+        &mut c,
+        PLAYER,
+        y,
+        controls.map(|(glyph, action)| (HI, Btn::Media(p.id, action), glyph, 24.)),
+    );
     (c, size)
 }
 pub fn draw(d: &Desktop, a: f32) -> Spec {
     let s = &d.shell;
     let state = &s.activity;
-    let (c, [_, h]) = match (&state.subject, &state.talk) {
+    let (c, _) = match (&state.subject, &state.talk) {
         (_, Some(talk)) => draw_talk(talk),
         (Some(Subject::Player(_)), _) => draw_player(&state.player),
-        _ => draw_people(&state.people, &s.now.call.name),
+        _ => draw_call(&state.call),
     };
     let [x, down] = state.at.map(|at| at.value(d.now));
-    let up = h / 2. + GAP - down - RISE * (1. - a);
-    let pose = Pose(taskbar::pose(d)).translate_local(x * UNIT, up * UNIT, FRONT * UNIT);
+    // It comes up out of its pill.
+    let pose = Pose(taskbar::pose(d)).translate_local(x * UNIT, -down * UNIT, FRONT * a * UNIT);
     c.finish(Panel::Activity.key(), pose, a)
 }
 #[cfg(test)]
@@ -466,24 +501,27 @@ pub mod tests {
         }
         let over = d.shell.activity.talk.as_ref().unwrap().over();
         assert!(over > 0. && up(&r) == over, "{over}");
-        // It stands right on its pill.
+        // It hovers right over its pill, which makes way for it.
         let bar = taskbar::pose(&r.desktop);
         let of = |spec: &Spec| Pose(Pose(spec.pose).within(bar)).origin();
         let panel = draw(&r.desktop, 1.);
-        let pills = now::draw(&r.desktop);
-        let pill = pills.iter().find(|s| s.key == now::THREADS).unwrap();
-        assert!((of(&panel)[0] - of(pill)[0]).abs() < 1e-3);
-        let gap = of(&panel)[1] - panel.size[1] / 2. - of(pill)[1] - pill.size[1] / 2.;
-        assert!((gap - GAP * UNIT).abs() < 1e-3, "{gap}");
+        let pill = |r: &Registry| {
+            let pills = now::draw(&r.desktop);
+            pills.into_iter().find(|s| s.key == now::THREADS)
+        };
+        assert!(pill(&r).is_none());
         assert_eq!(r.desktop.shell.dim, 0.);
         // Another in its place, then away with it.
         click(&mut r, part(2));
         assert_eq!(open(&r), Some(Panel::Activity));
-        click(&mut r, part(2));
+        click(&mut r, Btn::Decline);
         assert_eq!(open(&r), None);
         at(&mut r, 6000);
         at(&mut r, 7000);
-        assert!(r.desktop.shell.activity.talk.is_none())
+        assert!(r.desktop.shell.activity.talk.is_none());
+        let (panel, pill) = (of(&panel), of(&pill(&r).unwrap()));
+        assert!((0..2).all(|i| (panel[i] - pill[i]).abs() < 1e-3));
+        assert!((panel[2] - pill[2] - FRONT * UNIT).abs() < 1e-3)
     }
     #[test]
     fn only_a_thread_in_sight_is_read() {

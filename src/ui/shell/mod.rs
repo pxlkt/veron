@@ -392,7 +392,7 @@ pub fn update(r: &mut Registry, time: u32) {
     elsewhere::update(s, now, &open);
     s.pins.refresh(now, &s.launcher.apps, &open);
     let radial = s.radial.show.value(now).clamp(0., 1.);
-    // What stands on the now bar is as small a thing as its pill.
+    // What opens over the now bar is a small thing, as its pill is.
     s.dim = (Panel::ALL.into_iter().zip(&s.panels))
         .filter(|(p, _)| *p != Panel::Activity)
         .map(|(_, m)| m.value(now))
