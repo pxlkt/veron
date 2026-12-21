@@ -918,11 +918,9 @@ fn ticket(c: &mut Canvas, t: &Theater, now: f32) {
         {
             let rect = [stub, 79. + i as f32 * 27., 121., 25.];
             let selected = t.daylight.target() == time.phase();
-            c.fill(rect, 10., if selected { MINT_GLASS } else { HI });
-            if selected {
-                c.fill([stub + 10., rect[1] + 9., 7., 7.], 3.5, MINT);
-            }
-            c.text(rect, label, 12.);
+            c.fill(rect, 10., if selected { WHITE } else { HI });
+            let ink = if selected { Ink::Dark } else { Ink::Bright };
+            c.label(rect, label, 12., ink);
             c.hit(rect, 10., Btn::TimeOfDay(time));
         }
     }

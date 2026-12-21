@@ -17,9 +17,10 @@ use std::path::PathBuf;
 const SIZE: [f32; 2] = [900., 330. + TITLE];
 const TITLE: f32 = 62.;
 const TILT: f32 = 10.;
-/// Lines, and the color of what the alternate layer changes.
+/// Lines, and in the alternate layer those it changes and those it leaves.
 const LINE: [f64; 4] = [1., 1., 1., 0.6];
-const MOVED: [f64; 4] = MINT;
+const MOVED: [f64; 4] = WHITE;
+const STAYS: [f64; 4] = [1., 1., 1., 0.24];
 const OUTLINE: [f64; 4] = [1., 1., 1., 0.9];
 /// The controllers' bodies, and the controls on them, which cover the lines.
 const BODY: [f64; 4] = [1., 1., 1., 0.07];
@@ -513,7 +514,11 @@ fn controls(c: &mut Canvas, lit: impl Fn(Xbox) -> f32, t: f32) {
     let moved = mix(OUTLINE, MOVED, t);
     for (hand, [upper, lower]) in [["Y", "X"], ["B", "A"]].into_iter().enumerate() {
         let plan = Plan::quest(hand);
-        let color = if hand == 0 { moved } else { OUTLINE };
+        let color = if hand == 0 {
+            moved
+        } else {
+            mix(OUTLINE, STAYS, t)
+        };
         stick(c, plan.point(STICK.0), [STICK_BASE, STICK.1], color);
         button(c, plan.point(UPPER.0), upper, mix(hue(upper), MOVED, t), 1.);
         button(c, plan.point(LOWER.0), lower, hue(lower), 1.);
@@ -581,6 +586,7 @@ fn controls(c: &mut Canvas, lit: impl Fn(Xbox) -> f32, t: f32) {
 /// The lines, for what is not found by its letter: from the left hand's
 /// controls to the pad's left side, and the same mirrored.
 fn lines(c: &mut Canvas, t: f32) {
+    let stays = mix(LINE, STAYS, t);
     let mut line = |hand, from: [f32; 2], [a, b]: [[f32; 2]; 2], to: [f32; 2], color| {
         // The ends are in the two plans, and what steers it in pixels off
         // the nearer end, toward the other side.
@@ -605,14 +611,14 @@ fn lines(c: &mut Canvas, t: f32) {
             [21., -50.],
             [[70., -10.], [-70., 0.]],
             [-47.9, -9.],
-            LINE,
+            stays,
         );
         line(
             hand,
             [10.3, 22.],
             [[110., 0.], [-110., 20.]],
             [-52.4, 7.],
-            LINE,
+            stays,
         );
     }
     // The sticks: the left one is the D-pad in the alternate layer.
@@ -620,7 +626,7 @@ fn lines(c: &mut Canvas, t: f32) {
     let end = between([-48.3, 29.7], [-30.5, 54.8], t);
     let bend = between([-90., 0.], [-150., 0.], t);
     line(0, over, [[60., -36.], bend], end, mix(LINE, MOVED, t));
-    line(1, over, [[60., -36.], [-100., 0.]], [-29.6, 53.3], LINE);
+    line(1, over, [[60., -36.], [-100., 0.]], [-29.6, 53.3], stays);
     if t > 0. {
         for hand in 0..2 {
             let ends = [[150., -12.], [-12., -42.]];

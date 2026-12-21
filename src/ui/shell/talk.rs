@@ -5,7 +5,7 @@
 //!
 //! Setting takes a while for a long thread, so `Setter` does it away from the
 //! frame. A frame draws only the pieces that are in sight.
-use super::canvas::{BRIGHT, BUTTON_RADIUS, DIM, HI, MINT, Rect};
+use super::canvas::{BRIGHT, BUTTON_RADIUS, DIM, HI, Rect};
 use anyhow::Result;
 use pangocairo::{
     cairo::{Context, Format, ImageSurface},
@@ -190,8 +190,7 @@ fn lay(c: &Context, words: &Words) -> pango::Layout {
             add(pango::AttrSize::new_size_absolute(units(words.size * 0.85)).into())
         }
         if style.link && !style.code {
-            let [r, g, b, _] = MINT.map(|v| (v * 65535.) as u16);
-            add(pango::AttrColor::new_foreground(r, g, b).into())
+            add(pango::AttrInt::new_underline(pango::Underline::Single).into())
         }
     }
     layout.set_attributes(Some(&attributes));

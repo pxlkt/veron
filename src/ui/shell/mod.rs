@@ -1725,6 +1725,9 @@ mod tests {
             pass(&mut r, Some(Panel::Control), "control", 5010 + i as u32)?
         }
         click(&mut r, Btn::Settings(control::Page::Home));
+        click(&mut r, Btn::Dnd);
+        pass(&mut r, Some(Panel::Control), "control", 5030)?;
+        click(&mut r, Btn::Dnd);
         let session = &mut r.desktop.shell.dictation.session;
         session.phase = crate::dictation::Phase::Listening;
         session.level = 0.7;

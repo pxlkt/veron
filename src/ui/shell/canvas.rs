@@ -18,9 +18,9 @@ pub const WHITE: [f64; 4] = [1.; 4];
 /// Text, and text that matters less.
 pub const BRIGHT: [f64; 4] = [1., 1., 1., 0.94];
 pub const DIM: [f64; 4] = [1., 1., 1., 0.58];
-pub const MINT: [f64; 4] = [0.243, 0.91, 0.839, 1.];
-/// A tile or button that is switched on.
-pub const MINT_GLASS: [f64; 4] = [0.243, 0.91, 0.839, 0.22];
+/// A tile that is switched on. Something small that is on is white, with dark
+/// ink.
+pub const ON: [f64; 4] = [1., 1., 1., 0.22];
 const DARK: [f64; 3] = [0.08, 0.05, 0.11];
 /// The radial menu's hub, and its wedges at rest and hovered.
 pub const HUB: [f64; 4] = [0.05, 0.03, 0.08, 0.8];
@@ -41,7 +41,7 @@ enum Weight {
 pub enum Ink {
     Bright,
     Dim,
-    /// On white buttons.
+    /// On white.
     Dark,
     Alpha(f64),
     Color([f64; 4]),
@@ -327,9 +327,15 @@ impl Canvas {
     }
     /// A 30×18 switch whose knob sits at `on`, 0 to 1.
     pub fn switch(&mut self, x: f32, y: f32, on: f32) {
-        let mix = |i: usize| HI[i] * 2. * (1. - on as f64) + MINT[i] * on as f64;
-        self.fill([x, y, 30., 18.], 9., std::array::from_fn(mix));
-        self.fill([x + 2. + 12. * on, y + 2., 14., 14.], 7., WHITE)
+        let mix = |from: f64, to: f64| from + (to - from) * on as f64;
+        let track = [1., 1., 1., mix(HI[3] * 2., 1.)];
+        let knob = DARK.map(|v| mix(1., v));
+        self.fill([x, y, 30., 18.], 9., track);
+        self.fill(
+            [x + 2. + 12. * on, y + 2., 14., 14.],
+            7.,
+            [knob[0], knob[1], knob[2], 1.],
+        )
     }
     pub fn shape(&mut self, corners: Vec<[f32; 2]>, color: [f64; 4]) {
         self.solid(corners.into_iter().map(Seg::Line).collect(), color)

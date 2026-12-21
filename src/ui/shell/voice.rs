@@ -182,6 +182,8 @@ pub fn status(session: &Session) -> &str {
         (_, Phase::Finishing) => "Finishing…",
     }
 }
+/// The bars' color, the only one the shell has of its own.
+const HEARD: [f64; 4] = [0.243, 0.91, 0.839, 1.];
 /// Three bars in a 40-pixel slot of the taskbar that move with the level.
 pub fn bars(c: &mut Canvas, s: &Shell, x: f32, now: f32) {
     let show = s.voice.show.value(now);
@@ -196,7 +198,7 @@ pub fn bars(c: &mut Canvas, s: &Shell, x: f32, now: f32) {
             WAITING * (0.5 + 0.5 * (now * WAITING_SPEED - i as f32).sin())
         };
         let h = (BAR + level * reach) * show;
-        c.fill([x + 8. + 8. * i as f32, 32. - h / 2., 4., h], 2., MINT)
+        c.fill([x + 8. + 8. * i as f32, 32. - h / 2., 4., h], 2., HEARD)
     }
 }
 /// What is being heard, before it is typed.

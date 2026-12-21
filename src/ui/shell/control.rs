@@ -114,9 +114,12 @@ fn home(c: &mut Canvas, d: &Desktop) {
     {
         let r = third(i, EDGE, 88.);
         let [x, y, w, _] = r;
-        c.fill(r, TILE_RADIUS, if on { MINT_GLASS } else { HI });
-        let ink = if on { MINT } else { WHITE };
-        c.glyph(glyph, [x, y + 14., w, 32.], 28., Ink::Color(ink));
+        c.fill(r, TILE_RADIUS, if on { ON } else { HI });
+        let ink = if on { Ink::Dark } else { Ink::Color(WHITE) };
+        if on {
+            c.fill([x + w / 2. - 20., y + 10., 40., 40.], 20., WHITE)
+        }
+        c.glyph(glyph, [x, y + 14., w, 32.], if on { 26. } else { 28. }, ink);
         c.text([x, y + 54., w, 20.], label, 12.);
         c.hit(r, TILE_RADIUS, b)
     }
@@ -301,7 +304,7 @@ pub fn tile(c: &mut Canvas, [x, y]: [f32; 2], label: &str, value: &str, on: Opti
     let r = [x, y, TILE[0], TILE[1]];
     c.fill(r, TILE_RADIUS, HI);
     if let Some(on) = on {
-        c.fill(r, TILE_RADIUS, MINT_GLASS.map(|v| v * on as f64));
+        c.fill(r, TILE_RADIUS, [1., 1., 1., (ON[3] - HI[3]) * on as f64]);
         c.switch(x + TILE[0] - 41., y + 11., on)
     }
     c.line([x + 12., y + 34., 129., 21.], label, 13., Ink::Bright);

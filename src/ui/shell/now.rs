@@ -482,7 +482,7 @@ impl View {
                 let (color, ink, press) = match (&cinema.unavailable, cinema.active) {
                     // The processing chain cannot run on this machine.
                     (Some(_), _) => (HI.map(|v| v * 0.5), Ink::Dim, None),
-                    (None, true) => (MINT_GLASS, Ink::Bright, Some(Btn::Cinema)),
+                    (None, true) => (WHITE, Ink::Dark, Some(Btn::Cinema)),
                     (None, false) => (HI, Ink::Bright, Some(Btn::Cinema)),
                 };
                 row.words(104., color, ink, "Cinema sound", press);
@@ -572,7 +572,7 @@ pub fn face(c: &mut Canvas, r: Rect, person: &services::Person) {
         c.text(r, first.to_string(), r[2] * 0.43)
     }
     if person.speaking {
-        c.outline(r, round, 2.5, MINT)
+        c.outline(r, round, 2.5, WHITE)
     }
 }
 fn draw_call(row: &mut Row, call: &Call) {
