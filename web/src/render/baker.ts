@@ -308,7 +308,7 @@ export class RoomBaker {
     gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
     gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
     for (let i = 0; i < CUBE_FACES.length; i++) {
-      gl.texImage2D(CUBE_FACES[i]!.target, 0, gl.RGBA8, size, size, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+      gl.texImage2D(CUBE_FACES[i]!.target, 0, gl.RGB10_A2, size, size, 0, gl.RGBA, gl.UNSIGNED_INT_2_10_10_10_REV, null);
     }
     gl.bindTexture(gl.TEXTURE_CUBE_MAP, null);
     return cube;

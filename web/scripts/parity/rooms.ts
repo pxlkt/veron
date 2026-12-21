@@ -22,7 +22,27 @@ const GENERATED = join(WEB, "generated");
 const PARITY_DIR = join(WEB, "parity", "rooms");
 
 const MAX_MAE = 2.0;
+/** The mean difference of the worst 16 x 16 patch: a missing lamp is lost in a view's average. */
+const MAX_PATCH = 18;
 const MIN_SSIM = 0.985;
+
+function worstPatch(width: number, height: number, a: Uint8Array, b: Uint8Array) {
+  const worst = { mean: 0, x: 0, y: 0 };
+  for (let y = 0; y + 16 <= height; y += 16) {
+    for (let x = 0; x + 16 <= width; x += 16) {
+      let sum = 0;
+      for (let v = y; v < y + 16; v++) {
+        for (let u = x; u < x + 16; u++) {
+          const o = (v * width + u) * 4;
+          for (let c = 0; c < 3; c++) sum += Math.abs(a[o + c]! - b[o + c]!);
+        }
+      }
+      const mean = sum / (16 * 16 * 3);
+      if (mean > worst.mean) Object.assign(worst, { mean, x, y });
+    }
+  }
+  return worst;
+}
 
 interface WorldJson {
   name: string;
@@ -1030,6 +1050,7 @@ window.__parity = {
     name: string;
     mae: number;
     ssim: number;
+    patch: { mean: number; x: number; y: number };
     maxDiff: number;
     pass: boolean;
     width: number;
@@ -1045,7 +1066,8 @@ window.__parity = {
     const web = captured.get(v.name);
     if (!web) throw new Error(`Missing browser capture for ${v.name}`);
     const m = compareImages(v.size[0], v.size[1], ref, web);
-    const pass = m.mae <= MAX_MAE && m.ssim >= MIN_SSIM;
+    const patch = worstPatch(v.size[0], v.size[1], ref, web);
+    const pass = m.mae <= MAX_MAE && m.ssim >= MIN_SSIM && patch.mean <= MAX_PATCH;
     let sideBySidePath: string | undefined;
 
     if (v.saveSideBySide || !pass) {
@@ -1061,6 +1083,7 @@ window.__parity = {
       name: v.name,
       mae: m.mae,
       ssim: m.ssim,
+      patch,
       maxDiff: m.maxDiff,
       pass,
       width: v.size[0],
@@ -1137,6 +1160,12 @@ window.__parity = {
   console.log(
     `  Worst SSIM: ${worstSsim.name} = ${worstSsim.ssim.toFixed(4)} (MAE ${worstSsim.mae.toFixed(3)}/255, max ${worstSsim.maxDiff})`,
   );
+  console.log("\nWorst patches of 16 x 16 pixels:");
+  for (const r of [...results].sort((a, b) => b.patch.mean - a.patch.mean).slice(0, 12)) {
+    console.log(
+      `  ${r.patch.mean <= MAX_PATCH ? "PASS" : "FAIL"}  ${r.name.padEnd(28)} ${r.patch.mean.toFixed(1)}/255 at ${r.patch.x},${r.patch.y}`,
+    );
+  }
   console.log("\nWorst 12 views:");
   for (const r of byWorst.slice(0, 12)) {
     console.log(

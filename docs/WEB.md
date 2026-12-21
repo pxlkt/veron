@@ -80,6 +80,22 @@ in the TypeScript at all. They come with `sync`.
 Letters the font does not have (日本語, ☐) come from whatever font a machine
 has. They are told of and do not count.
 
+## Changing the rooms
+
+Change the Rust or the shaders and run `bun run parity rooms`. It exports them
+anew, draws 168 views in both and holds each to an average, to its structure
+and to its worst patch of 16 x 16 pixels, so that a missing lamp counts.
+
+To be fast the client does not run the room shaders as they are. sync/rooms.ts
+takes them apart: light is baked into textures when a room loads, and what is
+finer than those stays in small shaders, one for each kind of material. Where
+it alters a line, that line has to be there. If it is not, `sync` stops and
+prints it, and that place in sync/rooms.ts wants the same change. New shapes
+and moved furniture need nothing. A new material wants a kind in
+src/environment/world/export.rs.
+
+`bun run bench` measures a frame for both eyes on the weakest GPU it finds.
+
 ## What a guest does not have
 
 - of the taskbar: the launcher, pinned apps, the keyboard, notifications, the

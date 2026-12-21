@@ -715,6 +715,9 @@ fn encode_vrm2(world: World, mesh: &Builder) -> (Vec<u8>, usize, usize, usize, f
             let cz = center[2];
             let r = (rim[0] - cx).hypot(rim[2] - cz).max(0.005);
             let h = (v_at(0, 1)[1] - v_at(0, 0)[1]).abs().max(0.005);
+            // A drum has no bottom and veron culls nothing, so from below one
+            // sees into it. Eyes rest at about 0 and seldom get under this.
+            let seen_into = v_at(0, 0)[1] > -0.3;
 
             // Side cylinder (j = 0..=1)
             let mut side_grid = Vec::with_capacity(33 * 2);
@@ -742,7 +745,7 @@ fn encode_vrm2(world: World, mesh: &Builder) -> (Vec<u8>, usize, usize, usize, f
                 zone,
                 layer,
                 cell,
-                double_sided: false,
+                double_sided: seen_into,
                 cols: 32,
                 rows: 1,
                 grid: side_grid,
@@ -781,9 +784,7 @@ fn encode_vrm2(world: World, mesh: &Builder) -> (Vec<u8>, usize, usize, usize, f
                 zone,
                 layer,
                 cell,
-                // Ceiling-mounted drum caps (downlights & chandelier medallion) have
-                // +Y normals in Rust (CULL_MODE_NONE), so make them double-sided.
-                double_sided: cap_y > 1.8,
+                double_sided: seen_into,
                 cols: 32,
                 rows: 1,
                 grid: cap_grid,
@@ -847,7 +848,9 @@ fn encode_vrm2(world: World, mesh: &Builder) -> (Vec<u8>, usize, usize, usize, f
             (g, cs.len() - 1, rs.len() - 1)
         };
 
+        // From the seats at the sides one sees the back of a curtain's folds.
         let double_sided = p.material == Material::Leaf as u8
+            || kind == KIND_CINEMA_CURTAIN
             || (p.material == Material::Mist as u8 && min[2] < 4.5 && max[2] > 4.1);
 
         let (want_w, want_h, min_px) = if uses_baked_atlas(kind) {
