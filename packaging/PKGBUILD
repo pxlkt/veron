@@ -8,6 +8,7 @@ license=(MIT Apache-2.0 ISC OFL-1.1)
 depends=(cairo curl fontconfig gcc-libs gdk-pixbuf2 glib2 glibc libpulse libxkbcommon pango
          pipewire pipewire-audio pipewire-pulse python python-gobject steam swh-plugins vulkan-icd-loader
          xdg-utils xorg-xwayland)
+optdepends=('mpv: capture cards in a window')
 makedepends=(clang cmake rust shaderc spirv-headers vulkan-headers)
 options=(!lto !debug)
 install=veron.install
@@ -24,7 +25,7 @@ package() {
   install -Dm644 -t "$share/actions" actions/*.json
   install -Dm644 -t "$share/assets" assets/gsf.woff2 assets/haptics.json
   install -Dm644 -t "$share/assets/steam" assets/steam/*.png
-  install -Dm644 -t "$share/services" services/{audio,desktop,discord,media,notices,pictures,steam,t3}.py \
+  install -Dm644 -t "$share/services" services/{audio,capture,desktop,discord,media,microphones,notices,pictures,steam,t3}.py \
     services/cinema.conf services/room.wav
   install -Dm755 -t "$share/scripts" scripts/steam-install.py scripts/speech.py scripts/steam-launch.sh
   install -dm755 "$pkgdir/usr/lib/systemd/user"

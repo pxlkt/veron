@@ -1,11 +1,11 @@
 //! Control panel, opened from the clock. Its first page has what is used in
 //! passing: Recenter, Passthrough, Do not disturb and quitting veron, which
 //! takes two presses, since every app in it goes along. The desktop's
-//! environment, the apps that show what goes on in them below the taskbar and
-//! how dictation writes have a page each. Theater reuses the tiles.
+//! environment, capture cards, the apps that show what goes on in them below the
+//! taskbar and how dictation writes have a page each. Theater reuses the tiles.
 use super::{services::Access, *};
 const WIDTH: f32 = 330.;
-const HEIGHT: f32 = 352.;
+const HEIGHT: f32 = 410.;
 /// Room round what is on it.
 const EDGE: f32 = 14.;
 const TILT: f32 = 12.;
@@ -18,6 +18,7 @@ const STEP: f32 = 0.1;
 #[derive(Default)]
 pub struct State {
     pub page: Page,
+    pub captures: Vec<services::Capture>,
     pub dnd: bool,
     /// Steps below full environment brightness.
     darker: i32,
@@ -53,16 +54,24 @@ pub enum Page {
     #[default]
     Home,
     Environment,
+    Captures,
     Apps,
     Dictation,
 }
 impl Page {
     #[cfg(test)]
-    pub const ALL: [Self; 4] = [Self::Home, Self::Environment, Self::Apps, Self::Dictation];
+    pub const ALL: [Self; 5] = [
+        Self::Home,
+        Self::Environment,
+        Self::Captures,
+        Self::Apps,
+        Self::Dictation,
+    ];
     fn title(self) -> &'static str {
         match self {
             Self::Home => "",
             Self::Environment => "Environment",
+            Self::Captures => "Capture cards",
             Self::Apps => "Calls and threads",
             Self::Dictation => "Dictation",
         }
@@ -81,6 +90,7 @@ pub fn draw(d: &Desktop, a: f32) -> Spec {
     match s.control.page {
         Page::Home => home(&mut c, d),
         Page::Environment => environment(&mut c, d),
+        Page::Captures => captures(&mut c, s),
         Page::Apps => apps(&mut c, s),
         Page::Dictation => dictation(&mut c, s),
     }
@@ -110,8 +120,14 @@ fn home(c: &mut Canvas, d: &Desktop) {
         c.text([x, y + 54., w, 20.], label, 12.);
         c.hit(r, TILE_RADIUS, b)
     }
+    let cards = match &s.control.captures[..] {
+        [] => "None connected".into(),
+        [one] => one.name.clone(),
+        all => format!("{} connected", all.len()),
+    };
     for (i, (glyph, note, page)) in [
         (Glyph::Landscape, d.environment.name(), Page::Environment),
+        (Glyph::Hdmi, &*cards, Page::Captures),
         (Glyph::Widgets, "Discord and T3 Code", Page::Apps),
         (Glyph::Mic, "Smileys and capitals", Page::Dictation),
     ]
@@ -171,6 +187,45 @@ fn environment(c: &mut Canvas, d: &Desktop) {
         Btn::Brightness(1),
     )
 }
+/// As many cards as there is room for.
+const CARDS: usize = 5;
+fn captures(c: &mut Canvas, s: &Shell) {
+    let cards = &s.control.captures;
+    for (i, card) in cards.iter().take(CARDS).enumerate() {
+        let what = if card.pid.is_some() { "Show" } else { "Open" };
+        let control = Control::Press(what);
+        setting(c, i, &card.name, &card.note, control, Btn::Capture(i))
+    }
+    if cards.is_empty() {
+        let middle = [EDGE, HEIGHT / 2. - 12., WIDTH - 2. * EDGE, 24.];
+        c.label(
+            middle,
+            "Plug in a capture card to see it here",
+            13.,
+            Ink::Dim,
+        )
+    }
+}
+/// Open a capture card in a window, or bring up the one it is in.
+pub fn capture(r: &mut Registry, i: usize) {
+    let now = r.desktop.now;
+    let s = &mut r.desktop.shell;
+    let Some(card) = s.control.captures.get(i).cloned() else {
+        return;
+    };
+    s.show(now, None);
+    let Some(pid) = card.pid else {
+        return s.send(Request::Capture(card.id));
+    };
+    let shown = r.windows.iter().find(|(_, w)| w.pid == Some(pid));
+    if let Some(id) = shown.map(|(id, _)| *id) {
+        if r.desktop.shell.theater.active() {
+            return theater::pull(r, &[id]);
+        }
+        r.minimize(id, false);
+        r.command(Command::Focus(Some(id)))
+    }
+}
 fn apps(c: &mut Canvas, s: &Shell) {
     for (i, (label, source)) in [
         ("Discord calls", now::Source::Calls),
@@ -183,7 +238,7 @@ fn apps(c: &mut Canvas, s: &Shell) {
         let (access, on) = s.now.source(source);
         let (note, control) = match access {
             Access::Closed => (format!("Open {app} to connect it"), Control::None),
-            Access::Locked => ("Not connected".into(), Control::Connect),
+            Access::Locked => ("Not connected".into(), Control::Press("Connect")),
             Access::Asking => (format!("Allow Veron in {app}"), Control::None),
             _ => ("Shown under the taskbar".into(), Control::Switch(on)),
         };
@@ -222,7 +277,7 @@ fn third(i: usize, y: f32, h: f32) -> Rect {
 /// What stands at the right end of a setting.
 enum Control {
     Switch(bool),
-    Connect,
+    Press(&'static str),
     None,
 }
 /// The `i`th setting of a page.
@@ -237,7 +292,7 @@ fn setting(c: &mut Canvas, i: usize, label: &str, note: &str, control: Control, 
             c.switch(x + w - 44., y + h / 2. - 9., if on { 1. } else { 0. });
             c.hit(r, TILE_RADIUS, b)
         }
-        Control::Connect => c.primary([x + w - 88., y + 13., 76., 34.], "Connect", b),
+        Control::Press(what) => c.primary([x + w - 88., y + 13., 76., 34.], what, b),
         Control::None => {}
     }
 }

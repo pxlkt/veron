@@ -115,6 +115,8 @@ pub enum Btn {
     Dnd,
     /// A page of the control panel.
     Settings(control::Page),
+    /// Show this capture card.
+    Capture(usize),
     /// Game mode's explainer has been read.
     Explained,
     /// The window into the real world, opened or closed.
@@ -276,6 +278,7 @@ impl Shell {
                 Message::Threads(threads) => self.now.threads = threads,
                 Message::Cinema(cinema) => self.theater.cinema = cinema,
                 Message::Games { items } => self.launcher.games.list(items),
+                Message::Captures { items } => self.control.captures = items,
                 Message::Game(progress) => games::progress(self, now, progress),
             }
         }
@@ -540,6 +543,7 @@ pub(crate) fn click(r: &mut Registry, b: Btn) {
         Btn::Voice => voice::toggle(&mut r.desktop),
         Btn::Caption(key) => voice::press(r, key),
         Btn::Settings(page) => s.control.page = page,
+        Btn::Capture(i) => control::capture(r, i),
         Btn::Explained => s.game.explained(now),
         Btn::Dnd => s.control.dnd = !s.control.dnd,
         Btn::Passthrough => porthole::toggle(&mut r.desktop),

@@ -47,6 +47,11 @@ class MicrophonesTest(unittest.TestCase):
         self.assertEqual(self.muted(), [5])
         self.assertEqual(mics.muted, set())
 
+    def test_the_sound_of_a_capture_card_is_not_muted(self):
+        self.streams = [stream(1, "call"), stream(2, "card", **{"application.process.id": "7"})]
+        Microphones(lambda: {"7"}).dictating(True)
+        self.assertEqual(self.muted(), [1])
+
     def test_a_call_that_ended_muted_is_not_muted_the_next_time(self):
         self.streams = [stream(1, "call")]
         mics = Microphones()

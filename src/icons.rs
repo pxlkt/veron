@@ -15,10 +15,27 @@ pub fn icon(app: &str) -> Option<ImageSurface> {
             .clone()
     })
 }
+/// The app ID of the windows services/capture.py opens.
+const CAPTURE: &str = "veron-capture";
+/// A glyph on a tile, for what has no icon of its own.
+fn tile(glyph: crate::glyph::Glyph) -> Result<ImageSurface, anyhow::Error> {
+    let size = 52.;
+    let surface = ImageSurface::create(cairo::Format::ARgb32, size as i32, size as i32)?;
+    let c = cairo::Context::new(&surface)?;
+    crate::chrome::round(&c, 0., 0., size, size, size * 0.24);
+    c.set_source_rgb(0.2, 0.17, 0.32);
+    c.fill()?;
+    c.set_source_rgb(1., 1., 1.);
+    glyph.draw(&c, [size / 2.; 2], size * 0.62)?;
+    Ok(surface)
+}
 fn load(app: &str) -> Option<ImageSurface> {
     use gdk_pixbuf::Pixbuf;
     if let Some(path) = app.strip_prefix("file:") {
         return convert(Pixbuf::from_file_at_scale(path, 128, 128, false).ok()?);
+    }
+    if app == CAPTURE {
+        return tile(crate::glyph::Glyph::Hdmi).ok();
     }
     if app.is_empty() || app.contains('/') || app.contains('\0') {
         return None;

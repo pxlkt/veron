@@ -123,7 +123,6 @@ pub struct Window {
     pub geometry: Rectangle<i32, Logical>,
     x11_popups: Vec<(WlSurface, Point<i32, Logical>)>,
     pub minimized: bool,
-    pub restore: Option<[i32; 2]>,
     /// Presentation, written by `Registry::arrange`: size relative to the
     /// client's own, opacity, and curvature (0 flat, 1 a full cylinder).
     pub scale: f32,
@@ -373,7 +372,6 @@ impl Registry {
                 geometry,
                 x11_popups,
                 minimized: false,
-                restore: None,
                 scale: 1.,
                 opacity: 0.,
                 curve: 0.,

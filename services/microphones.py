@@ -27,7 +27,9 @@ def owner(stream):
 
 
 class Microphones:
-    def __init__(self):
+    def __init__(self, captures=set):
+        # The processes that show capture cards, whose sound is no microphone.
+        self.captures = captures
         self.listening = False
         self.lock = threading.Lock()
         try:
@@ -66,8 +68,10 @@ class Microphones:
                 self.keep(self.muted - back)
             return
         # A filter between the microphone and dictation has a link group.
+        captures = self.captures()
         heard = [s for s in streams if not s["mute"] and s["source"] not in monitors
                  and s["properties"].get("node.name") != OWN
+                 and s["properties"].get("application.process.id") not in captures
                  and "node.link-group" not in s["properties"]]
         names = {owner(s) for s in heard}
         if names - self.muted:

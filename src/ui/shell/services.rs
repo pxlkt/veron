@@ -132,6 +132,8 @@ pub enum Request {
     Positions(BTreeMap<u32, f32>),
     /// Whether dictation listens, which mutes other apps' microphones.
     Dictating(bool),
+    /// Open a capture card in a window, by its ID.
+    Capture(String),
     /// Look for Steam's games again.
     Games {},
     /// Play a game, `anyway` when its saves could not be synced.
@@ -310,6 +312,17 @@ pub struct Threads {
     pub state: Access,
     pub items: Vec<Thread>,
 }
+/// A capture card.
+#[derive(Debug, Default, Clone, Deserialize)]
+#[serde(default)]
+pub struct Capture {
+    pub id: String,
+    pub name: String,
+    /// The size and rate it is shown at.
+    pub note: String,
+    /// The process whose window shows it, while one does.
+    pub pid: Option<u32>,
+}
 #[derive(Debug, Default, Clone, Deserialize)]
 #[serde(default)]
 pub struct Cinema {
@@ -328,6 +341,7 @@ pub enum Message {
     Cinema(Cinema),
     Games { items: Vec<Game> },
     Game(Progress),
+    Captures { items: Vec<Capture> },
 }
 type Pulse = [f32; 4];
 pub struct Services {

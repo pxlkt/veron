@@ -180,7 +180,7 @@ the others make it.
   collapses into its pill, which flies into the app's taskbar icon and
   fades there. Restoring plays that backward and puts it back beside the
   same window of its group, or where it stood, or the nearest free spot.
-  Maximize toggles between 1920 × 1080 and the previous size. The ⌟ resize
+  The seat puts the window on the theater's screen. The ⌟ resize
   handle stands just outside a window's bottom-right corner and fades in
   while a laser is within 15 cm of it; it is pressed only off the window,
   so a press anywhere on the window, its corner included, reaches the
@@ -507,6 +507,11 @@ brings it in and out.
   paints. src/ui/shell/services.rs is the typed protocol to the companion,
   which keeps that channel out of reach of the apps it launches: their output
   goes to veron's log.
+- services/capture.py finds capture cards, which are whatever the kernel
+  captures video from, webcams too, and **Capture cards** in the control panel
+  opens one in a window. mpv shows it: 60 frames a second come before a larger
+  picture, and the sound is that of the PipeWire source on the same hardware,
+  about 0.1 s behind. Dictation does not mute it as it does microphones.
 - src/gamepad holds game mode's mapping table, knock detector and rumble
   bookkeeping, and the uinput device; src/ui/shell/game.rs is the mode and
   the dialog.

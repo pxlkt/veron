@@ -23,6 +23,7 @@ gi.require_version("Gio", "2.0")
 from gi.repository import Gio, GLib
 import pictures
 from audio import Audio, Sounds
+from capture import Captures
 from discord import Discord
 from media import Media
 from microphones import Microphones
@@ -95,7 +96,8 @@ def main():
     discord = Discord(emit)
     threads = Threads(emit)
     audio = Audio(emit)
-    microphones = Microphones()
+    captures = Captures(emit)
+    microphones = Microphones(captures.pids)
     sounds = Sounds(Path(sys.argv[1]))
     steam = Steam(emit)
 
@@ -121,6 +123,7 @@ def main():
         "cinema": audio.cinema,
         "positions": audio.place,
         "dictating": microphones.dictating,
+        "capture": captures.show,
         "games": lambda arg: steam.tell(),
         "play": lambda arg: steam.play(arg["id"], arg["anyway"]),
     }
@@ -146,6 +149,7 @@ def main():
             discord.refresh()
             audio.refresh()
             microphones.refresh()
+            captures.refresh()
             time.sleep(0.5)
 
     threading.Thread(target=commands, daemon=True).start()
@@ -158,6 +162,7 @@ def main():
     try:
         loop.run()
     finally:
+        captures.close()
         microphones.close()
         audio.close()
 

@@ -312,10 +312,9 @@ fn pill(
     }
     c.set_source_rgba(1., 1., 1., 0.94);
     for &(button, x) in buttons {
-        // The square fills more of its grid than the others.
         let (glyph, size) = match button {
             Control::Minimize => (Glyph::Minimize, 12.),
-            Control::Maximize => (Glyph::Maximize, 9.5),
+            Control::Theater => (Glyph::Seat, 12.),
             Control::Close => (Glyph::Close, 12.),
             _ => unreachable!(),
         };
@@ -468,7 +467,7 @@ mod tests {
     fn premultiplied_controls() -> Result<()> {
         let handle = Kind::Handle;
         for (name, kind, size, lights) in [
-            // Maximize hovered, close pressed.
+            // Theater hovered, close pressed.
             (
                 "pill",
                 Kind::Pill,
@@ -546,13 +545,13 @@ use crate::{
 #[derive(PartialEq, Clone, Copy, Debug)]
 pub enum Control {
     Minimize,
-    Maximize,
+    Theater,
     Close,
     Move,
     Resize,
     Zone,
 }
-const BUTTONS: [(Control, f64); 3] = [(Control::Minimize, 129.), (Control::Maximize, 148.), CLOSE];
+const BUTTONS: [(Control, f64); 3] = [(Control::Minimize, 129.), (Control::Theater, 148.), CLOSE];
 const CLOSE: (Control, f64) = (Control::Close, 167.);
 pub fn surfaces(r: &Registry) -> Vec<Spec> {
     parts(r)
@@ -722,7 +721,7 @@ impl Router {
         time: u32,
         clients: [Option<crate::ui::Client>; 2],
     ) -> bool {
-        use crate::registry::{Command, Mode};
+        use crate::registry::Command;
         use crate::ui::{Action, Capture};
         let dt = (time.wrapping_sub(self.last_time) as f32 / 1000.).min(0.05);
         self.last_time = time;
@@ -853,7 +852,7 @@ impl Router {
         };
         if matches!(
             control,
-            Control::Minimize | Control::Maximize | Control::Close | Control::Resize
+            Control::Minimize | Control::Theater | Control::Close | Control::Resize
         ) {
             r.desktop.highlights.hover = Some(Lit::Chrome(p.tile.id, control))
         }
@@ -864,18 +863,11 @@ impl Router {
         let w = &r.windows[&id];
         let size = [w.geometry.size.w, w.geometry.size.h];
         match (action, control) {
-            (Capture::Primary, Control::Minimize | Control::Maximize | Control::Close) => {
+            (Capture::Primary, Control::Minimize | Control::Theater | Control::Close) => {
                 if control == Control::Minimize {
                     r.minimize(id, true)
-                } else if control == Control::Maximize {
-                    let w = r.windows.get_mut(&id).unwrap();
-                    let on = w.restore.is_none();
-                    let [a, b] = w.restore.take().unwrap_or_else(|| {
-                        w.restore = Some(size);
-                        crate::geom::OUTPUT
-                    });
-                    r.command(Command::Respond(id, Mode::Maximized, on));
-                    r.request_size(id, a, b);
+                } else if control == Control::Theater {
+                    crate::ui::shell::theater::show(r, id)
                 } else {
                     r.command(Command::Close(id))
                 }
