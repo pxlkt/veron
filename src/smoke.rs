@@ -1364,7 +1364,6 @@ fn the_world_through_each_eye() -> Result<()> {
             (width - ui::shell::theater::MINI_WIDTH).abs() < 1e-3,
             "{width}"
         );
-        assert!(w.scale > 0.9, "shown at least as large as its pixels");
         assert!(above(r, id) < -0.15);
     }
     look(&app, "theater", &eyes(-0.15, 1.3), &[])?;
@@ -1400,6 +1399,41 @@ fn the_world_through_each_eye() -> Result<()> {
     }
     ui::shell::click(&mut app.server.registry, Btn::Activity(Part::Player(2)));
     run(&mut app, &mut time, 600)?;
+    // The button on a small window's pill trades it for the one on the
+    // screen, both flying over, and back.
+    let r = &app.server.registry;
+    let minis = |r: &registry::Registry| -> Vec<_> {
+        r.desktop.shell.theater.mini.iter().map(|m| m.id).collect()
+    };
+    let was = minis(r);
+    for (i, picture) in [(0, "swap"), (2, "swap-pulled")] {
+        let r = &mut app.server.registry;
+        let before = r.windows[&screen].transform;
+        ui::shell::click(r, Btn::Swap(was[i]));
+        assert_eq!(r.desktop.shell.theater.screen, Some(was[i]));
+        assert_eq!(minis(r)[i], screen);
+        for id in [screen, was[i]] {
+            assert!(r.windows[&id].opacity > 0.99, "it never blinks out")
+        }
+        let off = Pose(r.windows[&screen].transform).within(before);
+        assert!(Pose(off).origin().iter().all(|v| v.abs() < 1e-3));
+        run(&mut app, &mut time, 300)?;
+        look(&app, picture, &eyes(-0.15, 1.3), &[])?;
+        run(&mut app, &mut time, 700)?;
+        wait_sizes(
+            &mut app,
+            &mut time,
+            &[
+                (screen, ui::shell::theater::MINI_SIZE),
+                (was[i], geom::OUTPUT),
+            ],
+        )?;
+        look(&app, &format!("{picture}-after"), &eyes(-0.15, 1.3), &[])?;
+        assert_eq!(app.server.registry.focused(), Some(was[i]));
+        ui::shell::click(&mut app.server.registry, Btn::Swap(screen));
+        run(&mut app, &mut time, 1000)?;
+        assert_eq!(minis(&app.server.registry), was);
+    }
     // Leaving theater, the pulled window flies back to its spot at its
     // own size, and the windows opened in theater find a place there.
     ui::shell::theater::exit(&mut app.server.registry);
@@ -2623,6 +2657,23 @@ fn a_game_opens_in_theater_and_game_mode() -> Result<()> {
         screen(app).is_some_and(|id| id != first)
     })?;
     let second = screen(&app).unwrap();
+    // Traded for an app beside the screen it goes on there, as it was, also
+    // when it asks for a mode, and its icon trades it back.
+    let r = &mut app.server.registry;
+    let size = r.windows[&second].geometry.size;
+    ui::shell::theater::pull(r, &[other]);
+    ui::shell::click(r, Btn::Swap(other));
+    tell("full")?;
+    for _ in 0..90 {
+        frame(&mut app, &mut time, input::Sample::default())?
+    }
+    let r = &mut app.server.registry;
+    let t = &r.desktop.shell.theater;
+    assert!(t.screen == Some(other) && t.is_mini(second));
+    assert!(r.shown(second) && r.windows[&second].geometry.size == size);
+    assert!(ui::shell::games::front(r, &[second]));
+    assert!(r.desktop.shell.theater.is_mini(other));
+    assert_eq!(screen(&app), Some(second));
     // Theater can end around a game, which is put away rather than on the
     // desktop, and its icon brings it back.
     ui::shell::theater::exit(&mut app.server.registry);

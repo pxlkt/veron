@@ -159,6 +159,8 @@ pub enum Btn {
     /// End veron, after asking.
     Quit,
     Close(Id),
+    /// This small window and theater's screen trade places.
+    Swap(Id),
     /// Show this window to the app that asks for one.
     Pick(share::What),
     /// Show it none.
@@ -625,6 +627,7 @@ pub(crate) fn click(r: &mut Registry, b: Btn) {
         Btn::Decline => s.show(now, None),
         Btn::Unshare(id) => share::stop(s, id),
         Btn::Close(id) => r.command(Command::Close(id)),
+        Btn::Swap(id) => theater::swap(r, id),
         Btn::PutAway => keyboard::put_away(&mut r.desktop),
         Btn::Grip | Btn::Surface(_) | Btn::Apart => {}
     }

@@ -32,13 +32,15 @@ const GLOW_REACH: f32 = 1.5;
 /// Mini windows stand in an arc behind the taskbar, their titles just over
 /// its top edge as the user sees it, their bottoms level,
 /// this wide and this far apart along the arc. Apps lay themselves out at
-/// `MINI_SIZE`, a small window, which is shown large.
-pub const MINI_WIDTH: f32 = 0.56;
-const MINI_PITCH: f32 = 0.58;
-pub const MINI_SIZE: [i32; 2] = [640, 400];
+/// `MINI_SIZE`, to be about as large to the eye as on the desktop.
+pub const MINI_WIDTH: f32 = 0.8;
+const MINI_PITCH: f32 = 0.83;
+pub const MINI_SIZE: [i32; 2] = [1024, 640];
 const MINI_BOTTOM: f32 = taskbar::TOP + 0.015;
-const MINI_BEHIND: f32 = 0.2;
+const MINI_BEHIND: f32 = 0.3;
 const MINI_TILT: f32 = 16.;
+/// The pill under one, in mockup pixels.
+const MINI_PILL: f32 = 260.;
 /// A window pulled down from the desktop flies to its spot this long.
 const PULL: f32 = 0.6;
 /// Changing seats is a blink: this long, and dark at this share of it, when
@@ -113,6 +115,13 @@ pub struct Theater {
     /// Mini windows: opened while in theater, or pulled down into it from
     /// the desktop.
     pub mini: Vec<Mini>,
+    trade: Option<Trade>,
+}
+/// The screen's window and a mini one flying to each other's place.
+struct Trade {
+    /// Each window, where it was and how wide.
+    from: [(Id, Matrix, f32); 2],
+    along: Tween,
 }
 /// A seat, and where the head of whoever took it was from the center point.
 /// The room stands so that the seat's eyes are theirs: someone who sits lower
@@ -161,6 +170,7 @@ impl Default for Theater {
             glowing: None,
             cinema: Default::default(),
             mini: vec![],
+            trade: None,
         }
     }
 }
@@ -304,7 +314,8 @@ impl Theater {
 pub fn request(r: &mut Registry, id: Id, on: bool) {
     if games::game_of(r, id).is_some() {
         r.command(Command::Respond(id, Mode::Fullscreen, on));
-        if on {
+        // One that was put beside the screen stays there.
+        if on && !r.desktop.shell.theater.is_mini(id) {
             games::show(r, id)
         }
         return;
@@ -378,6 +389,8 @@ pub fn show(r: &mut Registry, id: Id) {
         m.down.set(now, 1., PULL, Ease::InOut);
         sizes.push((m.id, MINI_SIZE))
     }
+    sizes.retain(|(id, _)| games::game_of(r, *id).is_none());
+    let t = &r.desktop.shell.theater;
     let asked = t.prompt.filter(|p| *p != id);
     let before = t.screen.filter(|s| *s != id && r.windows.contains_key(s));
     // A game's other windows wait where they are.
@@ -394,6 +407,57 @@ pub fn show(r: &mut Registry, id: Id) {
         r.request_size(id, w, h)
     }
     answer(r, id, true)
+}
+/// The screen and mini window `id` trade places. A game keeps its size and
+/// mode beside the screen, which are its own business.
+pub fn swap(r: &mut Registry, id: Id) {
+    let now = r.desktop.now;
+    let t = &r.desktop.shell.theater;
+    let (Some(i), Some(before)) = (t.mini.iter().position(|m| m.id == id), t.screen) else {
+        return;
+    };
+    if !t.active() {
+        return;
+    }
+    let (Some(on), Some(off)) = (r.windows.get(&id), r.windows.get(&before)) else {
+        return;
+    };
+    let pid = on.pid;
+    let from = [(id, on), (before, off)].map(|(id, w)| {
+        let width = w.geometry.size.w as f32 * M * w.scale;
+        (id, w.transform, width)
+    });
+    let size = off.geometry.size;
+    let normal = r.desktop.layout.logical_size(before);
+    let d = &mut r.desktop;
+    let t = &mut d.shell.theater;
+    let came = std::mem::replace(
+        &mut t.mini[i],
+        Mini {
+            id: before,
+            normal: normal.unwrap_or([size.w, size.h]),
+            pulled: true,
+            down: Tween::at(1.),
+        },
+    );
+    t.screen = Some(id);
+    let mut along = Tween::default();
+    along.set(now, 1., PULL, Ease::InOut);
+    t.trade = Some(Trade { from, along });
+    // Opened in theater, it has had no place on the desktop.
+    if !came.pulled {
+        d.layout.set_size(id, came.normal)
+    }
+    d.shell.send(Request::Screen { pid });
+    if games::game_of(r, before).is_none() {
+        r.command(Command::Respond(before, Mode::Fullscreen, false));
+        r.request_size(before, MINI_SIZE[0], MINI_SIZE[1])
+    }
+    r.command(Command::Respond(id, Mode::Fullscreen, true));
+    r.request_size(id, OUTPUT[0], OUTPUT[1]);
+    r.command(Command::Focus(Some(id)));
+    games::seated(r, id);
+    r.arrange()
 }
 /// A window that opened in theater: it stands above the taskbar, laid out
 /// small. `size` is the size it opened at.
@@ -463,7 +527,9 @@ pub fn exit(r: &mut Registry) {
         sizes.push((m.id, m.normal))
     }
     for (id, [w, h]) in sizes {
-        r.request_size(id, w, h)
+        if games::game_of(r, id).is_none() {
+            r.request_size(id, w, h)
+        }
     }
     games::leave(r);
     if games::game_of(r, id).is_some() {
@@ -493,6 +559,7 @@ pub fn update(r: &mut Registry) {
     if t.asking.target() == 0. && t.asking.value(d.now) == 0. {
         t.prompt = None
     }
+    t.trade.take_if(|t| t.along.value(d.now) >= 1.);
     if t.screen.is_some() && !t.active() && t.amount(d.now) == 0. {
         t.screen = None;
         // Windows opened in theater take their place on the desktop, and
@@ -593,6 +660,19 @@ pub fn apply(r: &mut Registry) {
             w.transform = Pose(w.transform).translate_local(0., -SINK[0] * a, -SINK[1] * a);
             w.opacity *= 1. - (a * 2.).min(1.)
         }
+        let Some(trade) = &t.trade else { continue };
+        if let Some((_, from, width)) = trade.from.iter().find(|v| v.0 == id) {
+            let k = trade.along.value(now);
+            let mix = |from: f32, to: f32| from + (to - from) * k;
+            w.transform = Pose(*from).blend(w.transform, k);
+            w.scale = mix(*width, natural * w.scale) / natural;
+            w.curve *= k;
+            w.opacity = mix(1., w.opacity);
+            // Over the chairs, until it is where it goes.
+            if k < 1. {
+                w.order = ZOrder::Raised
+            }
+        }
     }
     d.shell.theater.glowing = glowing
 }
@@ -634,14 +714,24 @@ pub fn extras(r: &Registry, out: &mut Vec<Spec>) {
             && w.opacity > 0.
         {
             let (app, title) = chrome::label(w);
-            let mut c = Canvas::new(200., 26.);
-            c.fill([0., 0., 200., 26.], 13., GLASS);
-            c.icon([6., 4., 18., 18.], &app, 1.);
-            c.line([30., 0., 140., 26.], title, 12., Ink::Bright);
-            c.button([172., 0., 28., 26.], Glyph::Close, Btn::Close(*id));
+            let mut c = Canvas::new(MINI_PILL, 30.);
+            c.fill([0., 0., MINI_PILL, 30.], 15., GLASS);
+            c.icon([8., 5., 20., 20.], &app, 1.);
+            c.line([36., 0., MINI_PILL - 108., 30.], title, 13., Ink::Bright);
+            for (x, glyph, b) in [
+                (64., Glyph::Seat, Btn::Swap(*id)),
+                (32., Glyph::Close, Btn::Close(*id)),
+            ] {
+                let r = [MINI_PILL - x, 0., 30., 30.];
+                c.fill(r, 15., HI);
+                c.glyph(glyph, r, 17., Ink::Bright);
+                c.hit(r, 15., b)
+            }
             let below = w.geometry.size.h as f32 * M * w.scale / 2. + chrome::PILL_GAP / 2.;
             let pose = Pose(w.transform).translate_local(0., -below, 0.005);
-            let mut pill = c.finish(&format!("mini.{id}"), pose, w.opacity);
+            // It comes once its window is there.
+            let there = (t.trade.as_ref()).map_or(1., |t| t.along.value(d.now).powi(4));
+            let mut pill = c.finish(&format!("mini.{id}"), pose, w.opacity * there);
             pill.owner = Some(*id);
             out.push(pill)
         }

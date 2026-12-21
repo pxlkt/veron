@@ -558,7 +558,8 @@ desktop stays where it is.
   PipeWire filter chain with a convolution room and a gentle compressor.
   Windows opened in theater, and open windows whose taskbar icon is
   clicked there, stand in an arc above the taskbar. Each app lays itself
-  out at 640 × 400 and is shown 56 cm wide, so it reads large. Leaving
+  out at 1024 × 640 and is shown 80 cm wide. The seat button on its pill
+  trades it for the window on the screen (`theater::swap`). Leaving
   theater, pulled windows fly back to their spots and every mini window
   gets its own size back; those opened in theater open on the desktop.
 

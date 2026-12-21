@@ -291,6 +291,15 @@ pub fn show(r: &mut Registry, id: Id) {
     theater::show(r, id);
     super::game::start(&mut r.desktop)
 }
+/// This window has traded places with the one on the screen. If it is a
+/// game's, that game goes on in game mode.
+pub fn seated(r: &mut Registry, id: Id) {
+    if game_of(r, id).is_some() {
+        let state = &mut r.desktop.shell.launcher.games;
+        (state.screen, state.gone, state.quitting) = (Some(id), None, None);
+        super::game::start(&mut r.desktop)
+    }
+}
 /// A window has opened. A game's newest takes the screen: many open with a
 /// small one before their own.
 pub fn opened(r: &mut Registry, id: Id) {
@@ -344,8 +353,11 @@ pub fn front(r: &mut Registry, ids: &[Id]) -> bool {
     let on = t.screen.filter(|_| t.active());
     let at = games.iter().position(|&id| Some(id) == on);
     let next = at.map_or(games.last(), |i| games.get((i + 1) % games.len()));
-    if let Some(&next) = next {
-        show(r, next)
+    match next {
+        // Beside the screen, it trades places with what is on it.
+        Some(&next) if on.is_some() && t.is_mini(next) => theater::swap(r, next),
+        Some(&next) => show(r, next),
+        None => {}
     }
     next.is_some()
 }

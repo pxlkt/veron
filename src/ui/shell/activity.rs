@@ -12,6 +12,8 @@ use crate::input::Glide;
 
 /// How far in front of its pill it hovers, in pixels.
 const FRONT: f32 = 110.;
+/// It hangs at most this far below its pill's middle. A taller one goes up.
+const HANG: f32 = 124.;
 const PAD: f32 = 12.;
 const RADIUS: f32 = 22.;
 const HEADER: f32 = 36.;
@@ -19,7 +21,7 @@ const HEADER: f32 = 36.;
 /// in sight.
 const LANE: f32 = 340.;
 const MARGIN: f32 = 14.;
-const VIEW: [f32; 2] = [90., 210.];
+const VIEW: [f32; 2] = [90., 380.];
 /// Below the messages of a thread that is working.
 const WORKING: f32 = 34.;
 const PEOPLE: f32 = 260.;
@@ -430,14 +432,16 @@ fn draw_player(p: &Player) -> (Canvas, [f32; 2]) {
 pub fn draw(d: &Desktop, a: f32) -> Spec {
     let s = &d.shell;
     let state = &s.activity;
-    let (c, _) = match (&state.subject, &state.talk) {
+    let (c, [_, h]) = match (&state.subject, &state.talk) {
         (_, Some(talk)) => draw_talk(talk),
         (Some(Subject::Player(_)), _) => draw_player(&state.player),
         _ => draw_call(&state.call),
     };
     let [x, down] = state.at.map(|at| at.value(d.now));
+    let up = (h / 2. - HANG).max(0.);
     // It comes up out of its pill.
-    let pose = Pose(taskbar::pose(d)).translate_local(x * UNIT, -down * UNIT, FRONT * a * UNIT);
+    let pose =
+        Pose(taskbar::pose(d)).translate_local(x * UNIT, (up - down) * UNIT, FRONT * a * UNIT);
     c.finish(Panel::Activity.key(), pose, a)
 }
 #[cfg(test)]
@@ -519,8 +523,10 @@ pub mod tests {
         at(&mut r, 6000);
         at(&mut r, 7000);
         assert!(r.desktop.shell.activity.talk.is_none());
+        let high = panel.size[1];
         let (panel, pill) = (of(&panel), of(&pill(&r).unwrap()));
-        assert!((0..2).all(|i| (panel[i] - pill[i]).abs() < 1e-3));
+        assert!((panel[0] - pill[0]).abs() < 1e-3);
+        assert!((0. ..high / 2.).contains(&(panel[1] - pill[1])));
         assert!((panel[2] - pill[2] - FRONT * UNIT).abs() < 1e-3)
     }
     #[test]
