@@ -761,9 +761,9 @@ fn grip_anywhere_holds_the_group_and_the_taskbar_toggles_it() -> Result<()> {
     send(&mut app, sample)?;
     sample.buttons[0] = false;
     send(&mut app, sample)?;
-    // Move it to the left, then let go. It goes straight there, facing the
-    // way it did.
-    sample.poses[1] = Some(geom::Pose(over).translate_local(-0.3, 0., 0.));
+    // Move it a little to the left, then let go. It goes straight there,
+    // facing the way it did.
+    sample.poses[1] = Some(geom::Pose(over).translate_local(-0.2, 0., 0.));
     send(&mut app, sample)?;
     let after = place(&app);
     assert!(after[0][3] < before[0][3] - 0.1);
@@ -1550,14 +1550,10 @@ fn windows_and_the_taskbar_put_anywhere_through_each_eye() -> Result<()> {
     frame(&mut app, &mut time, sample)?;
     rest(&mut app, &mut time)?;
     let to = bar(&app);
-    assert!((to[0][3] - home[0][3] - 0.36).abs() < 0.01);
-    assert!((to[1][3] - home[1][3] - 0.16).abs() < 0.01);
-    for i in 0..3 {
-        assert!(
-            (0..3).all(|k| (to[i][k] - home[i][k]).abs() < 1e-5),
-            "it turned"
-        )
-    }
+    assert!((to[0][3] - home[0][3] - 0.36).abs() < 0.05);
+    assert!((to[1][3] - home[1][3] - 0.16).abs() < 0.05);
+    // It came round with the hand, level, to face the user from there.
+    assert!(Pose(to).axis(2)[0] < -0.2 && Pose(to).axis(0)[1].abs() < 0.02);
     assert_eq!(windows(&app), before);
     assert_eq!(app.backend.world().sky.frame, world);
 

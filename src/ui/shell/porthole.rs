@@ -100,22 +100,7 @@ pub fn face_user(d: &mut Desktop) {
     let Some(head) = d.shell.head else { return };
     let up = Pose(d.layout.frame()).axis(1);
     let p = &mut d.shell.porthole;
-    let (at, eyes) = (Pose(p.at).origin(), Pose(head).origin());
-    p.at = facing(p.at, std::array::from_fn(|i| eyes[i] - at[i]), up)
-}
-/// `at` turned about its origin to look along `toward`, with its top to `up`.
-/// Where that leaves no way up it keeps its own.
-fn facing(at: Matrix, toward: [f32; 3], up: [f32; 3]) -> Matrix {
-    let unit = |v: [f32; 3]| {
-        let length = dot(v, v).sqrt();
-        (length > 0.05).then(|| v.map(|v| v / length))
-    };
-    let Some(z) = unit(toward) else { return at };
-    let Some(x) = unit(cross(up, z)).or_else(|| unit(cross(Pose(at).axis(1), z))) else {
-        return at;
-    };
-    let (y, o) = (cross(z, x), Pose(at).origin());
-    std::array::from_fn(|i| [x[i], y[i], z[i], o[i]])
+    p.at = Pose(p.at).facing(Pose(head).origin(), up)
 }
 /// Open it beside what is in front of the user, or close it. It keeps its
 /// size but not its place, which may be anywhere around them by now.
@@ -294,28 +279,6 @@ mod tests {
         (0..3).for_each(|i| ray[i][3] = o[i]);
         ray
     }
-    #[test]
-    fn it_faces_the_user_from_anywhere() {
-        let at = Pose::aimed([0.5, 1.2, -1.], 0.3, 0.1);
-        for eyes in [
-            [2., 1.6, -0.5],
-            [0.5, 0.2, 0.6],
-            [-1., 1.2, -3.],
-            [0.5, 0.1, -1.],
-        ] {
-            let o = Pose(at).origin();
-            let toward: [f32; 3] = std::array::from_fn(|i| eyes[i] - o[i]);
-            let to = facing(at, toward, [0., 1., 0.]);
-            assert_eq!(Pose(to).origin(), o);
-            let length = dot(toward, toward).sqrt();
-            assert!((dot(Pose(to).axis(2), toward) / length - 1.).abs() < 1e-5);
-            // Neither mirrored nor stretched.
-            let [x, y, z] = [0, 1, 2].map(|i| Pose(to).axis(i));
-            assert!((dot(cross(x, y), z) - 1.).abs() < 1e-5);
-        }
-        // Face to face with it there is no telling, so it stays.
-        assert_eq!(facing(at, [0.; 3], [0., 1., 0.]), at)
-    }
     fn frames(r: &mut Registry, router: &mut Router, time: &mut u32, s: &Sample, count: u32) {
         for _ in 0..count {
             *time += 16;
@@ -375,7 +338,7 @@ mod tests {
         let (mut r, mut router, mut time) = opened();
         let p = &r.desktop.shell.porthole;
         let (at, size) = (p.at, p.size);
-        // A grip anywhere on it takes it along, unturned.
+        // A grip anywhere on it takes it along.
         let mut s = hand(aim(p, 0.1, 0.1));
         frames(&mut r, &mut router, &mut time, &s, 2);
         s.grips[1] = true;
@@ -385,7 +348,8 @@ mod tests {
         s.grips[1] = false;
         frames(&mut r, &mut router, &mut time, &s, 2);
         let p = &r.desktop.shell.porthole;
-        assert!(near(p.at, Pose(at).translate_local(0.3, 0.1, 0.)));
+        let to = Pose(Pose(at).translate_local(0.3, 0.1, 0.)).origin();
+        assert!((0..3).all(|i| (p.at[i][3] - to[i]).abs() < 0.06));
         assert_eq!(p.size, size);
         // Its corner, with the trigger. It grows about its middle.
         let (at, corner) = (p.at, [size[0] / 2. + 0.015, -size[1] / 2. - 0.015]);

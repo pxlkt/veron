@@ -312,6 +312,7 @@ pub fn update(r: &mut Registry, time: u32) {
         }
     }
     let d = &mut r.desktop;
+    d.layout.eyes = d.shell.head.map(|h| Pose(h).origin());
     porthole::face_user(d);
     let view = &mut d.shell.view;
     if let Some(turn) = view.heading {
@@ -921,8 +922,8 @@ mod tests {
             frames(&mut r, &mut router, &sample, &mut time, 1);
             assert_eq!(r.desktop.cues.last().unwrap().0, Cue::Pickup, "{x} {y}");
             // The hand goes right, up and nearer: so does the taskbar, one
-            // to one, without turning.
-            let by = [0.08, 0.05, 0.04];
+            // to one, without turning for so little.
+            let by = [0.02, 0.02, 0.02];
             let mut moved = at;
             for i in 0..3 {
                 moved[i][3] += by[i]
@@ -1038,12 +1039,12 @@ mod tests {
                 ..Default::default()
             };
             frames(&mut r, &mut router, &sample, &mut time, 1);
-            sample.poses[0] = Some(Pose(from).translate_local(0.1, 0.05, 0.1));
+            sample.poses[0] = Some(Pose(from).translate_local(0.04, 0.02, 0.04));
             frames(&mut r, &mut router, &sample, &mut time, 2);
             sample.grips[0] = false;
             frames(&mut r, &mut router, &sample, &mut time, 1);
             let (after, _) = surface(&r, keyboard::APART);
-            assert!((apart(keys, after) - 0.15).abs() < 1e-3);
+            assert!((apart(keys, after) - 0.06).abs() < 1e-3);
             assert!((0..3).all(|i| (0..3).all(|k| (keys[i][k] - after[i][k]).abs() < 1e-5)));
         }
         assert!(apart(surface(&r, "taskbar").0, bar) < 1e-5);

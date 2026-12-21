@@ -75,6 +75,24 @@ impl Pose {
             [s, c * sr, c * cr, origin[2]],
         ]
     }
+    /// This pose turned about its origin to face `eyes`, level across for
+    /// someone whose up is `up`. Where that leaves no way up it keeps its
+    /// own, and right at the eyes it stays.
+    pub fn facing(&self, eyes: [f32; 3], up: [f32; 3]) -> Matrix {
+        let unit = |v: [f32; 3]| {
+            let length = dot(v, v).sqrt();
+            (length > 0.05).then(|| v.map(|v| v / length))
+        };
+        let o = self.origin();
+        let Some(z) = unit(std::array::from_fn(|i| eyes[i] - o[i])) else {
+            return self.0;
+        };
+        let Some(x) = unit(cross(up, z)).or_else(|| unit(cross(self.axis(1), z))) else {
+            return self.0;
+        };
+        let y = cross(z, x);
+        std::array::from_fn(|i| [x[i], y[i], z[i], o[i]])
+    }
     /// The turn that takes this pose's orientation to `to`'s, as a unit
     /// axis in standing space and an angle, the short way round.
     pub fn turn_to(&self, to: Matrix) -> ([f32; 3], f32) {

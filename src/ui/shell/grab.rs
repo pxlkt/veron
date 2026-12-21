@@ -46,11 +46,11 @@ pub struct Grab {
     time: f32,
 }
 impl Handle {
-    /// Where what it holds stands in the room.
+    /// Where the middle of what it holds stands in the room.
     fn stood(self, d: &Desktop) -> Matrix {
         let s = &d.shell;
         match self {
-            Self::Taskbar => d.layout.room(s.dock.at(d.now)),
+            Self::Taskbar => d.layout.room(Pose(s.dock.at(d.now)).then(taskbar::home())),
             Self::Keyboard => d.layout.room(s.keyboard.apart.at.at(d.now)),
             Self::Porthole => s.porthole.stood(),
         }
@@ -61,7 +61,10 @@ impl Handle {
         let within = Pose(at).within(d.layout.frame());
         let s = &mut d.shell;
         match self {
-            Self::Taskbar => s.dock.snap(within),
+            Self::Taskbar => {
+                let home = Pose(taskbar::home()).inverse();
+                s.dock.snap(Pose(within).then(home))
+            }
             Self::Keyboard => s.keyboard.apart.at.snap(within),
             Self::Porthole => s.porthole.stand(at),
         }
@@ -69,10 +72,15 @@ impl Handle {
 }
 /// Take hold of `handle` where `ray` meets it, `length` along.
 pub fn take(d: &mut Desktop, handle: Handle, hand: usize, ray: Matrix, length: f32) {
+    let held = Hold::take(handle.stood(d), ray, length);
     d.shell.grab = Some(Grab {
         hand,
         handle,
-        held: Hold::take(handle.stood(d), ray, length),
+        // What hands work on lies tipped back under them.
+        held: match handle {
+            Handle::Taskbar | Handle::Keyboard => held.leaning(),
+            Handle::Porthole => held,
+        },
         time: d.now,
     });
     d.cues.push((Cue::Pickup, hand, ray))
@@ -92,8 +100,9 @@ pub fn hold(d: &mut Desktop, sample: &Sample) -> bool {
     }
     if let Some(ray) = ray {
         let dt = (d.now - grab.time).clamp(0., 0.05);
+        let user = d.layout.user();
         let push = crate::hold::push(sample.scroll[1], dt);
-        grab.handle.stand(d, grab.held.follow(ray, push))
+        grab.handle.stand(d, grab.held.follow(ray, push, user))
     }
     grab.time = d.now;
     d.shell.grab = Some(grab);

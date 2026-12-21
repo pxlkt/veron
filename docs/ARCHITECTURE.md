@@ -132,17 +132,21 @@ Normal toplevels are offered 1440 × 810 logical pixels. At 1200 pixels per
 meter that gives 1.20 × 0.675 m at 1.5 m distance. Transient dialogs keep
 their own sizes. The center starts at (0, 1.45, 0) facing −Z in standing space.
 
-Windows stand anywhere, at any distance, facing whichever way they were put,
-and nothing turns them, lines them up or puts them back (src/layout.rs). A
+Windows stand anywhere, at any distance, and once let go
+nothing turns them, lines them up or puts them back (src/layout.rs). A
 new window opens 1.5 m away a little below eye level, facing you, or as near
 to there as it can be seen whole without covering another: to the right,
 then the left, then above, then farther round.
 
-What is held moves in a straight line and never turns (src/hold.rs). The
-laser slides the point it holds over the plane the thing faces along; moving
-the hand nearer or farther, or the stick at up to 1 m/s, takes that plane
-along, from 0.2 to 9 m. To put a window to your side facing you, hold it and
-snap turn: it stays in the hand while the world goes round.
+What is held slides straight for a small move and turns to face you on the
+way round you (src/hold.rs). The laser slides the point it holds over the
+plane the thing faced along; moving the hand nearer or farther, or the stick
+at up to 1 m/s, takes that plane along, from 0.2 to 9 m. More than 30° off
+straight at that plane, the point swings round at the distance it has there.
+Seen from your eyes, a thing starts to turn 10° from where it was taken and
+faces you from 34° on, so it can go to your side, behind you or overhead.
+Moved there in small steps, it still ends within 20° of facing you. The
+taskbar and the separate keyboard keep their tilt while they turn.
 
 The one rule kept is that windows do not go through or cover one another
 where they stand together. Two windows, pill and bar included, have to be
@@ -354,8 +358,8 @@ desktop stays where it is.
   each surface registers with its target.
 - A grip on any bare part of the taskbar, or of a panel open above it, moves
   the taskbar and what is attached to it (its panels, its keyboard, toasts)
-  and nothing else, the way windows move: straight, anywhere, pushed and
-  pulled with the stick. The 2 × 4 dots are only the sign for it.
+  and nothing else, the way windows move: anywhere, facing you, pushed
+  and pulled with the stick. The 2 × 4 dots are only the sign for it.
 - Each frame reads the hands first and then lays out and draws what they
   did, so nothing held trails its hand by a frame.
 - The radial menu's Keyboard opens a second keyboard that belongs to
