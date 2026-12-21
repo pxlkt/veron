@@ -1,9 +1,10 @@
 //! src/environment.rs, and what the interface knows of src/environment/world.rs.
 //! `bun run sync` has the rooms' plans and screens.
-import type { Environment, World } from "../contract.ts";
+import type { Environment, Sky, World } from "../contract.ts";
 import { environments } from "../../generated/ui/index.json";
 import worlds from "../../generated/worlds.json";
-import { type Matrix, type Pair, type Point, Pose, aimed } from "./geom.ts";
+import { type Matrix, type Pair, type Point, Pose, aimed, clamp } from "./geom.ts";
+import type { Desktop } from "./mod.ts";
 export type { Environment, Room, World } from "../contract.ts";
 
 /** `Environment::ALL` in Rust, and `World::ALL` below. */
@@ -59,4 +60,34 @@ export function screenPose({ center, angles: [yaw, pitch, roll] }: Screen): Matr
 /** The viewer in this seat, level and facing the way it does. */
 export function seatFrame(w: World, seat: number): Matrix {
   return aimed(plan(w).seats[seat]!.eye, screen(w).angles[0], 0);
+}
+/** Environments cross-fade when switched. */
+const SWITCH = 0.9;
+/** Follows the desktop's environment: what it is, what it is fading from,
+ *  and the time it runs on. */
+export class Clock {
+  private start = performance.now();
+  private shown: Environment | null = null;
+  private previous: Environment = ENVIRONMENTS[0]!;
+  private switched = -SWITCH;
+  /** `lit` says whether the theater screen has a picture to glow with. */
+  sky(d: Desktop, lit: boolean): Sky {
+    const s = d.shell;
+    const seconds = (performance.now() - this.start) / 1000;
+    const { environment } = s;
+    if (this.shown !== null && this.shown !== environment)
+      [this.previous, this.switched] = [this.shown, seconds];
+    this.shown = environment;
+    const fade = clamp((seconds - this.switched) / SWITCH, 0, 1);
+    return {
+      room: s.theater.world(d.now, d.layout.stands()),
+      environment,
+      previous: this.previous,
+      fade: fade * fade * (3 - 2 * fade),
+      shade: s.shade,
+      glow: lit ? s.theater.glowing : null,
+      seconds,
+      frame: d.layout.frame(),
+    };
+  }
 }

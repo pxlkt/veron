@@ -1,0 +1,42 @@
+body {
+  margin: 0;
+  overflow: hidden;
+  background: #000;
+}
+canvas {
+  display: block;
+  width: 100vw;
+  height: 100vh;
+  touch-action: none;
+}
+[hidden] {
+  display: none !important;
+}
+nav {
+  position: fixed;
+  bottom: 24px;
+  left: 50%;
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  transform: translateX(-50%);
+  color: rgb(255 255 255 / 94%);
+  font: 500 14px "Google Sans Flex";
+}
+#start {
+  display: flex;
+  gap: 8px;
+}
+button {
+  height: 38px;
+  padding: 0 18px;
+  border: 0;
+  border-radius: 12px;
+  background: rgb(58 54 66 / 80%);
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+button:hover {
+  background: rgb(82 78 92 / 90%);
+}

@@ -92,6 +92,8 @@ export interface Frame {
   surfaces: Surface[];
   beams: Beam[];
 }
+/** How far up the page shows, for each meter ahead. */
+export const PAGE_VIEW = 0.72;
 /** What src/render/index.ts exports as `createRenderer`. */
 export interface Renderer {
   /** The room's mesh, its shaders and its baked light, ready before it is
