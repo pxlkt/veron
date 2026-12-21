@@ -9,6 +9,8 @@ use std::{
     sync::{Arc, LazyLock},
 };
 mod cinema;
+#[cfg(test)]
+mod export;
 mod penthouse;
 #[cfg(test)]
 mod penthouse_tests;
