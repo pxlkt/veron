@@ -115,6 +115,8 @@ pub enum Btn {
     Dnd,
     /// A page of the control panel.
     Settings(control::Page),
+    /// Game mode's explainer has been read.
+    Explained,
     /// The window into the real world, opened or closed.
     Passthrough,
     Porthole(porthole::Part),
@@ -430,10 +432,10 @@ pub fn surfaces(r: &Registry) -> Vec<Spec> {
     out.extend(notifications::toast(d));
     out.extend(radial::draw(d));
     out.extend(voice::caption(d));
+    out.extend(game::draw(d));
     // What only shows something lets the laser through.
     let shown = out.len();
     out.extend(screenshot::draw(d));
-    out.extend(game::draw(d));
     for spec in &mut out[shown..] {
         spec.solid = false
     }
@@ -538,6 +540,7 @@ pub(crate) fn click(r: &mut Registry, b: Btn) {
         Btn::Voice => voice::toggle(&mut r.desktop),
         Btn::Caption(key) => voice::press(r, key),
         Btn::Settings(page) => s.control.page = page,
+        Btn::Explained => s.game.explained(now),
         Btn::Dnd => s.control.dnd = !s.control.dnd,
         Btn::Passthrough => porthole::toggle(&mut r.desktop),
         Btn::Porthole(porthole::Part::Close) => porthole::close(&mut r.desktop),
@@ -582,6 +585,28 @@ pub(crate) fn click(r: &mut Registry, b: Btn) {
 /// them stops. The apps carry on.
 pub fn away(d: &mut Desktop) {
     voice::hush(d)
+}
+/// The time as the system's locale writes it, on a clock of 12 or 24 hours.
+fn clock_time() -> String {
+    static TWELVE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let twelve = *TWELVE.get_or_init(|| {
+        // Read apart from the process's own locale, which stays C.
+        unsafe {
+            let locale = libc::newlocale(libc::LC_TIME_MASK, c"".as_ptr(), std::ptr::null_mut());
+            if locale.is_null() {
+                return false;
+            }
+            let format = std::ffi::CStr::from_ptr(libc::nl_langinfo_l(libc::T_FMT, locale));
+            let twelve = twelve_hours(&format.to_string_lossy());
+            libc::freelocale(locale);
+            twelve
+        }
+    });
+    local_time(if twelve { "%-I:%M %p" } else { "%H:%M" })
+}
+/// Whether a locale's time format counts to 12.
+fn twelve_hours(format: &str) -> bool {
+    ["%r", "%I", "%l", "%-I"].iter().any(|v| format.contains(v))
 }
 /// Local time in a glib format.
 fn local_time(format: &str) -> String {
@@ -805,6 +830,12 @@ pub fn playing(d: &mut Desktop, id: u32) {
 }
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_clock_counts_as_the_locale_does() {
+        assert!(twelve_hours("%r") && twelve_hours("%I:%M:%S %p"));
+        assert!(!twelve_hours("%T") && !twelve_hours("%H:%M:%S"));
+        assert!((4..=8).contains(&clock_time().len()), "{}", clock_time());
+    }
     use super::*;
     use services::Notice;
     pub fn apps(count: usize) -> Vec<services::App> {

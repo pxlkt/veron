@@ -149,7 +149,6 @@ pub fn progress(s: &mut Shell, now: f32, progress: Progress) {
             .map(|a| a.icon.clone())
             .unwrap_or_default(),
         message: progress.note,
-        time: local_time("%H:%M"),
         ..Default::default()
     };
     s.notifications.push(notice, now, s.control.dnd)

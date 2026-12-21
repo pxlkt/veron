@@ -89,7 +89,6 @@ fn react(d: &mut Desktop, effect: Effect) {
                 app: "Dictation".into(),
                 icon: "audio-input-microphone".into(),
                 message,
-                time: local_time("%H:%M"),
                 ..Default::default()
             };
             let silent = d.shell.open.is_some();

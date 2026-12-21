@@ -470,10 +470,13 @@ desktop stays where it is.
   and A/B/X/Y map straight across. One knock switches to a layer where Y is
   View, B is Menu and the left stick is the D-pad; knock again to switch
   back. A knock is a fast approach that stops with less than 5 cm between
-  the controllers' shapes, from their unsmoothed poses. A diagram above the
-  taskbar shows the mapping for 4 s each time it changes, on outlines of the
-  Quest 3's controllers and an Xbox pad at one scale. The game's rumble plays on the controllers, its strong motor on
-  the left hand and its weak motor on the right. Knock twice or leave
+  the controllers' shapes, from their unsmoothed poses. The first time ever,
+  a dialog above the taskbar explains this with a diagram of the mapping, on
+  outlines of the Quest 3's controllers and an Xbox pad at one scale. It stays
+  until its × or a double knock closes it; until then the lasers work and the
+  pad rests. `~/.config/veron/game.json` keeps that it was read. The game's
+  rumble plays on the controllers, its strong motor on the left hand and its
+  weak motor on the right. Knock twice or leave
   theater to give the controllers back. The game's inputs are the
   `/actions/game` set in actions/, active only in game mode. The user
   needs write access to /dev/uinput.
@@ -506,7 +509,7 @@ brings it in and out.
   goes to veron's log.
 - src/gamepad holds game mode's mapping table, knock detector and rumble
   bookkeeping, and the uinput device; src/ui/shell/game.rs is the mode and
-  its diagram.
+  the dialog.
 - src/dictation runs speech recognition in a second process of the same
   binary (`veron --dictation-worker`), so model loading and inference stay
   off the frame thread and a fault in the native engine cannot take the

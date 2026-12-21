@@ -1,18 +1,20 @@
 //! Game mode. In theater, knocking the controllers together twice turns
 //! them into an Xbox pad for the game, and twice again gives them back to
 //! the desktop. A single knock switches to the layer with View, Menu and
-//! the D-pad. A diagram above the taskbar shows which input goes where
-//! each time the mapping changes, then fades.
+//! the D-pad. The first time ever, a dialog explains it with a diagram of
+//! which input goes where, and the game gets the controllers once it is closed.
 use super::*;
 use crate::gamepad::{
     self, Layer, Quest, Xbox,
     tap::{Tap, Taps},
 };
 use anyhow::Result;
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
 
-/// The diagram stays this long after the mapping changes.
-const STAY: f32 = 4.;
-const SIZE: [f32; 2] = [900., 330.];
+/// The dialog, whose title is this high over the diagram.
+const SIZE: [f32; 2] = [900., 330. + TITLE];
+const TITLE: f32 = 62.;
 const TILT: f32 = 10.;
 /// Lines, and the color of what the alternate layer changes.
 const LINE: [f64; 4] = [1., 1., 1., 0.6];
@@ -36,12 +38,24 @@ pub struct Game {
     layer: Layer,
     /// 0 with the base layer's lines, 1 with the alternate's.
     lines: Tween,
-    diagram: Tween,
-    /// When the diagram last appeared.
-    shown: f32,
+    dialog: Tween,
+    /// The dialog is open: the lasers work on it and the pad rests.
+    explaining: bool,
+    /// The trigger that closed the dialog is still down. The game does not
+    /// see the controllers until it is up.
+    closing: bool,
+    known: Known,
+    /// Where `known` is kept.
+    path: Option<PathBuf>,
     /// The controllers, last seen.
     hands: [Option<Matrix>; 2],
     held: Held,
+}
+/// What the user has been told, for good.
+#[derive(Clone, Copy, Default, Serialize, Deserialize)]
+#[serde(default)]
+struct Known {
+    explained: bool,
 }
 /// Inputs still held from game mode. The desktop sees them only once they
 /// have been let go, so a button held as game mode ends does not act.
@@ -86,17 +100,45 @@ impl Game {
     pub fn on(&self) -> bool {
         self.device.is_some()
     }
-    /// The diagram on show for a layer, for drawing tests.
+    /// Whether the game has the controllers now.
+    pub fn playing(&self) -> bool {
+        self.on() && !self.explaining && !self.closing
+    }
+    /// Take up whether the dialog has been read before.
+    pub fn load(&mut self, path: PathBuf) {
+        self.known = std::fs::read(&path)
+            .ok()
+            .and_then(|v| serde_json::from_slice(&v).ok())
+            .unwrap_or_default();
+        self.path = Some(path)
+    }
+    /// The dialog has been read. It never opens again.
+    pub fn explained(&mut self, now: f32) {
+        if !self.explaining {
+            return;
+        }
+        self.known.explained = true;
+        if let Some(path) = &self.path {
+            crate::files::save(path, &self.known)
+        }
+        self.hide(now);
+        self.closing = true
+    }
+    fn hide(&mut self, now: f32) {
+        self.explaining = false;
+        self.dialog.toggle(now, false, QUICK, Ease::Out)
+    }
+    /// The dialog open on a layer, for drawing tests.
     #[cfg(test)]
     pub fn preview(&mut self, now: f32, layer: Layer) {
         self.layer = layer;
         self.lines
             .snap(f32::from(u8::from(layer == Layer::Alternate)));
-        self.reveal(now)
+        self.explain(now)
     }
-    fn reveal(&mut self, now: f32) {
-        self.shown = now;
-        self.diagram.toggle(now, true, PANEL, Ease::Spring)
+    fn explain(&mut self, now: f32) {
+        self.explaining = true;
+        self.dialog.toggle(now, true, PANEL, Ease::Spring)
     }
 }
 /// Feel `cue` in both hands.
@@ -111,7 +153,6 @@ fn fail(d: &mut Desktop, message: String) {
         app: "Game mode".into(),
         icon: "input-gaming".into(),
         message,
-        time: local_time("%H:%M"),
         ..Default::default()
     };
     let silent = d.shell.open.is_some();
@@ -132,7 +173,10 @@ fn enter(d: &mut Desktop) {
     s.show(now, None);
     s.game.layer = Layer::Base;
     s.game.lines.toggle(now, false, PANEL, Ease::InOut);
-    s.game.reveal(now);
+    s.game.closing = false;
+    if !s.game.known.explained {
+        s.game.explain(now)
+    }
     both(d, Cue::GameOn)
 }
 /// Game mode for a game that has just come on the screen.
@@ -147,7 +191,7 @@ fn leave(d: &mut Desktop) {
         return;
     }
     d.rumble = [0.; 2];
-    g.diagram.toggle(d.now, false, QUICK, Ease::Out);
+    g.hide(d.now);
     both(d, Cue::GameOff)
 }
 fn switch(d: &mut Desktop) {
@@ -155,7 +199,6 @@ fn switch(d: &mut Desktop) {
     g.layer = g.layer.other();
     g.lines
         .toggle(now, g.layer == Layer::Alternate, PANEL, Ease::InOut);
-    g.reveal(now);
     both(d, Cue::Press)
 }
 /// Knocks, and the controls while game mode has them. Returns the sample
@@ -175,7 +218,10 @@ pub fn input(r: &mut Registry, sample: Sample) -> Sample {
     };
     match (tap, g.on()) {
         (Some(Tap::Double), false) => enter(d),
-        (Some(Tap::Double), true) => leave(d),
+        (Some(Tap::Double), true) => {
+            d.shell.game.explained(now);
+            leave(d)
+        }
         (Some(Tap::Single), true) => switch(d),
         _ => {}
     }
@@ -183,23 +229,37 @@ pub fn input(r: &mut Registry, sample: Sample) -> Sample {
     let Some(device) = &mut g.device else {
         return g.held.mask(sample);
     };
-    g.held = Held::all();
-    if let Err(e) = device.send(&gamepad::map(g.layer, &sample.pad)) {
+    let click = crate::registry::Action::Click as usize;
+    g.closing &= sample.buttons[click];
+    let (pad, seen) = if g.explaining || g.closing {
+        // Only what it takes to close the dialog.
+        let mut buttons = [false; crate::registry::Action::ALL.len()];
+        buttons[click] = sample.buttons[click];
+        let pointing = Sample {
+            poses: sample.poses,
+            hands: sample.hands,
+            clicks: sample.clicks,
+            buttons,
+            ..Default::default()
+        };
+        (Default::default(), pointing)
+    } else {
+        g.held = Held::all();
+        (sample.pad, Sample::default())
+    };
+    if let Err(e) = device.send(&gamepad::map(g.layer, &pad)) {
         leave(d);
         fail(d, format!("The gamepad stopped: {e:#}"))
     }
-    Sample::default()
+    seen
 }
-/// Serve the game's rumble, end game mode with theater and fade the diagram.
+/// Serve the game's rumble and end game mode with theater.
 pub fn update(d: &mut Desktop) {
     let now = d.now;
     if !d.shell.theater.active() {
         leave(d)
     }
     let g = &mut d.shell.game;
-    if g.diagram.target() > 0. && now - g.shown > STAY {
-        g.diagram.toggle(now, false, PANEL, Ease::Out)
-    }
     let Some(device) = &mut g.device else { return };
     match device.rumble(now) {
         Ok(motors) => d.rumble = motors,
@@ -225,12 +285,12 @@ impl Plan {
     /// controls are those of SteamVR's model of the Quest 3's, seen square
     /// to the face with the buttons.
     fn quest(hand: usize) -> Self {
-        let at = [100., 146.];
+        let at = [100., TITLE + 146.];
         Self { at, side: hand }
     }
     /// This side of the Xbox pad, from the middle of its top.
     fn xbox(side: usize) -> Self {
-        let at = [SIZE[0] / 2., 66.];
+        let at = [SIZE[0] / 2., TITLE + 66.];
         Self { at, side }
     }
     fn point(&self, [x, y]: [f32; 2]) -> [f32; 2] {
@@ -545,11 +605,11 @@ fn lines(c: &mut Canvas, t: f32) {
         }
     }
 }
-/// The mapping diagram, while it shows.
+/// The dialog, while it shows.
 pub fn draw(d: &Desktop) -> Option<Spec> {
     let s = &d.shell;
     let g = &s.game;
-    let a = g.diagram.value(d.now);
+    let a = g.dialog.value(d.now);
     if a <= 0. {
         return None;
     }
@@ -562,17 +622,22 @@ pub fn draw(d: &Desktop) -> Option<Spec> {
         let [from, to] = [Layer::Base, Layer::Alternate].map(|l| f32::from(u8::from(driven(l))));
         from + (to - from) * t
     };
+    c.line([24., 14., 700., 26.], "Game mode", 18., Ink::Bright);
+    let what = "Close this and your controllers become the game's Xbox controller.";
+    c.line([24., 40., 700., 22.], what, 14., Ink::Dim);
+    let close = [SIZE[0] - 16. - 40., 16., 40., 40.];
+    c.button(close, Glyph::Close, Btn::Explained);
     bodies(&mut c);
     lines(&mut c, t);
     controls(&mut c, lit, t);
     let hint = [
-        "Knock once for View, Menu and the D-pad · twice to leave",
-        "Knock once for Y, B and the left stick · twice to leave",
+        "Knock the controllers together once for View, Menu and the D-pad, or twice to turn game mode on or off",
+        "Knock the controllers together once for Y, B and the left stick, or twice to turn game mode on or off",
     ];
     for (i, text) in hint.into_iter().enumerate() {
         let shown = if i == 0 { 1. - t } else { t };
         c.label(
-            [0., 297., SIZE[0], 22.],
+            [0., TITLE + 297., SIZE[0], 22.],
             text,
             14.,
             Ink::Alpha(0.7 * shown as f64),
@@ -585,7 +650,12 @@ pub fn draw(d: &Desktop) -> Option<Spec> {
         taskbar::DEPTH + PANEL_BEHIND,
         TILT,
     );
-    Some(c.finish("game", pose, a))
+    let mut dialog = c.finish("game", pose, a);
+    if !g.explaining {
+        dialog.regions.clear();
+        dialog.solid = false
+    }
+    Some(dialog)
 }
 #[cfg(test)]
 mod tests {
@@ -630,6 +700,7 @@ mod tests {
                 Ok(Box::new(Fake(shared.clone())) as Box<dyn gamepad::Device>)
             }));
             r.desktop.shell.theater.begin(0., 1);
+            r.desktop.shell.game.known.explained = true;
             Self { r, log, time: 0 }
         }
         /// One 90 Hz frame with the controllers `apart` and the sample `s`.
@@ -679,7 +750,7 @@ mod tests {
         assert!(seen.poses.iter().all(Option::is_none));
         let last = *rig.log.borrow().sent.last().unwrap();
         assert!(last.pressed(Xbox::Y) && !last.pressed(Xbox::View));
-        assert!(draw(&rig.r.desktop).is_some());
+        assert!(draw(&rig.r.desktop).is_none(), "it has been explained");
         // One knock: Y is View once the double window has passed.
         rig.r.desktop.cues.clear();
         rig.knock(s);
@@ -695,9 +766,6 @@ mod tests {
                 .count(),
             2
         );
-        // The diagram fades after a while.
-        rig.hold(STAY + 1., s);
-        assert!(draw(&rig.r.desktop).is_none());
         // Twice more leaves, and B held through it stays hidden until let go.
         rig.knock(s);
         rig.knock(s);
@@ -714,6 +782,47 @@ mod tests {
         rig.knock(s);
         rig.hold(0.1, s);
         assert!(rig.log.borrow().sent.last().unwrap().pressed(Xbox::Y));
+    }
+    #[test]
+    fn the_first_time_it_is_explained_before_the_game_gets_the_controls() {
+        let dir = std::env::temp_dir().join(format!("veron-game-{}", std::process::id()));
+        let path = dir.join("game.json");
+        let mut rig = Rig::new();
+        rig.r.desktop.shell.game.load(path.clone());
+        let click = crate::registry::Action::Click as usize;
+        let mut s = Sample::default();
+        s.pad.set(Quest::A, [1., 0.]);
+        s.buttons[click] = true;
+        s.buttons[crate::registry::Action::Radial as usize] = true;
+        rig.knock(s);
+        rig.knock(s);
+        // The lasers and triggers work on the dialog, nothing else does.
+        let seen = rig.hold(5., s);
+        assert!(rig.game().on() && !rig.game().playing());
+        assert!(seen.poses[0].is_some() && seen.buttons[click]);
+        assert!(!seen.buttons[crate::registry::Action::Radial as usize]);
+        assert!(!rig.log.borrow().sent.last().unwrap().pressed(Xbox::A));
+        let dialog = draw(&rig.r.desktop).expect("it stays until closed");
+        let close = |r: &Region| matches!(r.action, Action::Shell(Btn::Explained));
+        assert!(dialog.solid && dialog.regions.iter().any(close));
+        // Closed, the game gets them once the trigger is up.
+        super::super::click(&mut rig.r, Btn::Explained);
+        rig.hold(0.5, s);
+        assert!(!rig.game().playing() && draw(&rig.r.desktop).is_none());
+        s.buttons[click] = false;
+        assert!(rig.frame(0.4, s).poses[0].is_none());
+        assert!(rig.game().playing());
+        assert!(rig.log.borrow().sent.last().unwrap().pressed(Xbox::A));
+        // Never again, in this veron or the next.
+        rig.knock(s);
+        rig.knock(s);
+        rig.knock(s);
+        rig.knock(s);
+        assert!(rig.game().playing());
+        let mut next = Game::default();
+        next.load(path);
+        assert!(next.known.explained);
+        let _ = std::fs::remove_dir_all(dir);
     }
     #[test]
     fn the_diagram_shows_the_mapping() {

@@ -6,7 +6,6 @@ connection of its own that can do nothing else, to the calls apps make and
 the answers with each one's number. That is the same on every desktop.
 """
 import sys
-import time
 from collections import OrderedDict
 
 from gi.repository import Gio, GLib
@@ -27,7 +26,7 @@ def notice(args):
     if image.startswith("file:///"):
         image = Gio.File.new_for_uri(image).get_path()
     return dict(app=app, icon=hints.get("desktop-entry") or icon or app, message=body or summary,
-                time=time.strftime("%H:%M"), image="file:" + image if image.startswith("/") else "")
+                image="file:" + image if image.startswith("/") else "")
 
 
 class Notices:

@@ -143,7 +143,6 @@ fn notice_for(s: &Shell, name: &str, id: u64) -> Notice {
         id,
         app: name.into(),
         icon,
-        time: local_time("%H:%M"),
         ..Default::default()
     }
 }

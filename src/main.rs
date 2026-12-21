@@ -95,6 +95,9 @@ fn main() -> Result<()> {
     if let Some(path) = files::config("dictation.json") {
         app.server.registry.desktop.shell.dictation.load(path)
     }
+    if let Some(path) = files::config("game.json") {
+        app.server.registry.desktop.shell.game.load(path)
+    }
     app.server.registry.desktop.shell.dictation.spawn = Some(dictation::worker::spawn);
     app.server.registry.desktop.shell.game.open = Some(Box::new(|| {
         Ok(Box::new(gamepad::uinput::Device::new()?) as Box<dyn gamepad::Device>)
@@ -196,7 +199,7 @@ impl App {
     /// One frame with whatever the hands do, if there are any. Coming and
     /// going is no more to the apps than hands that rest.
     fn frame(&mut self, time: u32) -> Result<()> {
-        let game = self.server.registry.desktop.shell.game.on();
+        let game = self.server.registry.desktop.shell.game.playing();
         let sample = (self.backend.headset.as_mut()).and_then(|h| h.poll(game));
         let left = std::mem::replace(&mut self.present, sample.is_some()) && sample.is_none();
         self.tick(time, |server, pointer| {

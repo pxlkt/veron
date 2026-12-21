@@ -165,7 +165,6 @@ pub fn update(r: &mut Registry) {
         let mut notice = Notice {
             app: "veron".into(),
             icon: "veron".into(),
-            time: local_time("%H:%M"),
             ..Default::default()
         };
         match result {

@@ -23,8 +23,15 @@ pub struct Inbox {
     toast: Option<f32>,
     offset: usize,
 }
+/// It comes now, unless it says when.
+fn stamp(notice: &mut Notice) {
+    if notice.time.is_empty() {
+        notice.time = clock_time()
+    }
+}
 impl Inbox {
-    pub fn push(&mut self, notice: Notice, now: f32, silent: bool) {
+    pub fn push(&mut self, mut notice: Notice, now: f32, silent: bool) {
+        stamp(&mut notice);
         // A replacement keeps its place in the session's numbering.
         if notice.id > 0 {
             self.items.retain(|item| item.id != notice.id)
@@ -37,7 +44,8 @@ impl Inbox {
     }
     /// Change a notice in place, without a new toast. A notice that has
     /// gone is shown anew.
-    pub fn replace(&mut self, notice: Notice, now: f32) {
+    pub fn replace(&mut self, mut notice: Notice, now: f32) {
+        stamp(&mut notice);
         match self.items.iter_mut().find(|item| item.id == notice.id) {
             Some(item) => *item = notice,
             None => self.push(notice, now, false),
@@ -100,8 +108,8 @@ fn card(c: &mut Canvas, v: &Notice, y: f32) {
         return;
     }
     let w = if v.image.is_empty() { 288. } else { 218. };
-    c.line([58., y + 9., w - 55., 21.], &*v.app, 14., Ink::Bright);
-    c.line([58. + w - 48., y + 9., 52., 21.], &*v.time, 11.5, Ink::Dim);
+    c.line([58., y + 9., w - 68., 21.], &*v.app, 14., Ink::Bright);
+    c.line([58. + w - 60., y + 9., 64., 21.], &*v.time, 11.5, Ink::Dim);
     c.line([58., y + 30., w, 22.], &*v.message, 13., Ink::Alpha(0.65));
     if !v.image.is_empty() {
         c.icon([294., y + 8., 66., 46.], &v.image, 1.)

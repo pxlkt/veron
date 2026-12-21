@@ -168,7 +168,7 @@ pub fn draw(r: &Registry) -> Spec {
     if s.open == Some(Panel::Control) {
         c.fill(clock, SLOT_RADIUS, HI)
     }
-    c.text([w - 128., 11., 98., 23.], local_time("%H:%M"), 19.);
+    c.text([w - 128., 11., 98., 23.], clock_time(), 19.);
     c.line(
         [w - 110., 36., 80., 16.],
         local_time("%a %e %b"),
