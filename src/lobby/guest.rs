@@ -2,7 +2,6 @@
 //! film plays in a window that theater has on its screen.
 use super::{
     player::Player,
-    tunnel::DOMAIN,
     voice::Ears,
     wire::{self, Body, Caption, FromGuest, Kind, Member, Refusal, Room, ToGuest, stamp},
 };
@@ -70,7 +69,7 @@ fn address(code: &str, protocol: [&str; 2], path: &str) -> String {
     let [plain, secure] = protocol;
     match code.strip_prefix("localhost:") {
         Some(port) => format!("{plain}://localhost:{port}{path}"),
-        None => format!("{secure}://{code}{DOMAIN}{path}"),
+        None => format!("{secure}://{}{path}", super::host(code)),
     }
 }
 const FILES: [&str; 2] = ["http", "https"];

@@ -1,10 +1,13 @@
-//! A Cloudflare quick tunnel to the lobby's server: cloudflared asks for one
-//! and gets a name nobody has to sign up for, for as long as it runs.
+//! A Cloudflare tunnel to the lobby's server. A quick one gets a name nobody has
+//! to sign up for, for as long as it runs. Hosts with a domain have one that
+//! stays (domain.rs).
+use super::domain::{self, Domain};
 use anyhow::{Context, Result};
 use std::{
     io::{BufRead, BufReader},
     net::{SocketAddr, ToSocketAddrs, UdpSocket},
     os::unix::process::CommandExt,
+    path::PathBuf,
     process::{Child, Command, Stdio},
     sync::{
         Arc,
@@ -30,12 +33,16 @@ const SILENT: Duration = Duration::from_secs(30);
 /// They are many computers behind one address, which do not hear of it at the
 /// same time. This many yeses in a row are taken to be from all of them.
 const SURE: usize = 8;
+/// Why there is no tunnel where there is no cloudflared.
+pub const MISSING: &str = "cloudflared does not start";
 #[derive(Debug, Clone, PartialEq)]
 pub enum Told {
     /// It is there, but Cloudflare takes its time to make its name known.
     Late,
-    /// It can be reached, under this name.
+    /// It can be reached, with this code.
     Open(String),
+    /// Cloudflare no longer has the one the host's domain leads to.
+    Gone,
     /// It has ended, for this reason if it gave one.
     Closed(String),
 }
@@ -53,6 +60,20 @@ pub fn bound(command: &mut Command) -> &mut Command {
             Ok(())
         })
     }
+}
+/// Packages for systems that don't have it bring their own.
+pub fn program() -> PathBuf {
+    let own = crate::files::at("bin/cloudflared");
+    if own.is_file() {
+        own
+    } else {
+        "cloudflared".into()
+    }
+}
+/// Whether Cloudflare turns the tunnel away. It would be asked again forever.
+fn refused(line: &str) -> bool {
+    let why = ["Failed to get tunnel", "Unauthorized"];
+    line.contains("Register tunnel error") && why.iter().any(|v| line.contains(v))
 }
 /// The name in what cloudflared says, if this line has it.
 fn named(line: &str) -> Option<&str> {
@@ -148,33 +169,36 @@ fn findable(name: &str, ended: &AtomicBool, late: impl FnOnce()) -> Result<()> {
     Ok(())
 }
 impl Tunnel {
-    pub fn open(port: u16) -> Result<Self> {
-        // Packages for systems that don't have it bring their own.
-        let own = crate::files::at("bin/cloudflared");
-        let mut command = if own.is_file() {
-            Command::new(own)
-        } else {
-            Command::new("cloudflared")
-        };
-        // The user's own tunnels, if they have any, are none of its business.
+    /// Open the one that this domain leads to, or a quick one.
+    pub fn open(port: u16, own: Option<&Domain>) -> Result<Self> {
+        let mut command = Command::new(program());
+        // The user's other tunnels, if they have any, are none of its business.
+        command.args(["tunnel", "--no-autoupdate", "--config", "/dev/null"]);
+        if own.is_some() {
+            command
+                .args(["run", "--credentials-file"])
+                .arg(domain::key());
+        }
         command
-            .args(["tunnel", "--no-autoupdate", "--config", "/dev/null"])
             .args(["--url", &format!("http://127.0.0.1:{port}")])
+            .args(own.map(|v| &v.tunnel))
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::piped());
-        let mut child = bound(&mut command)
-            .spawn()
-            .context("cloudflared does not start")?;
+        let mut child = bound(&mut command).spawn().context(MISSING)?;
         let output = child.stderr.take().context("cloudflared's output")?;
         let (tell, told) = mpsc::channel();
         let ended = Arc::new(AtomicBool::new(false));
         let over = ended.clone();
+        let own = own.map(|v| v.host.clone());
         std::thread::spawn(move || {
             let (mut name, mut open, mut trouble) = (None, false, String::new());
             // Read to the end, or it would wait for room to say more.
             for line in BufReader::new(output).lines().map_while(Result::ok) {
-                if name.is_none() {
+                if own.is_some() && refused(&line) {
+                    let _ = tell.send(Told::Gone);
+                }
+                if own.is_none() && name.is_none() {
                     name = named(&line).map(String::from)
                 }
                 if line.contains(" ERR ") {
@@ -182,7 +206,16 @@ impl Tunnel {
                     trouble.clone_from(&line)
                 }
                 // The name leads nowhere until it is connected.
-                if line.contains("Registered tunnel connection")
+                let connected = line.contains("Registered tunnel connection");
+                if connected
+                    && let Some(host) = &own
+                    && !open
+                {
+                    // It has been known since it was set up.
+                    open = true;
+                    let _ = tell.send(Told::Open(host.clone()));
+                }
+                if connected
                     && let Some(name) = &name
                     && !std::mem::replace(&mut open, true)
                 {
@@ -227,6 +260,20 @@ fn the_name_is_found_in_what_it_says() {
     assert_eq!(named(line), Some("seasonal-deck-organisms-sf"));
     assert_eq!(named("ERR https://api.trycloudflare.com/tunnel: 500"), None);
     assert_eq!(named("INF Thank you for trying Cloudflare Tunnel."), None)
+}
+#[test]
+fn a_tunnel_that_is_gone_is_told_from_a_bad_connection() {
+    let refusal = |why| {
+        refused(&format!(
+            "ERR Register tunnel error from server side error=\"{why}\" connIndex=0"
+        ))
+    };
+    assert!(refusal("Failed to get tunnel"));
+    assert!(refusal("Unauthorized: Invalid tunnel secret"));
+    assert!(!refusal(
+        "there are no free edge addresses left to resolve to"
+    ));
+    assert!(!refused("ERR Failed to dial a quic connection"))
 }
 #[test]
 fn asks_for_an_address() {

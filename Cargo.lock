@@ -2123,6 +2123,7 @@ dependencies = [
  "anyhow",
  "ash",
  "axum",
+ "base64 0.22.1",
  "bytes",
  "ctrlc",
  "futures-util",

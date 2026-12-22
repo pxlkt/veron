@@ -113,6 +113,8 @@ pub enum Request {
     Launch(String),
     /// Show this folder, in whatever they have for that.
     Folder(String),
+    /// Show this page, in their browser.
+    Page(String),
     Sound {
         name: &'static str,
         pan: Option<f32>,
@@ -518,6 +520,8 @@ mod tests {
         assert_eq!(line(Request::Call(CallAction::Mute)), r#"{"call":"mute"}"#);
         let folder = Request::Folder("/a b".into());
         assert_eq!(line(folder), r#"{"folder":"/a b"}"#);
+        let page = Request::Page("https://a.b/?c".into());
+        assert_eq!(line(page), r#"{"page":"https://a.b/?c"}"#);
         assert_eq!(line(Request::Threads {}), r#"{"threads":{}}"#);
         assert_eq!(line(Request::Quit {}), r#"{"quit":{}}"#);
         assert_eq!(line(Request::Dictating(true)), r#"{"dictating":true}"#);

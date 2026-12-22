@@ -3,6 +3,7 @@
 //! it. This is what the interface knows of either: `status` says how things
 //! stand, and everything else follows from it. `ui/shell/lobby.rs` draws it.
 mod codec;
+pub mod domain;
 mod due;
 pub mod film;
 pub mod guest;
@@ -18,6 +19,7 @@ use crate::{
     avatar::{Avatar, Fetch, Look},
     dictation::captions,
 };
+use domain::Domain;
 use film::Quality;
 use hall::{Hall, Talk};
 use serde::{Deserialize, Serialize};
@@ -31,22 +33,40 @@ use std::{
 use voice::{Scene, Voice};
 use wire::{Body, Caption, HOST, Member, Room};
 
-/// Whether this could be the name of a tunnel.
+/// Whether this could be the name of a quick tunnel.
 fn is_code(text: &str) -> bool {
     let fine = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-';
     (1..=63).contains(&text.len()) && text.chars().all(fine)
 }
-/// The code in what someone pasted or typed: a code, or a whole address.
+/// Whether this could be a name under a domain of someone's own.
+fn is_host(text: &str) -> bool {
+    let fine = |v: &str| is_code(v) && !v.starts_with('-') && !v.ends_with('-');
+    let last = text.rsplit('.').next().unwrap_or_default();
+    // An address made of numbers is no name.
+    let named = last.contains(|c: char| c.is_ascii_lowercase());
+    text.len() <= 253 && text.contains('.') && named && text.split('.').all(fine)
+}
+/// The code in what someone pasted or typed: a code, or a whole address. A
+/// lobby under a domain of the host's own has all of its name for a code.
 pub fn code(text: &str) -> Option<String> {
     let text = text.trim().to_ascii_lowercase();
     let text = text.split_once("://").map_or(&*text, |v| v.1);
     let text = text.split(['/', '?', '#']).next()?;
-    let text = text.strip_suffix(tunnel::DOMAIN).unwrap_or(text);
-    is_code(text).then(|| text.into())
+    let code = text.strip_suffix(tunnel::DOMAIN).unwrap_or(text);
+    (is_code(code) || is_host(text)).then(|| code.into())
 }
-/// Where a browser finds the lobby with this code.
+/// The computer that has the lobby with this code.
+pub fn host(code: &str) -> String {
+    let domain = if code.contains('.') {
+        ""
+    } else {
+        tunnel::DOMAIN
+    };
+    format!("{code}{domain}")
+}
+/// Where a browser finds it.
 pub fn link(code: &str) -> String {
-    format!("https://{code}{}", tunnel::DOMAIN)
+    format!("https://{}", host(code))
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -58,6 +78,10 @@ pub struct Settings {
     pub muted: bool,
     /// Whether everyone reads what is said in our own lobby.
     pub captions: bool,
+    /// The host's own domain, if they ever picked one, and whether lobbies open
+    /// there rather than under a new name each time.
+    pub domain: Option<Domain>,
+    pub own: bool,
     #[serde(flatten)]
     pub quality: Quality,
 }
@@ -73,6 +97,8 @@ impl Default for Settings {
             password: String::new(),
             muted: false,
             captions: false,
+            domain: None,
+            own: false,
             quality: Quality::default(),
         }
     }
@@ -139,6 +165,9 @@ pub struct Lobby {
     /// What the host has chosen, for a guest.
     pub room: Option<Room>,
     pub others: Vec<Other>,
+    /// While they pick a domain, and where.
+    signing: Option<domain::SignIn>,
+    page: Option<String>,
     host: Option<Host>,
     guest: Option<guest::Link>,
     /// The lobby we are a guest in.
@@ -187,9 +216,32 @@ impl Lobby {
             _ => HOST,
         }
     }
+    /// The name our lobbies always have, unless they get a new one each time.
+    pub fn domain(&self) -> Option<&Domain> {
+        self.settings.domain.as_ref().filter(|_| self.settings.own)
+    }
+    /// Have them sign in to Cloudflare and pick a domain for our lobbies.
+    pub fn sign_in(&mut self) {
+        self.trouble = None;
+        self.give_up();
+        let old = self.settings.domain.clone();
+        let (program, folder) = (tunnel::program(), domain::folder());
+        self.signing = Some(domain::SignIn::start(program, folder, old))
+    }
+    pub fn give_up(&mut self) {
+        (self.signing, self.page) = (None, None)
+    }
+    pub fn signs_in(&self) -> bool {
+        self.signing.is_some()
+    }
+    /// The page to do that on, once there is one.
+    pub fn page(&self) -> Option<&str> {
+        self.page.as_deref()
+    }
     /// Open one, with the room like this and the host in this seat.
     pub fn open(&mut self, room: Room, seat: usize) {
         self.leave();
+        self.give_up();
         let hall = Hall::new(&self.settings.name, &self.settings.password, room, seat);
         let server = server::Server::start(hall.clone(), &crate::files::at("web/dist"));
         let started = server.and_then(|server| {
@@ -197,7 +249,10 @@ impl Lobby {
             if self.local {
                 return Ok((None, server));
             }
-            Ok((Some(tunnel::Tunnel::open(server.port)?), server))
+            Ok((
+                Some(tunnel::Tunnel::open(server.port, self.domain())?),
+                server,
+            ))
         });
         match started {
             Ok((tunnel, server)) => {
@@ -315,12 +370,27 @@ impl Lobby {
     /// Hear what has happened since the last frame.
     pub fn poll(&mut self) {
         let mut bodies = None;
+        while let Some(told) = self.signing.as_ref().and_then(domain::SignIn::told) {
+            match told {
+                domain::Told::Page(url) => self.page = Some(url),
+                domain::Told::Done(domain) => {
+                    self.give_up();
+                    (self.settings.domain, self.settings.own) = (Some(domain), true);
+                    self.save()
+                }
+                domain::Told::Failed(why) => {
+                    self.give_up();
+                    self.trouble = Some(why)
+                }
+            }
+        }
         if let Some(host) = &self.host {
             let hall = host.hall.clone();
             while let Some(told) = self.tunnel().and_then(tunnel::Tunnel::told) {
                 match told {
                     tunnel::Told::Late => self.status = Status::Late,
                     tunnel::Told::Open(code) => self.status = Status::Hosting(code),
+                    tunnel::Told::Gone => self.over("Cloudflare lost your domain. Pick it again."),
                     tunnel::Told::Closed(_) => self.over("Cloudflare gave no tunnel"),
                 }
             }
@@ -542,10 +612,25 @@ mod tests {
         ] {
             assert_eq!(code(text), "seasonal-deck-organisms-sf", "{text}")
         }
-        for text in ["", "two words", "https://example.com/", "a.b", "é"] {
+        for text in ["veron.my-site.com", "https://Veron.My-Site.com/?a#b"] {
+            assert_eq!(code(text), "veron.my-site.com", "{text}")
+        }
+        for text in [
+            "",
+            "two words",
+            "é",
+            "a..b",
+            ".com",
+            "-a.b",
+            "a.b:80",
+            "10.0.0.1",
+        ] {
             assert_eq!(code(text), "", "{text}")
         }
-        assert_eq!(code(&link("a-b")), "a-b")
+        for text in ["a-b", "a.b"] {
+            assert_eq!(super::code(&link(text)).as_deref(), Some(text))
+        }
+        assert_eq!(link("a.b"), "https://a.b")
     }
     #[test]
     fn settings_are_one_flat_file() {

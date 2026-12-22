@@ -146,10 +146,13 @@ export function voice({ time, held, opus }: Said): Uint8Array<ArrayBuffer> {
 /** What a tunnel is named with: this many words, with dashes between. */
 export const WORDS = 4;
 const DOMAIN = ".trycloudflare.com";
-/** The code in what someone pasted or typed: a code, or a whole address. */
+/** The code in what someone pasted or typed: a code, or a whole address. A lobby
+ *  under a domain of the host's own has all of its name for a code. */
 export function codeIn(text: string): string | null {
   const [host = ""] = text.trim().toLowerCase().replace(/^.*:\/\//, "").split(/[/?#]/);
   const code = host.endsWith(DOMAIN) ? host.slice(0, -DOMAIN.length) : host;
-  return /^[a-z0-9-]{1,63}$/.test(code) ? code : null;
+  const label = "[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?";
+  const own = host.length <= 253 && new RegExp(`^(${label}\\.)+(?=[^.]*[a-z])${label}$`).test(host);
+  return own || /^[a-z0-9-]{1,63}$/.test(code) ? code : null;
 }
-export const link = (code: string) => `https://${code}${DOMAIN}/`;
+export const link = (code: string) => `https://${code}${code.includes(".") ? "" : DOMAIN}/`;

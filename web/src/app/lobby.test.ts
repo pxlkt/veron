@@ -3,7 +3,7 @@ import { expect, test } from "bun:test";
 import { RELAXED } from "../avatar/figure.ts";
 import { type Matrix, type Point, Pose, aimed } from "../ui/geom.ts";
 import { NOBODY } from "../ui/shell/tags.ts";
-import { body, codeIn, read, voice } from "./wire.ts";
+import { body, codeIn, link, read, voice } from "./wire.ts";
 
 const near = (a: Point, b: Point) => a.forEach((v, i) => expect(v).toBeCloseTo(b[i]!, 4));
 test("a body comes back as it was sent", () => {
@@ -43,7 +43,11 @@ test("a code is found in whatever was pasted", () => {
   const code = "seasonal-deck-organisms-sf";
   for (const text of [code, ` ${code.toUpperCase()}\n`, `https://${code}.trycloudflare.com/?a#b`])
     expect(codeIn(text)).toBe(code);
-  for (const text of ["", "two words", "https://example.com/"]) expect(codeIn(text)).toBeNull();
+  for (const text of ["veron.my-site.com", "https://Veron.My-Site.com/?a#b"])
+    expect(codeIn(text)).toBe("veron.my-site.com");
+  for (const text of ["", "two words", "a..b", ".com", "-a.b", "a.b:80", "10.0.0.1"])
+    expect(codeIn(text)).toBeNull();
+  for (const text of ["a-b", "a.b"]) expect(codeIn(link(text))).toBe(text);
 });
 test("what someone says comes back with when they said it", () => {
   // The host puts whose it is before it.

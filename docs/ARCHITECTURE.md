@@ -713,7 +713,7 @@ others and has none of its own.
 
 Friends watch the theater screen together (src/lobby). The host's veron is the
 server, and nothing else is: it listens on 127.0.0.1 alone, and a Cloudflare
-quick tunnel, which `cloudflared` opens without an account, makes that
+quick tunnel, which `cloudflared` opens without an account, usually makes that
 reachable. The code friends type is the tunnel's name without its
 `.trycloudflare.com`.
 
@@ -783,6 +783,16 @@ reachable. The code friends type is the tunnel's name without its
   once Cloudflare's own nameservers all know it, 3 to 15 seconds in. On some
   days that takes them minutes. The menu says so, and veron keeps waiting: the
   name does come, and another tunnel would wait as long again.
+- **A domain of the host's own** (domain.rs), under **Address** in the menu, gives
+  every lobby the same link and none of that wait. They sign in to Cloudflare
+  in their browser and pick a domain, once. `cloudflared` then makes a tunnel
+  and has `veron.` under that domain lead to it, or `veron-` and a number if that
+  is taken: what is there already is never replaced. It runs in a home of its
+  own, so the user's `~/.cloudflared` is neither read nor changed. What it signed
+  in with is deleted, and only the key to that tunnel stays, in
+  `~/.local/share/veron/cloudflare`. Picking another domain deletes the old
+  tunnel if it is in the same account, but its name stays in that domain's DNS.
+  The code of such a lobby is its whole name.
 - **Guests in veron** (guest.rs) get the film as a window of veron's own
   (player.rs) that goes straight to theater. The graphics card decodes it, and
   its pictures reach the compositor without being copied. Their room follows the
@@ -819,7 +829,8 @@ reachable. The code friends type is the tunnel's name without its
 - **Cameras** of others are a circle with whose it is over it. A `Body` has the camera's pose after the hands, if there is one, under a
   bit of its own.
 
-Name, password, quality, microphone and captions are in `~/.config/veron/lobby.json`.
+Name, password, address, quality, microphone and captions are in
+`~/.config/veron/lobby.json`.
 Password, quality and captions are under **Host Settings**, beside Change Seat,
 which opens with the code when a lobby does.
 

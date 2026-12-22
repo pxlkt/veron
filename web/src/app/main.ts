@@ -349,30 +349,41 @@ menu.addEventListener("click", () => {
   // The keys are the page's again.
   menu.blur();
 });
-/** One box for each word: space goes on to the next. */
+/** One box for each word: space goes on to the next. A lobby under a domain of
+ *  the host's own is typed in the first. */
+const dotted = (text: string) => text.includes(".");
 for (const [i, box] of words.entries()) {
   const to = (i: number) => words[Math.min(Math.max(i, 0), words.length - 1)]!.focus();
   box.addEventListener("keydown", (e) => {
     if (e.key === "Backspace" && !box.value) to(i - 1);
-    else if (e.key === " " || e.key === "-") {
+    else if (e.key === " " || (e.key === "-" && !dotted(box.value))) {
       if (box.value) to(i + 1);
     } else return;
     e.preventDefault();
   });
   box.addEventListener("input", () => {
     // Touch keyboards say what was typed only here.
-    const [typed = "", ...more] = box.value.toLowerCase().split(/[ -]/);
+    const [typed = "", ...more] = box.value.toLowerCase().split(dotted(box.value) ? " " : /[ -]/);
     box.value = typed;
+    need();
     if (more.length && typed) to(i + 1);
   });
   box.addEventListener("paste", (e) => {
-    const parts = codeIn(e.clipboardData?.getData("text") ?? "")?.split("-");
-    if (!parts || parts.length < 2) return;
+    const pasted = codeIn(e.clipboardData?.getData("text") ?? "");
+    if (!pasted) return;
+    const parts = dotted(pasted) ? [pasted] : pasted.split("-");
+    if (parts.length < 2 && !dotted(pasted)) return;
     e.preventDefault();
     for (const [i, word] of words.entries())
       word.value = i < words.length - 1 ? (parts[i] ?? "") : parts.slice(i).join("-");
-    to(parts.length);
+    need();
+    to(dotted(pasted) ? 0 : parts.length);
   });
+}
+/** Codes have three words or four. */
+function need(): void {
+  const own = words.some((w) => dotted(w.value));
+  for (const word of words.slice(1, 3)) word.required = !own;
 }
 code.addEventListener("submit", (e) => {
   e.preventDefault();

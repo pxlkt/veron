@@ -38,6 +38,8 @@ const FOOT: f32 = HEIGHT - EDGE - LAST;
 const COPIED: f32 = 1.6;
 /// Codes longer than this take two lines.
 const LINE: usize = 18;
+/// What an address is that Cloudflare makes up each time.
+const QUICK: &str = "Quick link";
 /// People stand below each other, and in two columns if they are more than
 /// there are rows. That is room for all that a lobby holds.
 const ROWS: usize = 6;
@@ -82,6 +84,15 @@ pub enum Act {
     Paste,
     Copy,
     Host,
+    /// Go to where the lobby's address is chosen, or back from there.
+    Address,
+    /// Have it be our own, or a new one each time.
+    Own(bool),
+    /// Pick a domain at Cloudflare, or do not after all.
+    SignIn,
+    GiveUp,
+    /// Copy where to do that.
+    CopyPage,
     /// Close our lobby, or leave someone else's.
     Leave,
     Taller(i32),
@@ -140,6 +151,10 @@ pub struct State {
     at: usize,
     /// The lobby being joined.
     code: String,
+    /// Whether the lobby's address is being chosen, and the page for that has
+    /// been opened.
+    address: bool,
+    opened: bool,
     pasted: Option<mpsc::Receiver<String>>,
     copied: Option<f32>,
     /// The film's window, once theater has it.
@@ -188,9 +203,35 @@ impl State {
             _ => {}
         }
     }
+    /// The words so far, as one.
+    fn typed(&self) -> String {
+        let last = self.words.iter().rposition(|w| !w.is_empty());
+        self.words[..=last.unwrap_or(0).max(self.at)].join("-")
+    }
+    /// A name under a domain of someone's own is in one piece.
+    fn dotted(&self) -> bool {
+        self.words[0].contains('.')
+    }
     /// The same, for a code. Space goes on to the next word, and rubbing out
     /// goes back to the one before.
     fn spell(&mut self, b: Btn) {
+        if b == Btn::Key('.') || self.dotted() {
+            let mut text = self.typed();
+            match b {
+                Btn::Code(keyboard::BACKSPACE) => {
+                    text.pop();
+                }
+                Btn::Key(c) if c.is_ascii_alphanumeric() || ".-".contains(c) => {
+                    text.push(c.to_ascii_lowercase())
+                }
+                _ => {}
+            }
+            self.fill(&text);
+            // Rubbed out up to its dot, it goes on where it ends.
+            let typed = self.words.iter().rposition(|w| !w.is_empty());
+            self.at = typed.unwrap_or(0);
+            return;
+        }
         let word = &mut self.words[self.at];
         let next = (self.at + 1).min(WORDS - 1);
         match b {
@@ -208,14 +249,16 @@ impl State {
     }
     /// Put a whole code in the words' places.
     fn fill(&mut self, code: &str) {
-        let mut words = code.splitn(WORDS, '-');
+        let most = if code.contains('.') { 1 } else { WORDS };
+        let mut words = code.splitn(most, '-');
         self.words = std::array::from_fn(|_| words.next().unwrap_or_default().into());
         let typed = self.words.iter().take_while(|w| !w.is_empty()).count();
-        self.at = typed.min(WORDS - 1)
+        self.at = typed.min(most - 1)
     }
     /// Whether what was typed will do.
     fn fine(&self) -> bool {
         match self.field {
+            Some(Field::Code) if self.dotted() => lobby::code(&self.typed()).is_some(),
             Some(Field::Code) => {
                 // No name is this short, and none has a gap in it.
                 let typed = self.words.iter().take_while(|w| !w.is_empty()).count();
@@ -303,11 +346,8 @@ pub fn click(r: &mut Registry, act: Act) {
         Act::Back => m.field = None,
         Act::Copy => {
             if let lobby::Status::Hosting(code) = &m.link.status {
-                let link = lobby::link(code).into_bytes();
-                let text = ["text/plain;charset=utf-8", "text/plain", "UTF8_STRING"];
-                m.copied = Some(now);
-                let contents = text.map(|v| (v.into(), link.clone().into())).into();
-                r.command(Command::Copy(contents))
+                let link = lobby::link(code);
+                copy(r, link)
             }
         }
         Act::Paste => {
@@ -315,7 +355,25 @@ pub fn click(r: &mut Registry, act: Act) {
             m.pasted = Some(pasted);
             r.command(Command::Paste(give))
         }
-        Act::Host => m.link.open(s.theater.room(), s.theater.seat()),
+        Act::Host => {
+            m.address = false;
+            m.link.open(s.theater.room(), s.theater.seat())
+        }
+        Act::Address => m.address = !m.address,
+        Act::Own(own) => {
+            m.link.settings.own = own;
+            m.link.save()
+        }
+        Act::SignIn => {
+            m.opened = false;
+            m.link.sign_in()
+        }
+        Act::GiveUp => m.link.give_up(),
+        Act::CopyPage => {
+            if let Some(page) = m.link.page().map(String::from) {
+                copy(r, page)
+            }
+        }
         Act::Leave => {
             let guest = m.link.guest();
             m.link.leave();
@@ -380,6 +438,13 @@ pub fn click(r: &mut Registry, act: Act) {
         }
     }
 }
+fn copy(r: &mut Registry, link: String) {
+    let link = link.into_bytes();
+    let text = ["text/plain;charset=utf-8", "text/plain", "UTF8_STRING"];
+    r.desktop.shell.lobby.copied = Some(r.desktop.now);
+    let contents = text.map(|v| (v.into(), link.clone().into())).into();
+    r.command(Command::Copy(contents))
+}
 /// The lobby we were in is over: theater ends with its film.
 fn end(r: &mut Registry) {
     let film = r.desktop.shell.lobby.film.take();
@@ -431,6 +496,12 @@ pub fn update(r: &mut Registry, since: f32) {
     let s = &mut d.shell;
     let was = s.lobby.link.guest();
     s.lobby.link.poll();
+    if !s.lobby.opened
+        && let Some(page) = s.lobby.link.page()
+    {
+        s.send(services::Request::Page(page.into()));
+        s.lobby.opened = true
+    }
     let hosts = s.lobby.hosting().is_some();
     if hosts && !std::mem::replace(&mut s.lobby.hosted, hosts) {
         // The code is there, for them to give to others.
@@ -656,6 +727,9 @@ pub fn card(c: &mut Canvas, m: &State, dressing: &dressing::State, x: f32) {
     if let Some(member) = m.link.members.iter().find(|p| Some(p.id) == m.who) {
         return person(c, m, member, dressing, left);
     }
+    if m.address && m.link.status == lobby::Status::Off {
+        return address(c, m, left);
+    }
     let title = match m.link.status {
         lobby::Status::Hosting(_) | lobby::Status::Watching(_) => "People here",
         _ => "Watch together",
@@ -729,14 +803,20 @@ fn menu(c: &mut Canvas, m: &State, left: f32) {
         0 => "None".into(),
         n => "•".repeat(n.min(12)),
     };
-    for (i, (label, value, field)) in [
-        ("Name", settings.name.clone(), Field::Name),
-        ("Password", password, Field::Password),
+    let address = match m.link.domain() {
+        _ if m.link.signs_in() => "Picking a domain…".into(),
+        Some(domain) => domain.host.clone(),
+        None => QUICK.into(),
+    };
+    for (i, (label, value, act)) in [
+        ("Name", settings.name.clone(), Act::Type(Field::Name)),
+        ("Password", password, Act::Type(Field::Password)),
+        ("Address", address, Act::Address),
     ]
     .into_iter()
     .enumerate()
     {
-        let r = [left, 52. + i as f32 * 52., INNER, 46.];
+        let r = [left, 44. + i as f32 * 43., INNER, 38.];
         c.fill(r, BUTTON_RADIUS, HI);
         c.line([left + 14., r[1], 80., r[3]], label, 13., Ink::Dim);
         c.line(
@@ -745,13 +825,76 @@ fn menu(c: &mut Canvas, m: &State, left: f32) {
             14.5,
             Ink::Bright,
         );
-        c.hit(r, BUTTON_RADIUS, Btn::Lobby(Act::Type(field)))
+        c.hit(r, BUTTON_RADIUS, Btn::Lobby(act))
     }
     if let Some(trouble) = &m.link.trouble {
-        c.label([left, 160., INNER, 26.], &**trouble, 12.5, Ink::Dim)
+        c.label([left, 169., INNER, 22.], &**trouble, 12.5, Ink::Dim)
     }
     c.primary([left, 192., INNER, 48.], "Host", Btn::Lobby(Act::Host));
     join(c)
+}
+/// Where our lobbies are found: under a new name each time, or always the same
+/// one, under a domain of our own.
+fn address(c: &mut Canvas, m: &State, left: f32) {
+    let back = [left - 4., 10., 30., 30.];
+    c.glyph(Glyph::Left, back, 24., Ink::Bright);
+    c.hit(back, 10., Btn::Lobby(Act::Address));
+    let title = "Your lobby's address";
+    c.line([left + 32., 10., INNER - 32., 30.], title, 16., Ink::Bright);
+    let last = [left, FOOT, INNER, LAST];
+    if m.link.signs_in() {
+        let lines = match m.link.page() {
+            Some(_) => [
+                "Pick a domain in your browser.",
+                "If you see no page, copy its link.",
+            ],
+            None => ["Asking Cloudflare…", ""],
+        };
+        for (i, line) in lines.into_iter().enumerate() {
+            let r = [left, 112. + 24. * i as f32, INNER, 22.];
+            c.label(r, line, 14., Ink::Dim)
+        }
+        if m.link.page().is_some() {
+            let label = if m.copied.is_some() {
+                "Copied"
+            } else {
+                "Copy link"
+            };
+            let r = [left, FOOT - 48., INNER, LAST];
+            c.button(r, label, Btn::Lobby(Act::CopyPage))
+        }
+        return c.button(last, "Cancel", Btn::Lobby(Act::GiveUp));
+    }
+    let settings = &m.link.settings;
+    let note = match settings.password.len() {
+        0 => "Easy to guess, so set a password",
+        _ => "Always the same link",
+    };
+    let own = settings.domain.as_ref().map(|v| (&*v.host, note, true));
+    let all = [Some((QUICK, "A new one each time", false)), own];
+    for (i, (name, note, own)) in all.into_iter().flatten().enumerate() {
+        let r = [left, 52. + i as f32 * 64., INNER, 56.];
+        let on = m.link.domain().is_some() == own;
+        c.fill(r, BUTTON_RADIUS, if on { WHITE } else { HI });
+        let inks = if on {
+            [Ink::Dark; 2]
+        } else {
+            [Ink::Bright, Ink::Dim]
+        };
+        let line = |y: f32, h: f32| [left + 14., r[1] + y, INNER - 28., h];
+        c.line(line(9., 20.), name, 14.5, inks[0]);
+        c.line(line(29., 18.), note, 12., inks[1]);
+        c.hit(r, BUTTON_RADIUS, Btn::Lobby(Act::Own(own)))
+    }
+    if let Some(trouble) = &m.link.trouble {
+        let r = [left, FOOT - 34., INNER, 24.];
+        c.label(r, &**trouble, 12.5, Ink::Dim)
+    }
+    let label = match &settings.domain {
+        Some(_) => "Pick another domain",
+        None => "Use your own domain",
+    };
+    c.button(last, label, Btn::Lobby(Act::SignIn))
 }
 /// A long code, on two lines of about the same length.
 fn halves(code: &str) -> [&str; 2] {
@@ -759,7 +902,7 @@ fn halves(code: &str) -> [&str; 2] {
         return [code, ""];
     }
     let middle = code.len() / 2;
-    let breaks = code.match_indices('-').map(|(i, _)| i + 1);
+    let breaks = code.match_indices(['-', '.']).map(|(i, _)| i + 1);
     let at = breaks.min_by_key(|i| i.abs_diff(middle)).unwrap_or(middle);
     let (a, b) = code.split_at(at);
     [a, b]
@@ -973,6 +1116,13 @@ pub fn typing(m: &State) -> Canvas {
     }
     let paste = Btn::Lobby(Act::Paste);
     c.button([w - 148., 14., 38., 38.], Glyph::Paste, paste);
+    if m.dotted() {
+        let r = [14., 66., w - 28., 62.];
+        c.fill(r, 14., HI);
+        c.outline(r, 14., 2., WHITE);
+        c.text(r, end_of(&m.typed()), 18.);
+        return c;
+    }
     let wide = (w - 28. - (WORDS - 1) as f32 * DASH) / WORDS as f32;
     for (i, word) in m.words.iter().enumerate() {
         let r = [14. + i as f32 * (wide + DASH), 66., wide, 62.];
@@ -1024,6 +1174,30 @@ mod tests {
         // Rubbing out goes back through the words.
         press(&mut m, "<<<<<");
         assert_eq!((m.at, &*m.words[2]), (2, "organism"));
+    }
+    #[test]
+    fn a_domain_is_typed_in_one_piece() {
+        let mut m = typed("Veron.my");
+        assert!(m.dotted() && m.fine());
+        press(&mut m, "-site.");
+        assert!(!m.fine());
+        press(&mut m, "com");
+        assert_eq!((&*m.typed(), m.fine()), ("veron.my-site.com", true));
+        // The dash may come before the dot.
+        let mut m = typed("my-site.com");
+        assert_eq!(&*m.typed(), "my-site.com");
+        // Without its dot it is words again.
+        press(&mut m, "<<<<");
+        assert_eq!(
+            (m.at, &m.words[..2]),
+            (1, &["my".into(), "site".into()][..])
+        );
+        press(&mut m, " x");
+        assert_eq!((m.at, m.typed(), m.fine()), (2, "my-site-x".into(), true));
+        m.fill("veron.my-site.com");
+        assert!(m.fine());
+        m.fill("a-b-c");
+        assert!(!m.dotted())
     }
     #[test]
     fn a_code_has_three_words_or_four_and_no_gap() {
