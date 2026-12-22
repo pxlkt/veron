@@ -8,7 +8,9 @@
     "build": "tsc --noEmit && vite build",
     "check": "tsc --noEmit && bun test",
     "parity": "bun scripts/sync.ts && bun scripts/parity.ts",
-    "bench": "bun scripts/bench.ts"
+    "bench": "bun scripts/bench.ts",
+    "land": "bun scripts/land.ts",
+    "rooms": "uv run --no-project ../scripts/small.py"
   },
   "dependencies": {
     "marked": "^18.4.2"

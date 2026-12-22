@@ -1,16 +1,21 @@
 //! One building, in metres. The deck faces -Z. Behind the sliding doors
 //! (z = FRONT), the living room occupies x = -7..2 and the bedroom 2..7,
-//! both extending to z = 11. Keep all plans, screens and eyes in this frame.
+//! both extending to z = 11. All of it is one world that can be walked through:
+//! two of the doors stand open, and so does the one between the rooms.
 use super::*;
 mod interior;
-pub(super) use interior::{TV, bedroom, canopy, living};
+#[cfg(test)]
 use std::f32::consts::TAU;
 const FLOOR: f32 = -1.;
 const EDGE: f32 = 7.;
 const RAIL: f32 = -5.;
 const FRONT: f32 = 4.;
 const DIVIDER: f32 = 2.;
-pub(super) const SCREEN: Screen = Screen {
+/// Where the sliding doors stand open, from one post to another.
+const OPEN: [[f32; 2]; 2] = [[-3., -1.], [3., 5.]];
+/// The way from the living room into the bedroom, along z.
+const PASSAGE: [f32; 2] = [5.12, 6.38];
+const SCREEN: Screen = Screen {
     center: [0., 1.12, -4.8],
     half: [3.48, 3.48 * 9. / 16.],
     angles: [0.; 3],
@@ -21,61 +26,123 @@ const HEAD: f32 = 0.44;
 /// A lounger stands this far back from the eyes of whoever lies in it, which
 /// leaves room for their head well before its rest.
 const BEHIND: f32 = 0.42;
+/// Plants on either side of the deck, and how high they grow.
+const PLANTS: [[f32; 3]; 3] = [[5.66, -4.05, 1.37], [6.02, 2.79, 2.27], [4.95, 3.09, 1.21]];
+const DECK: usize = 0;
+const LIVING: usize = 1;
+const BED: usize = 2;
+fn deck_seats() -> impl Iterator<Item = Seat> {
+    (-1..=1).map(|i| {
+        let x = i as f32 * 2.35;
+        let w = WIDTH / 2.;
+        Seat {
+            part: DECK,
+            row: 'A',
+            number: (i + 2) as u8,
+            eye: [x, 0., 0.],
+            rest: Rest {
+                cushion: 0.48,
+                hips: 0.4,
+                feet: 0.48,
+                lying: true,
+            },
+            shape: [
+                [x - w, -FOOT],
+                [x + w, -FOOT],
+                [x + w, 0.],
+                [x + w - 0.08, HEAD],
+                [x - w + 0.08, HEAD],
+                [x - w, 0.],
+            ]
+            .map(|[x, z]| [x, BEHIND + z])
+            .to_vec(),
+        }
+    })
+}
 pub(super) fn plan() -> Plan {
-    let seats = (-1..=1)
-        .map(|i| {
-            let x = i as f32 * 2.35;
-            let w = WIDTH / 2.;
-            Seat {
-                row: 'A',
-                number: (i + 2) as u8,
-                eye: [x, 0., 0.],
-                rest: Rest {
-                    cushion: 0.48,
-                    hips: 0.4,
-                    feet: 0.48,
-                    lying: true,
-                },
-                shape: [
-                    [x - w, -FOOT],
-                    [x + w, -FOOT],
-                    [x + w, 0.],
-                    [x + w - 0.08, HEAD],
-                    [x - w + 0.08, HEAD],
-                    [x - w, 0.],
-                ]
-                .map(|[x, z]| [x, BEHIND + z])
-                .to_vec(),
-            }
-        })
-        .collect();
     let w = SCREEN.half[0] + 0.06;
-    Plan {
-        seats,
-        home: 1,
-        outline: vec![[-EDGE, RAIL], [EDGE, RAIL], [EDGE, FRONT], [-EDGE, FRONT]],
+    let far = ALL[1][0];
+    let deck = Part {
+        label: Some(("Deck", [0., 2.5])),
+        screen: SCREEN,
+        level: false,
         stage: vec![[-w, RAIL], [w, RAIL], [w, -4.7], [-w, -4.7]],
-        floors: vec![[0., FLOOR]],
+        across: SCREEN.across(),
+        area: [[-far; 2], [far, FRONT]],
+    };
+    let [front, back] = PASSAGE;
+    let [[a, b], [c, d]] = OPEN;
+    Plan {
+        outline: vec![
+            [-EDGE, RAIL],
+            [EDGE, RAIL],
+            [EDGE, interior::BACK],
+            [-EDGE, interior::BACK],
+        ],
+        inside: vec![
+            [[-EDGE, FRONT], [a, FRONT]],
+            [[b, FRONT], [c, FRONT]],
+            [[d, FRONT], [EDGE, FRONT]],
+            [[DIVIDER, FRONT], [DIVIDER, front]],
+            [[DIVIDER, back], [DIVIDER, interior::BACK]],
+        ],
+        parts: vec![deck, interior::living(), interior::bedroom()],
+        seats: deck_seats().chain(interior::seats()).collect(),
+        home: 1,
+        ground: ground(),
     }
 }
-pub(super) fn build(b: &mut Builder, world: World) {
-    for seat in &World::Deck.plan().seats {
-        let start = b.indices.len() as u32;
-        lounge(b, seat.eye[0]);
-        if world == World::Deck {
-            b.chairs.push(start..b.indices.len() as u32)
+/// Round something in the middle at `[x, z]`, so far to either side.
+fn around([x, z]: [f32; 2], [w, d]: [f32; 2]) -> Area {
+    [[x - w, z - d], [x + w, z + d]]
+}
+fn ground() -> Ground {
+    let (rail, side) = (RAIL + 0.1, EDGE - 0.42);
+    let w = SCREEN.half[0] + 0.06;
+    let mut walls = vec![
+        [[-9., -9.], [9., rail]],
+        [[-9., -9.], [-side, FRONT]],
+        [[side, -9.], [9., FRONT]],
+        [[-w, -9.], [w, SCREEN.center[2] + 0.02]],
+    ];
+    for x in deck_seats().map(|s| s.eye[0]) {
+        walls.push(around([x, BEHIND - 0.65], [0.55, 1.12]))
+    }
+    for side in [-1., 1.] {
+        walls.push(around([side * 1.175, -0.47], [0.34; 2]));
+        for [x, z] in PLANTS.map(|[x, z, _]| [side * x, z]) {
+            walls.push(around([x, z], [0.38; 2]))
         }
     }
-    interior::build(b, world);
-    if world == World::Deck {
-        deck_screen(b);
+    // The glass, but for the doors that stand open, and the posts.
+    let [[a, b], [c, d]] = OPEN;
+    for [from, to] in [[-9., a], [b, c], [d, 9.]] {
+        walls.push([[from, FRONT - 0.18], [to, FRONT + 0.06]])
     }
+    walls.push(around([DIVIDER, FRONT - 0.17], [0.24, 0.28]));
+    walls.extend(interior::walls());
+    Ground {
+        floors: vec![([[-9.; 2], [9., 12.]], FLOOR)],
+        walls,
+        round: None,
+    }
+}
+#[cfg(test)]
+pub(super) fn build(b: &mut Builder, plan: &Plan) {
+    for seat in plan.seats.iter().filter(|s| s.part == DECK) {
+        let start = b.indices.len() as u32;
+        lounge(b, seat.eye[0]);
+        b.chairs.push(start..b.indices.len() as u32)
+    }
+    interior::build(b, plan);
+    deck_screen(b);
     terrace(b);
     facade(b);
     // Continue the slab into the tower below the parapet.
     b.block(Tower, [0., -53.15, 3.], [13.72, 103.9, 15.7]);
     skyline(b);
 }
+#[cfg(test)]
 fn lounge(b: &mut Builder, x: f32) {
     for side in [-1., 1.] {
         let a = x + side * (WIDTH / 2. - 0.04);
@@ -133,6 +200,7 @@ fn lounge(b: &mut Builder, x: f32) {
         0.5,
     );
 }
+#[cfg(test)]
 fn drum(b: &mut Builder, m: Material, [x, y, z]: Point, r: f32, h: f32) {
     b.grid(m, [32, 3], |i, j| {
         let (s, c) = (i as f32 * TAU / 32.).sin_cos();
@@ -144,6 +212,7 @@ fn drum(b: &mut Builder, m: Material, [x, y, z]: Point, r: f32, h: f32) {
         )
     });
 }
+#[cfg(test)]
 fn lantern(b: &mut Builder, x: f32, y: f32, z: f32) {
     drum(b, Metal, [x, y, z], 0.104, 0.036);
     drum(b, Led, [x, y + 0.036, z], 0.076, 0.20);
@@ -161,9 +230,10 @@ fn lantern(b: &mut Builder, x: f32, y: f32, z: f32) {
     }
 }
 // Broad folded leaves, growing in a spiral with an arch along the midrib.
+#[cfg(test)]
 fn plant(b: &mut Builder, x: f32, z: f32, height: f32) {
     drum(b, Stone, [x, FLOOR, z], 0.41, 0.61);
-    drum(b, Metal, [x, -0.39, z], 0.37, 0.02);
+    drum(b, Soil, [x, -0.39, z], 0.37, 0.02);
     for k in 0..37 {
         let (s, c) = (k as f32 * 2.4 + x).sin_cos();
         let a = k as f32 / 37.;
@@ -184,6 +254,7 @@ fn plant(b: &mut Builder, x: f32, z: f32, height: f32) {
         });
     }
 }
+#[cfg(test)]
 fn deck_screen(b: &mut Builder) {
     let [_, y, z] = SCREEN.center;
     let [w, h] = SCREEN.half;
@@ -196,6 +267,7 @@ fn deck_screen(b: &mut Builder) {
         b.block(Metal, [side * 2.9, -0.88, z - 0.08], [0.095, 0.24, 0.12]);
     }
 }
+#[cfg(test)]
 fn terrace(b: &mut Builder) {
     b.block(
         Teak,
@@ -209,7 +281,7 @@ fn terrace(b: &mut Builder) {
         drum(b, Metal, [x, -0.554, -0.47], 0.31, 0.032);
         drum(b, Stone, [x, -0.52, -0.47], 0.36, 0.055);
         lantern(b, x, -0.465, -0.47);
-        for (x, z, h) in [(5.66, -4.05, 1.37), (6.02, 2.79, 2.27), (4.95, 3.09, 1.21)] {
+        for [x, z, h] in PLANTS {
             plant(b, side * x, z, h);
         }
         for z in [-3.5, -0.5, 2.5] {
@@ -242,6 +314,7 @@ fn terrace(b: &mut Builder) {
         }
     }
 }
+#[cfg(test)]
 fn facade(b: &mut Builder) {
     b.block(Stone, [0., 2.72, 6.5], [14.8, 0.38, 10.]);
     b.block(Slats, [0., 2.5, 6.5], [14.4, 0.07, 9.7]);
@@ -252,22 +325,56 @@ fn facade(b: &mut Builder) {
         b.block(Slats, [x, 0.73, FRONT - 0.39], [0.37, 3.46, 0.06]);
         b.block(Led, [x, 0.88, FRONT - 0.43], [0.045, 1.23, 0.04]);
     }
+    // The doors' lower rail is let into the floor where they stand open.
+    let door = 1.98;
     for i in -7..=7 {
         let x = i as f32;
-        b.block(Metal, [x, 0.72, FRONT - 0.04], [0.046, 3.44, 0.07]);
+        // The post between two doors that have slid aside went with them.
+        let gone = OPEN.iter().any(|[a, b]| *a < x && x < *b);
+        let (low, high) = (if gone { door } else { FLOOR }, 2.44);
+        b.block(
+            Metal,
+            [x, (low + high) / 2., FRONT - 0.04],
+            [0.046, high - low, 0.07],
+        );
         if i % 2 == 0 {
             drum(b, Led, [x, 2.44, 2.8], 0.078, 0.04);
         }
     }
-    for x in [-2.09, -1.91, 3.91, 4.09] {
-        b.block(Metal, [x, 0.24, FRONT - 0.12], [0.031, 0.67, 0.05]);
-    }
-    for y in [-0.96, 1.98, 2.4] {
+    for y in [door, 2.4] {
         b.block(Metal, [0., y, FRONT - 0.066], [14., 0.063, 0.052]);
+    }
+    let [[a, z], [c, d]] = OPEN;
+    for [from, to] in [[-EDGE, a], [z, c], [d, EDGE]] {
+        let (x, wide) = ((from + to) / 2., to - from);
+        b.block(Metal, [x, -0.96, FRONT - 0.066], [wide, 0.063, 0.052]);
+    }
+    for [from, to] in OPEN {
+        let (x, wide) = ((from + to) / 2., to - from);
+        b.block(Metal, [x, -0.999, FRONT - 0.04], [wide, 0.012, 0.11]);
+        // Each door stands before the pane beside it, a pull at its edge.
+        for (side, edge) in [(-1., from), (1., to)] {
+            for x in [edge + side * 0.024, edge + side * 0.976] {
+                b.block(Metal, [x, 0.5, FRONT - 0.115], [0.048, 2.94, 0.04]);
+            }
+            for y in [-0.955, 1.95] {
+                b.block(
+                    Metal,
+                    [edge + side * 0.5, y, FRONT - 0.115],
+                    [1., 0.05, 0.04],
+                );
+            }
+            b.block(
+                Metal,
+                [edge + side * 0.09, 0.24, FRONT - 0.16],
+                [0.031, 0.67, 0.05],
+            );
+        }
     }
 }
 // A waterfront with several streets of towers. Each building has its
 // own seed for the glazing, floor spacing and pattern of occupied offices.
+#[cfg(test)]
 fn skyline(b: &mut Builder) {
     let mut seed = 71u32;
     let mut rand = || {

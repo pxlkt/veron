@@ -1884,7 +1884,7 @@ mod tests {
         pass(&mut r, Some(Panel::Theater), "theater", 7000)?;
         click(
             &mut r,
-            Btn::Scene(theater::Scene::Room(crate::environment::World::Deck)),
+            Btn::Scene(theater::Scene::Room(crate::environment::World::Penthouse)),
         );
         pass(&mut r, Some(Panel::Theater), "theater", 7500)?;
         click(&mut r, Btn::Tab(theater::Tab::Ambient));

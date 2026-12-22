@@ -79,8 +79,8 @@ export function* play(
     else if ("Turn" in step) {
       shell.shortcuts(new Router(), r, { ...IDLE, scroll: [step.Turn, 0] });
       d.shell.view.latched = false;
-    } else if ("Walk" in step) theater.legs(d, { ...IDLE, sticks: [step.Walk, [0, 0]] });
-    else if ("Point" in step) theater.legs(d, { ...IDLE, poses: step.Point });
+    } else if ("Walk" in step) theater.stride(d, { ...IDLE, sticks: [step.Walk, [0, 0]] }, false);
+    else if ("Point" in step) theater.stride(d, { ...IDLE, poses: step.Point }, false);
     else if ("Wardrobe" in step) {
       const { closet } = d.shell.dressing;
       const wardrobe = step.Wardrobe;

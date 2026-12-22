@@ -13,13 +13,15 @@ export type Matrix = [Row, Row, Row];
 /** x, y, width and height. */
 export type Rect = [number, number, number, number];
 
-export type World = "Cinema" | "Deck" | "Living" | "Bedroom";
+export type World = "Cinema" | "Penthouse" | "Lake";
 export type Environment =
   | "Sclimmer" | "Undertow" | "Orrery" | "Lanterns" | "Black" | "Passthrough";
 
 /** `Room` in src/environment.rs. */
 export interface Room {
   world: World;
+  /** The part of it the film is on in, by its place in the world's plan. */
+  part: number;
   /** Day, sunset and night at 0, 1 and 2. */
   time: number;
   /** How much of the sky it has replaced. */

@@ -1,0 +1,28 @@
+#version 450
+// Where the light in room-light.comp mostly comes from, at each place. It is
+// shorter the more it comes from everywhere.
+layout(local_size_x=8,local_size_y=8) in;
+layout(binding=0,rgba8) writeonly uniform image2D target;
+layout(binding=1) uniform sampler2D day;
+layout(binding=2) uniform sampler2D dusk;
+layout(binding=3) uniform sampler2D night;
+layout(binding=4) uniform sampler2D lamps;
+layout(binding=5) uniform sampler2D dayWay;
+layout(binding=6) uniform sampler2D duskWay;
+layout(binding=7) uniform sampler2D nightWay;
+layout(binding=8) uniform sampler2D lampsWay;
+layout(push_constant) uniform Params { int room; float time; float house; } p;
+#define ROOM p.room
+#include "room.glsl"
+float bright(vec4 c){return dot(c.rgb*c.rgb,vec3(.2126,.7152,.0722));}
+void main(){
+    ivec2 i=ivec2(gl_GlobalInvocationID.xy),n=imageSize(target);
+    if(any(greaterThanEqual(i,n))) return;
+    vec2 uv=(vec2(i)+.5)/vec2(n);
+    vec4 much=amounts(p.time,p.house)*vec4(bright(textureLod(day,uv,0.)),bright(textureLod(dusk,uv,0.)),
+        bright(textureLod(night,uv,0.)),bright(textureLod(lamps,uv,0.)))+1e-7;
+    vec3 way=much.x*(textureLod(dayWay,uv,0.).rgb*2.-1.)+much.y*(textureLod(duskWay,uv,0.).rgb*2.-1.)
+        +much.z*(textureLod(nightWay,uv,0.).rgb*2.-1.)+much.w*(textureLod(lampsWay,uv,0.).rgb*2.-1.);
+    way/=much.x+much.y+much.z+much.w;
+    imageStore(target,i,vec4(way*.5+.5,1.));
+}

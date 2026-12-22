@@ -461,14 +461,14 @@ fn play(export: &mut Export, name: &str, steps: Vec<Step>) -> Result<Value> {
                     sticks: [[right, -up], [0.; 2]],
                     ..Default::default()
                 };
-                theater::legs(&mut app.server.registry.desktop, sample);
+                theater::stride(&mut app.server.registry, sample, None);
             }
             Point(poses) => {
                 let sample = Sample {
                     poses,
                     ..Default::default()
                 };
-                theater::legs(&mut app.server.registry.desktop, sample);
+                theater::stride(&mut app.server.registry, sample, None);
             }
             Wardrobe(items) => {
                 let closet = &mut app.server.registry.desktop.shell.dressing.closet;
@@ -632,7 +632,7 @@ fn call(people: usize, more: Value) -> Step {
             json!({
                 "name": (["Ada", "Bo", "Cy", "Dee", "Eli", "Flo"][i % 6]),
                 "speaking": i == 1, "muted": i == 2,
-                "picture": if i == 0 { "thumbnails/Living.png" } else { "" },
+                "picture": if i == 0 { "thumbnails/Penthouse.png" } else { "" },
             })
         })
         .collect();
@@ -664,9 +664,8 @@ fn cases() -> Vec<(&'static str, Vec<Step>)> {
     // Each room and each of its seats.
     for (i, (name, world)) in [
         ("cinema", World::Cinema),
-        ("deck", World::Deck),
-        ("living", World::Living),
-        ("bedroom", World::Bedroom),
+        ("penthouse", World::Penthouse),
+        ("lake", World::Lake),
     ]
     .into_iter()
     .enumerate()
@@ -681,14 +680,7 @@ fn cases() -> Vec<(&'static str, Vec<Step>)> {
             Look(Some(name)),
             Press(Btn::Side(Side::Seats)),
             At(7001),
-            Look(Some(
-                [
-                    "cinema-seats",
-                    "deck-seats",
-                    "living-seats",
-                    "bedroom-seats",
-                ][i],
-            )),
+            Look(Some(["cinema-seats", "penthouse-seats", "lake-seats"][i])),
         ]);
         let mut time = 7010;
         let seats = world.plan().seats.len();
@@ -702,7 +694,7 @@ fn cases() -> Vec<(&'static str, Vec<Step>)> {
             ]);
             time += 1000
         }
-        if world.in_penthouse() {
+        if world.has_daylight() {
             steps.push(Press(Btn::Side(Side::Scenes)));
             for (time_of_day, name) in [
                 (TimeOfDay::Day, "day"),
@@ -714,7 +706,7 @@ fn cases() -> Vec<(&'static str, Vec<Step>)> {
                     At(time + 700),
                     Look(None),
                     At(time + 2000),
-                    Look((world == World::Deck).then_some(name)),
+                    Look((world == World::Penthouse).then_some(name)),
                 ]);
                 time += 2000
             }
@@ -766,7 +758,7 @@ fn cases() -> Vec<(&'static str, Vec<Step>)> {
         Btn::Curve,
         Btn::Side(Side::Scenes),
         Btn::Tab(Tab::Rooms),
-        Btn::Scene(Scene::Room(World::Deck)),
+        Btn::Scene(Scene::Room(World::Penthouse)),
         Btn::Open(Panel::Theater),
     ] {
         press(&mut steps, b, None)
@@ -813,14 +805,46 @@ fn cases() -> Vec<(&'static str, Vec<Step>)> {
         time += 1000
     }
     cases.push(("walks", steps));
+    // Out of the living room onto the deck, where the film goes too, and back
+    // to bed.
+    let mut steps = theater();
+    steps.extend([
+        Press(Btn::Scene(Scene::Room(World::Penthouse))),
+        Press(Btn::Side(Side::Seats)),
+        At(6500),
+        Press(Btn::Seat(4)),
+        At(7500),
+    ]);
+    let mut time = 7500;
+    for (name, push, frames) in [
+        ("getting-up", [1., 0.], 25),
+        ("walking", [1., 0.], 105),
+        ("carried", [0., -1.], 70),
+        ("outside", [1., 0.], 100),
+    ] {
+        steps.push(Walk(push));
+        for _ in 0..frames {
+            time += 20;
+            steps.push(At(time));
+        }
+        steps.push(Look(Some(name)))
+    }
+    steps.extend([
+        Walk([0.; 2]),
+        Press(Btn::Seat(7)),
+        At(time + 100),
+        Look(None),
+        At(time + 1000),
+        Look(Some("in-bed")),
+    ]);
+    cases.push(("carries", steps));
     // Chairs that hands point at, seated with the menu out and stood up.
     let mut steps = theater();
     let mut time = 6000;
     for (world, name) in [
         (World::Cinema, "chairs"),
-        (World::Deck, "deck-chairs"),
-        (World::Living, "living-chairs"),
-        (World::Bedroom, "bedroom-chairs"),
+        (World::Penthouse, "penthouse-chairs"),
+        (World::Lake, "lake-chairs"),
     ] {
         steps.extend([
             Press(Btn::Scene(Scene::Room(world))),
@@ -832,7 +856,8 @@ fn cases() -> Vec<(&'static str, Vec<Step>)> {
             if walks {
                 steps.push(Walk([0., -1.]));
                 for _ in 0..40 {
-                    time += 20;
+                    // They are up between two of these, not right at one.
+                    time += 21;
                     steps.push(At(time))
                 }
             }
@@ -872,8 +897,8 @@ fn cases() -> Vec<(&'static str, Vec<Step>)> {
         Look(None),
         At(8000),
         Look(None),
-        Press(Btn::Seat(5)),
-        Press(Btn::Scene(Scene::Room(World::Bedroom))),
+        Press(Btn::Scene(Scene::Room(World::Penthouse))),
+        Press(Btn::Seat(7)),
         At(8100),
         Look(None),
         At(9000),
@@ -923,7 +948,7 @@ fn cases() -> Vec<(&'static str, Vec<Step>)> {
             screen(json!({ "volume": false })),
             player(
                 2,
-                json!({ "skips": true, "art": "thumbnails/Living.png", "volume": true }),
+                json!({ "skips": true, "art": "thumbnails/Penthouse.png", "volume": true }),
             ),
             player(
                 3,
@@ -1364,7 +1389,7 @@ fn export_web() -> Result<()> {
         set_in(FONT)?,
         "{FONT} is not installed, and another font would be measured"
     );
-    let art = "thumbnails/Living.png";
+    let art = "thumbnails/Penthouse.png";
     for size in [30., 84., 28.] {
         crate::icons::wait(art, art_size([size; 2]))
     }

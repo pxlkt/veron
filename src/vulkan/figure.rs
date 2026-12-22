@@ -297,7 +297,7 @@ impl Painter<'_> {
                                     .descriptor_type(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
                                     .image_info(&image),
                                 vk::WriteDescriptorSet::default()
-                                    .dst_binding(2)
+                                    .dst_binding(raster::BONES)
                                     .descriptor_type(vk::DescriptorType::UNIFORM_BUFFER)
                                     .buffer_info(&bones),
                             ],

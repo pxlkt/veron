@@ -56,9 +56,9 @@ pub struct Scene {
     pub place: Option<&'static str>,
 }
 impl Scene {
-    pub fn in_room(room: Option<&Room>) -> Self {
+    pub fn in_room(room: Option<&Room>, part: usize) -> Self {
         Self {
-            place: room.and_then(acoustics::name),
+            place: room.and_then(|r| acoustics::name(r, part)),
             ..Default::default()
         }
     }

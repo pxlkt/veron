@@ -5,6 +5,7 @@
 //! All of it is worked out as the model has its axes, y up and facing +z,
 //! from where the seat's eyes are.
 import { type Matrix, type Point, Pose, TAU, clamp, dot, wrap } from "../ui/geom.ts";
+import { Gait, round, swing } from "./gait.ts";
 import { CORNER, REST } from "./model.ts";
 import { type Arm, type Chain, type Leg, type Rig, way } from "./rig.ts";
 import {
@@ -62,11 +63,6 @@ interface Posed {
   at: Point[];
   turns: Turn[];
 }
-interface Foot {
-  at: Point;
-  from: Point;
-  step: number;
-}
 const STRAIGHT = 0.995;
 const TALL = 1.5;
 const WRIST = [0.12, 0.03] as const;
@@ -77,12 +73,14 @@ export const RELAXED = [0.15, 0.2, 0.25, 0.3, 0.35];
 const CURL = [1.25, 1.6, 1.1];
 const THUMB = [0.35, 0.5, 0.8];
 const ROUND = 0.7;
-const STRAY = 0.16;
-const STEP = 0.26;
-const LIFT = 0.07;
+const TWIST = 0.13;
+const ARMS = 0.42;
+const RISE = 0.45;
+const LEGS = 0.7;
 const ASIDE = [1.3, 1.2] as const;
 const RATE = 120;
 const SWINGS = [0.9, 6] as const;
+const ALONG = 0.8;
 const JUMP = 0.7;
 const SHUT = 0.16;
 const SIGHT = [0.16, 0.1] as const;
@@ -130,13 +128,19 @@ function bend(ways: [Point, Point], rest: Point, from: Point, to: Point, pole: P
   return { joint, end, turns: [turned(ways[0], sub(joint, from)), turned(ways[1], sub(end, joint))] };
 }
 export class Figure {
-  private posed: Posed;
+  posed: Posed;
   /** By model, how much of each morph there is. */
   morphs: number[][];
   /** Where the ends of each chain's bones are, and how fast. */
   private swings: [Point, Point][][];
   private yaw = 0;
-  private feet: [Foot, Foot];
+  private gait = new Gait();
+  /** Where their own head was. */
+  private was: Point = [0, 0, 0];
+  /** How they were before they sat down or got up, where their head was then,
+   *  and how far they are from there. */
+  private before: { posed: Posed; head: Point; t: number } | null = null;
+  private sits = false;
   private mouth = [0, 0, 0];
   private blink = 1.5;
   private look = [0, 0];
@@ -152,8 +156,6 @@ export class Figure {
     this.posed = restOf(rig);
     this.morphs = rig.models.map((m) => [...m.morphs]);
     this.swings = rig.chains.map((c) => c.links.map(() => [[0, 0, 0], [0, 0, 0]]));
-    const foot = (): Foot => ({ at: [0, 0, 0], from: [0, 0, 0], step: 0 });
-    this.feet = [foot(), foot()];
     this.seed = (Math.imul(seed, 2654435761) | 1) >>> 0;
   }
   /** Go on to how they are now, `since` seconds after the last time. */
@@ -167,6 +169,7 @@ export class Figure {
     this.express(now, since, goal, set);
     follow(goal, rig, set);
     const far = length(sub(goal.at[rig.head]!, before)) > JUMP;
+    this.settle(now, since, this.fresh || far, goal);
     // Nothing that swings goes through what they lie or stand on.
     let ground = -Infinity;
     if (now.stance !== "Shown") {
@@ -175,6 +178,30 @@ export class Figure {
     }
     this.swing(goal, ground, since, this.fresh || far);
     this.fresh = false;
+  }
+  /** Nobody sits one moment and stands the next. */
+  private settle(now: Now, since: number, fresh: boolean, goal: Posed): void {
+    const sits = now.stance !== "Shown" && "Seated" in now.stance;
+    const [here] = placed(now.head);
+    const last = this.was;
+    this.was = here;
+    if (fresh || now.stance === "Shown") this.before = null;
+    else if (sits !== this.sits) this.before = { posed: this.posed, head: last, t: 0 };
+    this.sits = sits;
+    const { before } = this;
+    if (!before) return;
+    before.t += since / RISE;
+    if (before.t >= 1) {
+      this.before = null;
+      return;
+    }
+    const k = before.t * before.t * (3 - 2 * before.t);
+    // All of them comes along with their head, which looks where it does.
+    const moved = sub(here, before.head);
+    for (let i = 0; i < goal.at.length; i++) {
+      goal.at[i] = lerp(add(before.posed.at[i]!, moved, 1), goal.at[i]!, k);
+      if (i !== this.rig.head) goal.turns[i] = mix(before.posed.turns[i]!, goal.turns[i]!, k);
+    }
   }
   private show(goal: Posed, set: boolean[]): void {
     for (const [i, arm] of this.rig.arms.entries()) {
@@ -211,46 +238,62 @@ export class Figure {
       const high = rig.eyes[1] - at(rig.hips)[1] + rig.seat;
       eyes[1] -= Math.max(rest.cushion - high, 0);
     }
+    let legs = 0;
+    for (const l of rig.legs)
+      if (l) legs = Math.max(legs, length(way(rig, l.upper, l.lower)) + length(way(rig, l.lower, l.foot)));
+    const long = Math.max(legs || rig.eyes[1] * LEGS, 0.05);
+    if (rest) this.gait.stop();
+    else this.gait.go(eyes, this.yaw, long, legs > 0, since);
+    const stride = this.gait.now;
+    eyes[1] += stride.up;
     const head = sub(eyes, turn(look, toEyes));
     // They face where the head does, seen from above. Of one that looks
     // straight up or down, its top says where.
     const [nose, top] = [turn(look, AHEAD), turn(look, UP)];
     const facing = add(nose, top, -nose[1]);
-    const yaw = Math.atan2(facing[0], facing[2]);
+    let yaw = Math.atan2(facing[0], facing[2]);
+    yaw += round(stride, yaw);
     const seated = rest !== null && rig.hips !== null;
     if (seated) this.yaw = 0;
     else if (rig.hips === null || this.fresh) this.yaw = yaw;
     else {
       const off = wrap(yaw - this.yaw);
       const past = off - clamp(off, -ROUND, ROUND);
-      this.yaw += past + (off - past) * (1 - Math.exp(-since * 1.5));
+      this.yaw += past + (off - past) * (1 - Math.exp(-since * (1.5 + 5 * stride.much)));
     }
     const body = about(UP, this.yaw);
 
     // The trunk goes from the hips to the head in a line.
     const first = rig.trunk[0] ?? rig.head;
     const spine = way(rig, first, rig.head);
-    const long = length(spine);
+    const torso = length(spine);
     const under = sub(head, turn(body, spine));
     let hips = under;
-    if (rig.hips !== null && rest) hips = seat(head, long, rest, rig.seat);
+    if (rig.hips !== null && rest) hips = seat(head, torso, rest, rig.seat);
     else if (rig.hips !== null) {
       // Crouched as low as they go, they lean.
       const y = Math.max(under[1], rig.seat - floor);
-      const lean = y > under[1] ? Math.sqrt(Math.max(long * long - (head[1] - y) ** 2, 0)) : 0;
+      const lean = y > under[1] ? Math.sqrt(Math.max(torso * torso - (head[1] - y) ** 2, 0)) : 0;
       const [x, , z] = add(under, turn(body, AHEAD), -lean);
       hips = [x, y, z];
     }
+    // Feet belong under where the hips would be without a step in them.
+    const still = hips;
+    hips = add(add(hips, stride.lean, -1), turn(body, ACROSS), stride.sway);
     const line = sub(head, hips);
     const trunk = rig.trunk.length
       ? then(between(unit(turn(body, spine)), unit(line)), body)
       : look;
-    const stretch = long > 1e-3 ? length(line) / long : 1;
+    const stretch = torso > 1e-3 ? length(line) / torso : 1;
     const turned = then(back(trunk), look);
     for (const b of rig.trunk) {
       const share = b === rig.chest ? FOLLOW[0] : at(b)[1] > at(rig.chest)[1] ? FOLLOW[1] : 0;
       goal.at[b] = add(hips, turn(trunk, way(rig, first, b)), stretch);
       goal.turns[b] = then(trunk, mix(NONE, turned, share));
+      if (stride.much > 0) {
+        const by = b === rig.hips ? -swing(stride) : share > 0 ? swing(stride) : 0;
+        goal.turns[b] = then(about(UP, by * TWIST), goal.turns[b]!);
+      }
       set[b] = true;
     }
     goal.at[rig.head] = head;
@@ -271,10 +314,12 @@ export class Figure {
         const palm = frame(turn(turned, AHEAD), turn(turned, [-side, 0, 0]));
         hand = [add(eyes, sub(wrist, here), small), then(palm, back(arm.palm))];
       }
-      reach(rig, arm, side, hand, hips, line, seated, chest, goal, set);
+      // They hang, and swing against the legs.
+      const swings: [number, number] | null = seated ? null : [-side * swing(stride), stride.much];
+      reach(rig, arm, side, hand, hips, line, swings, chest, goal, set);
       this.curl(arm, rig.grips[i] ?? now.curls[i]!, goal, set);
     }
-    this.stand(rest, floor, hips, since, goal, set);
+    this.stand(rest, floor, still, long, since, goal, set);
     if (seated) this.tuck(goal, set);
   }
   private curl(arm: Arm, curls: number[], goal: Posed, set: boolean[]): void {
@@ -300,14 +345,13 @@ export class Figure {
     rest: Rest | null,
     floor: number,
     hips: Point,
+    long: number,
     since: number,
     goal: Posed,
     set: boolean[],
   ): void {
     const { rig } = this;
     const body = about(UP, this.yaw);
-    const stray = (foot: Foot, home: Point) =>
-      length(sub([home[0], foot.at[1], home[2]], foot.at));
     for (const [i, leg] of rig.legs.entries()) {
       if (!leg) continue;
       const side = i === 0 ? 1 : -1;
@@ -334,17 +378,8 @@ export class Figure {
         const first = rig.hips ?? rig.head;
         const [x, , z] = add(hips, turn(body, way(rig, first, leg.foot)), 1);
         const home: Point = [x, ankle - floor, z];
-        const [foot, other] = [this.feet[i]!, this.feet[1 - i]!];
-        if (this.fresh || stray(foot, home) > JUMP) Object.assign(foot, { at: home, from: home, step: 1 });
-        else if (foot.step < 1) {
-          foot.step = Math.min(foot.step + since / STEP, 1);
-          const t = foot.step;
-          foot.at = lerp(foot.from, home, t * t * (3 - 2 * t));
-          foot.at[1] = home[1] + LIFT * Math.sin(Math.PI * t);
-        } else if (stray(foot, home) > STRAY && other.step >= 1) {
-          [foot.from, foot.step] = [foot.at, 0];
-        }
-        [to, pole, sole] = [foot.at, turn(body, [side * 0.08, 0, 1]), body];
+        [to, sole] = this.gait.foot(i as 0 | 1, home, this.yaw, long, since);
+        pole = turn(body, [side * 0.08, 0, 1]);
       }
       const bent = bend(ways, AHEAD, from, to, pole);
       place(leg, bent, from, goal, set);
@@ -431,6 +466,7 @@ export class Figure {
     const { rig } = this;
     const loose = new Map<number, [number, number]>();
     rig.chains.forEach((chain, c) => chain.links.forEach((link, l) => loose.set(link.bone, [c, l])));
+    const got = this.gait.got(since);
     const steps = clamp(Math.round(since * RATE), 1, 12);
     const h = since / steps;
     // The body itself is where it is to be, so it can be bumped into.
@@ -452,6 +488,7 @@ export class Figure {
       const reach = turn(out.turns[i]!, link.reach);
       const pull = new Pull(rig.chains[c]!, out.at[i]!, unit(reach), length(reach), link.clear, round, ground);
       if (fresh) [state[0], state[1]] = [add(pull.from, pull.goal(), pull.long), [0, 0, 0]];
+      else state[0] = add(state[0], got, ALONG);
       for (let k = 0; k < steps; k++) pull.step(state, h);
       out.turns[i] = then(between(pull.along, unit(sub(state[0], pull.from))), out.turns[i]!);
     }
@@ -548,7 +585,7 @@ function reach(
   hand: [Point, Turn] | null,
   hips: Point,
   line: Point,
-  seated: boolean,
+  swings: [number, number] | null,
   chest: Turn,
   goal: Posed,
   set: boolean[],
@@ -558,12 +595,17 @@ function reach(
   let from = goal.at[arm.upper]!;
   let to: Point;
   if (hand) to = hand[0];
-  else if (seated) {
+  else if (swings) {
+    // Bent a little as it comes forward, and hardly as it goes back.
+    const [ahead, much] = swings;
+    const by = turn(chest, unit([side * 0.22, -1, 0.1 + 0.04 * much + ARMS * ahead]));
+    to = add(from, by, long * (0.96 - 0.03 * much - 0.09 * Math.max(ahead, 0)));
+  } else {
     // On the thighs, or beside them if those lie flat.
     const by = (-dot(AHEAD, unit(line)) * 0.6) / Math.max(length(line), 0.1);
     const on = add(hips, unit(add(AHEAD, line, by)), long * 0.55);
     to = [on[0] + side * 0.15, on[1] + rig.seat * 0.3, on[2]];
-  } else to = add(from, turn(chest, unit([side * 0.22, -1, 0.1])), long * 0.96);
+  }
   if (arm.shoulder !== null) {
     const rest = turn(chest, unit(ways[0]));
     const shrug = mix(NONE, between(rest, unit(sub(to, from))), SHRUG);

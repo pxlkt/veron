@@ -591,6 +591,11 @@ fn fullscreen_roundtrip() -> Result<()> {
     tick(&mut app, 2000)?;
     assert!(app.server.registry.windows[&id].width_m() > 1.2);
     tick(&mut app, 3100)?;
+    // Its pictures are unpacked on a thread, in a time of its own.
+    while app.backend.world().room.is_none() && start.elapsed() < Duration::from_secs(20) {
+        std::thread::sleep(Duration::from_millis(50));
+        tick(&mut app, 3100)?
+    }
     let scene = app.backend.world();
     let room = scene.sky.room.expect("the theater's room");
     assert_eq!((room.world, room.amount), (environment::World::Cinema, 1.));
@@ -1831,7 +1836,7 @@ fn a_seat_is_taken_on_the_plan() -> Result<()> {
             assert!((eyes[i][i] - 1.).abs() < 1e-4)
         }
         let picture = Pose(app.server.registry.windows[&id].transform).within(room.frame);
-        let screen = World::Cinema.screen();
+        let screen = room.screen();
         for (got, want) in Pose(picture).origin().into_iter().zip(screen.center) {
             assert!((got - want).abs() < 1e-3, "{picture:?}")
         }
@@ -1867,10 +1872,10 @@ fn a_reclining_viewer_can_use_the_panel_and_click_the_picture() -> Result<()> {
     // must agree even when the viewer is almost looking straight up.
     let head = eye([0.24, 0.83, -0.31], -0.62, 1.32);
     r.desktop.shell.head = Some(head);
-    ui::shell::click(
-        r,
-        Btn::Scene(ui::shell::theater::Scene::Room(World::Bedroom)),
-    );
+    let place = World::Penthouse;
+    ui::shell::click(r, Btn::Scene(ui::shell::theater::Scene::Room(place)));
+    let bed = |seat: &usize| place.plan().parts[place.plan().seats[*seat].part].level;
+    ui::shell::click(r, Btn::Seat((0..9).find(bed).unwrap()));
     ui::shell::click(r, Btn::Recenter);
     for _ in 0..150 {
         frame(&mut app, &mut time, input::Sample::default())?;
@@ -2933,6 +2938,11 @@ fn two_verons_watch_together() -> Result<()> {
                 if let Some(to) = aim.get().filter(|_| i == 1) {
                     hands[1] = Some(pointing(Pose(hands[1].unwrap()).origin(), to))
                 }
+                // A stick scrolls what its laser is on. This one is to walk.
+                if i == 1 && push.get() != [0.; 2] {
+                    let [x, y, z] = Pose(hands[0].unwrap()).origin();
+                    hands[0] = Some(pointing([x, y, z], [x, y - 1., z - 0.2]))
+                }
                 let sample = input::Sample {
                     poses: hands,
                     hands,
@@ -3120,16 +3130,16 @@ fn two_verons_watch_together() -> Result<()> {
     press(&mut apps[0], Btn::Lobby(Act::Everyone));
     // The host's room is everyone's.
     press(&mut apps[0], Btn::Lights);
-    let deck = theater::Scene::Room(environment::World::Deck);
-    press(&mut apps[0], Btn::Scene(deck));
+    let room = theater::Scene::Room(environment::World::Penthouse);
+    press(&mut apps[0], Btn::Scene(room));
     run(&mut apps, "followed", &|a| {
         let [host, guest] = [0, 1].map(|i| shell(&a[i]).theater.room());
         host == guest
     })?;
     run(&mut apps, "rested", &rest(1500))?;
-    look(&apps, 1, "lobby-deck", [0., 0., 1.2])?;
-    look(&apps, 1, "lobby-deck-beside", [1.2, -0.2, 1.])?;
-    look(&apps, 1, "lobby-deck-other-side", [-1.2, -0.2, 1.])?;
+    look(&apps, 1, "lobby-penthouse", [0., 0., 1.2])?;
+    look(&apps, 1, "lobby-penthouse-beside", [1.2, -0.2, 1.])?;
+    look(&apps, 1, "lobby-penthouse-other-side", [-1.2, -0.2, 1.])?;
     // The guest gets up, walks to where the host can see them, and sits down
     // again.
     push.set([-0.5, -1.]);

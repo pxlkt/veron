@@ -6,6 +6,7 @@ import worlds from "../../generated/worlds.json";
 import type { Rest } from "../avatar/figure.ts";
 import { type Matrix, type Pair, type Point, Pose, aimed, clamp } from "./geom.ts";
 import type { Desktop } from "./mod.ts";
+import type { Area, Ground } from "./walk.ts";
 export type { Environment, Room, World } from "../contract.ts";
 
 /** `Environment::ALL` in Rust, and `World::ALL` below. */
@@ -14,17 +15,34 @@ export const ENVIRONMENTS = environments.map((e) => e.key as Environment);
 export function thumbnail(e: Environment): boolean {
   return environments.some((v) => v.key === e && v.picture);
 }
-/** A room from above, in meters in its own frame. */
+/** `Plan` in Rust: a room from above, in meters in its own frame. */
 export interface Plan {
   outline: Pair[];
-  stage: Pair[];
-  /** The floor from the front back: how high it is from each z on. */
-  floors: Pair[];
+  /** The walls inside it, from one end to the other. */
+  inside: [Pair, Pair][];
+  /** Each place in it that a film is watched from. */
+  parts: Part[];
   seats: Seat[];
   /** The seat the room is built round, which is taken at first. */
   home: number;
+  ground: Ground;
+}
+/** A room, or a place in one, with a screen of its own. */
+export interface Part {
+  /** What it is called on the plan, and where that is written. */
+  label: [string, Pair] | null;
+  screen: Screen;
+  /** Whether it stays level when the desktop leans back. */
+  level: boolean;
+  /** What stands under the screen. */
+  stage: Pair[];
+  /** The ends of the screen. One that is far away is drawn nearer. */
+  across: [Pair, Pair];
+  area: Area;
 }
 export interface Seat {
+  /** Which of the plan's parts it is in. */
+  part: number;
   row: string;
   number: number;
   /** Where the eyes of someone in it are. */
@@ -42,10 +60,8 @@ export interface Screen {
 }
 interface Model {
   name: string;
-  inPenthouse: boolean;
-  level: boolean;
+  hasDaylight: boolean;
   plan: Plan;
-  screen: Screen;
 }
 const MODELS = worlds as unknown as Record<World, Model>;
 export const WORLDS = Object.keys(worlds) as World[];
@@ -53,35 +69,26 @@ export function nameOf(of: World | Environment): string {
   return of in MODELS ? MODELS[of as World].name : environments.find((v) => v.key === of)!.name;
 }
 export const plan = (w: World): Plan => MODELS[w].plan;
-export const screen = (w: World): Screen => MODELS[w].screen;
-export const inPenthouse = (w: World): boolean => MODELS[w].inPenthouse;
-/** How high the floor is here. Before the first of it, it goes on. */
-export function floorAt(w: World, [, z]: Pair): number {
-  const { floors } = plan(w);
-  return (floors.findLast((f) => f[0] <= z) ?? floors[0]!)[1];
+/** Whether the time of day can be seen from it. */
+export const hasDaylight = (w: World): boolean => MODELS[w].hasDaylight;
+/** One in a part stays in it this far past where it ends, so that nobody is in
+ *  two by turns at the door. */
+const PAST = 0.35;
+/** The part someone at `at` is in, who was in `was`. */
+export function partAt({ parts }: Plan, [x, , z]: Point, was: number): number {
+  const within = ({ area: [a, b] }: Part, by: number) =>
+    Math.min(x - a[0], b[0] - x) > -by && Math.min(z - a[1], b[1] - z) > -by;
+  if (within(parts[was]!, PAST)) return was;
+  const i = parts.findIndex((p) => within(p, 0));
+  return i < 0 ? was : i;
 }
-/** Whoever walks stays this far from the walls and what stands under the
- *  screen. */
-const CLEAR = 0.25;
-/** Whether someone can stand here. */
-export function isOpen(w: World, [x, z]: Pair): boolean {
-  const { outline, stage } = plan(w);
-  const round: Pair[] = [[CLEAR, 0], [-CLEAR, 0], [0, CLEAR], [0, -CLEAR]];
-  return round.every(([a, b]) => {
-    const at: Pair = [x + a, z + b];
-    return within(outline, at) && !within(stage, at);
-  });
+/** Whether one of the walls inside stands between two places. */
+export function between({ inside }: Plan, a: Pair, b: Pair): boolean {
+  // Which side of the line from `p` to `q` a place is on.
+  const side = (p: Pair, q: Pair, r: Pair) =>
+    (q[0] - p[0]) * (r[1] - p[1]) > (q[1] - p[1]) * (r[0] - p[0]);
+  return inside.some(([c, d]) => side(a, b, c) !== side(a, b, d) && side(c, d, a) !== side(c, d, b));
 }
-/** Whether a closed line goes round a point. */
-function within(line: Pair[], [x, z]: Pair): boolean {
-  const crossed = line.filter(([ax, az], i) => {
-    const [bx, bz] = line[(i + 1) % line.length]!;
-    return az > z !== bz > z && x < ax + ((z - az) / (bz - az)) * (bx - ax);
-  });
-  return crossed.length % 2 === 1;
-}
-/** Whether the room stays level when the desktop leans back. */
-export const level = (w: World): boolean => MODELS[w].level;
 /** `Screen::pose` in Rust. */
 export function screenPose({ center, angles: [yaw, pitch, roll] }: Screen): Matrix {
   const pose = Pose(aimed(center, yaw, pitch));
@@ -89,7 +96,9 @@ export function screenPose({ center, angles: [yaw, pitch, roll] }: Screen): Matr
 }
 /** The viewer in this seat, level and facing the way it does. */
 export function seatFrame(w: World, seat: number): Matrix {
-  return aimed(plan(w).seats[seat]!.eye, screen(w).angles[0], 0);
+  const { seats, parts } = plan(w);
+  const { eye, part } = seats[seat]!;
+  return aimed(eye, parts[part]!.screen.angles[0], 0);
 }
 /** Environments cross-fade when switched. */
 const SWITCH = 0.9;

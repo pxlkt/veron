@@ -5,27 +5,20 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { brotliCompressSync, gzipSync } from "node:zlib";
 import type { World } from "../src/contract.ts";
-import worldsJson from "../generated/worlds.json";
+import { WORLDS } from "../src/render/worlds.ts";
 import {
   SCRATCH_DIR,
   assertRadeon610M,
   launchHeadlessChrome,
+  rendererFile,
+  roomFiles,
 } from "./bench-chrome.ts";
 
 const WEB = resolve(dirname(import.meta.path), "..");
-const GENERATED = join(WEB, "generated");
 
 const EYE_W = 1680;
 const EYE_H = 1760;
 const MSAA = 4;
-
-interface WorldJson {
-  name: string;
-  inPenthouse: boolean;
-  plan: { seats: Array<{ row: string; number: number; eye: [number, number, number] }>; home: number };
-  screen: { center: [number, number, number]; half: [number, number]; angles: [number, number, number] };
-}
-const WORLDS = worldsJson as unknown as Record<World, WorldJson>;
 
 async function ensureBenchVideo(): Promise<string> {
   mkdirSync(SCRATCH_DIR, { recursive: true });
@@ -111,19 +104,35 @@ function buildScenarios(): ScenarioSpec[] {
     { id: "Cinema-H12", world: "Cinema", seat: WORLDS.Cinema.plan.seats.length - 1, time: 0, easing: false },
     { id: "Cinema-behind", world: "Cinema", seat: WORLDS.Cinema.plan.home, time: 0, easing: false, yawOffset: Math.PI },
   );
-  // Penthouse rooms: all 3 seats + day/sunset/night + easing.
-  for (const world of ["Deck", "Living", "Bedroom"] as const) {
-    const home = WORLDS[world].plan.home;
+  // The parts of the penthouse, and the lake: seats, times of day, and between
+  // those.
+  for (const [name, world, first, home] of [
+    ["Deck", "Penthouse", 0, 1],
+    ["Living", "Penthouse", 3, 4],
+    ["Bed", "Penthouse", 6, 7],
+    ["Lake", "Lake", 0, WORLDS.Lake.plan.home],
+  ] as const) {
     list.push(
-      { id: `${world}-s1-day`, world, seat: 0, time: 0, easing: false },
-      { id: `${world}-s2-day`, world, seat: home, time: 0, easing: false },
-      { id: `${world}-s2-sunset`, world, seat: home, time: 1, easing: false },
-      { id: `${world}-s2-night`, world, seat: home, time: 2, easing: false },
-      { id: `${world}-s3-night`, world, seat: 2, time: 2, easing: false },
-      { id: `${world}-s2-easing`, world, seat: home, time: 0, easing: true },
+      { id: `${name}-s1-day`, world, seat: first, time: 0, easing: false },
+      { id: `${name}-s2-day`, world, seat: home, time: 0, easing: false },
+      { id: `${name}-s2-sunset`, world, seat: home, time: 1, easing: false },
+      { id: `${name}-s2-night`, world, seat: home, time: 2, easing: false },
+      { id: `${name}-s3-night`, world, seat: first + 2, time: 2, easing: false },
+      { id: `${name}-s2-easing`, world, seat: home, time: 0, easing: true },
     );
   }
-  return list;
+  // From the deck through all of the inside.
+  list.push({ id: "Deck-behind", world: "Penthouse", seat: 1, time: 2, easing: false, yawOffset: Math.PI });
+  // The lake's seats: on the water ahead, and on the sky all round.
+  const { seats, home } = WORLDS.Lake.plan;
+  list.push(
+    { id: "Lake-last-night", world: "Lake", seat: seats.length - 1, time: 2, easing: false },
+    { id: "Lake-behind", world: "Lake", seat: home, time: 2, easing: false, yawOffset: Math.PI },
+    { id: "Lake-up", world: "Lake", seat: home, time: 2, easing: false, pitchOffset: 0.9 },
+  );
+  // Those of one room alone: `bun run bench Lake`.
+  const wanted = process.argv[2];
+  return wanted ? list.filter((s) => s.world === wanted) : list;
 }
 
 async function bundleRendererMinified(): Promise<{ js: Buffer; gzip: Buffer; brotli: Buffer }> {
@@ -144,11 +153,6 @@ async function bundleRendererMinified(): Promise<{ js: Buffer; gzip: Buffer; bro
   };
 }
 
-function meshFilesForWorld(world: World): string[] {
-  const name = `${world.toLowerCase()}.bin`;
-  return [name];
-}
-
 async function main(): Promise<void> {
   const videoPath = await ensureBenchVideo();
   const videoBytes = readFileSync(videoPath);
@@ -159,22 +163,19 @@ async function main(): Promise<void> {
   // Compute compressed download sizes per room (renderer JS + room mesh).
   const downloadSizes: Record<World, { jsGzip: number; roomGzip: number; totalGzip: number; totalBrotli: number }> = {
     Cinema: { jsGzip: 0, roomGzip: 0, totalGzip: 0, totalBrotli: 0 },
-    Deck: { jsGzip: 0, roomGzip: 0, totalGzip: 0, totalBrotli: 0 },
-    Living: { jsGzip: 0, roomGzip: 0, totalGzip: 0, totalBrotli: 0 },
-    Bedroom: { jsGzip: 0, roomGzip: 0, totalGzip: 0, totalBrotli: 0 },
+    Penthouse: { jsGzip: 0, roomGzip: 0, totalGzip: 0, totalBrotli: 0 },
+    Lake: { jsGzip: 0, roomGzip: 0, totalGzip: 0, totalBrotli: 0 },
   };
-  const compressedMeshes = new Map<string, Buffer>();
 
-  for (const world of ["Cinema", "Deck", "Living", "Bedroom"] as const) {
+  for (const world of ["Cinema", "Penthouse", "Lake"] as const) {
     let roomGzip = 0;
     let roomBrotli = 0;
-    for (const f of meshFilesForWorld(world)) {
-      const raw = readFileSync(join(GENERATED, f));
-      const gz = gzipSync(raw, { level: 9 });
-      const br = brotliCompressSync(raw);
-      compressedMeshes.set(f, gz);
-      roomGzip += gz.byteLength;
-      roomBrotli += br.byteLength;
+    for (const file of roomFiles(world)) {
+      const raw = readFileSync(file);
+      // The rest is as small as it gets.
+      const plain = file.endsWith(".bin");
+      roomGzip += plain ? gzipSync(raw, { level: 9 }).byteLength : raw.byteLength;
+      roomBrotli += plain ? brotliCompressSync(raw).byteLength : raw.byteLength;
     }
     downloadSizes[world] = {
       jsGzip: bundle.gzip.byteLength,
@@ -213,8 +214,7 @@ function poseAbout(m, piv, ax, ang) {
   const arm = turn([m[0][3]-piv[0],m[1][3]-piv[1],m[2][3]-piv[2]]);
   return [[c0[0],c1[0],c2[0],piv[0]+arm[0]],[c0[1],c1[1],c2[1],piv[1]+arm[1]],[c0[2],c1[2],c2[2],piv[2]+arm[2]]];
 }
-function screenPose(world) {
-  const s = WORLDS[world].screen;
+function screenPose(s) {
   const base = poseAimed(s.center, s.angles[0], s.angles[1]);
   return poseAbout(base, s.center, [base[0][2], base[1][2], base[2][2]], s.angles[2]);
 }
@@ -255,11 +255,6 @@ function drawTheaterPanel(ctx) {
 const canvas = document.getElementById("c");
 const video = document.getElementById("v");
 const renderer = createRenderer(canvas);
-renderer.setMeshLoader(async (world) => {
-  const res = await fetch("/mesh/" + world.toLowerCase() + ".bin");
-  if (!res.ok) throw new Error("mesh " + world + " " + res.status);
-  return res.arrayBuffer();
-});
 
 const gl = renderer.gl;
 const dbg = gl.getExtension("WEBGL_debug_renderer_info");
@@ -280,28 +275,28 @@ async function waitVideoReady() {
 
 function makeScenarioFrame(sc) {
   const info = WORLDS[sc.world];
-  const seatEye = info.plan.seats[sc.seat].eye;
-  const yaw = info.screen.angles[0] + (sc.yawOffset || 0);
-  const pitch = (sc.world === "Bedroom" ? info.screen.angles[1] * 0.65 : -0.045) + (sc.pitchOffset || 0);
+  const { eye: seatEye, part } = info.plan.seats[sc.seat];
+  const { screen: scr, level } = info.plan.parts[part];
+  const yaw = scr.angles[0] + (sc.yawOffset || 0);
+  const pitch = (level ? scr.angles[1] * 0.65 : -0.045) + (sc.pitchOffset || 0);
   const center = eyePose(seatEye, yaw, pitch);
   const left = { pose: translateLocal(center, -0.032, 0, 0), fov: FOV_L };
   const right = { pose: translateLocal(center, 0.032, 0, 0), fov: FOV_R };
   const panelPose = translateLocal(center, 0, -0.26, -1.0);
-  const scr = info.screen;
   const frame = {
     sky: {
-      room: { world: sc.world, time: sc.time, amount: 1, frame: LEVEL, blink: 0 },
+      room: { world: sc.world, part, time: sc.time, amount: 1, frame: LEVEL, blink: 0 },
       environment: "Black",
       previous: "Black",
       fade: 1,
       shade: 0.36,
       glow: { center: [0.5, 0.5], extent: [0.22, 0.22], amount: 0.55 },
-      seconds: 0,
+      seconds: 12,
       frame: LEVEL,
     },
     screen: {
       picture: video,
-      place: { pose: screenPose(sc.world), size: [scr.half[0] * 2, scr.half[1] * 2], curve: 0 },
+      place: { pose: screenPose(scr), size: [scr.half[0] * 2, scr.half[1] * 2], curve: 0 },
       alpha: 1,
     },
     surfaces: [
@@ -335,7 +330,7 @@ window.__bench = {
   },
   async prepareAll() {
     await waitVideoReady();
-    await Promise.all(["Cinema", "Deck", "Living", "Bedroom"].map((w) => renderer.prepare(w)));
+    await Promise.all(["Cinema", "Penthouse", "Lake"].map((w) => renderer.prepare(w)));
   },
   async runScenario(sc, warmup = 10, iters = 30) {
     if (!tq) throw new Error("EXT_disjoint_timer_query_webgl2 unavailable");
@@ -402,7 +397,7 @@ window.__bench = {
   runAllocLoop(iters = 200) {
     const { frame, left, right } = makeScenarioFrame({
       id: "alloc",
-      world: "Deck",
+      world: "Penthouse",
       seat: 1,
       time: 1,
       easing: false,
@@ -427,18 +422,14 @@ const world = ${JSON.stringify(world)};
 const LEVEL = [[1,0,0,0],[0,1,0,0],[0,0,1,0]];
 const canvas = document.getElementById("c");
 const renderer = createRenderer(canvas);
-renderer.setMeshLoader(async (w) => {
-  const res = await fetch("/mesh/" + w.toLowerCase() + ".bin");
-  if (!res.ok) throw new Error("mesh " + w);
-  return res.arrayBuffer();
-});
 window.__coldDone = (async () => {
   await renderer.prepare(world);
-  const seatEye = WORLDS[world].plan.seats[WORLDS[world].plan.home].eye;
+  const { seats, home } = WORLDS[world].plan;
+  const { eye: seatEye, part } = seats[home];
   const viewer = [[1,0,0,seatEye[0]],[0,1,0,seatEye[1]],[0,0,1,seatEye[2]]];
   renderer.render({
     sky: {
-      room: { world, time: 1, amount: 1, frame: LEVEL, blink: 0 },
+      room: { world, part, time: 1, amount: 1, frame: LEVEL, blink: 0 },
       environment: "Black",
       previous: "Black",
       fade: 1,
@@ -476,28 +467,17 @@ window.__coldDone = (async () => {
           },
         });
       }
-      if (url.pathname.startsWith("/mesh/")) {
-        const file = url.pathname.slice("/mesh/".length);
-        const gz = compressedMeshes.get(file);
-        if (!gz) return new Response("not found", { status: 404 });
-        return new Response(new Uint8Array(gz), {
-          headers: {
-            "content-type": "application/octet-stream",
-            "content-encoding": "gzip",
-          },
-        });
-      }
       if (url.pathname === "/film") {
         return new Response(videoBytes, { headers: { "content-type": videoMime } });
       }
-      return new Response("not found", { status: 404 });
+      return rendererFile(url.pathname) ?? new Response("not found", { status: 404 });
     },
   });
 
   const chrome = await launchHeadlessChrome();
   const scenarios = buildScenarios();
   const results: ScenarioResult[] = [];
-  const coldTimes: Record<World, number> = { Cinema: 0, Deck: 0, Living: 0, Bedroom: 0 };
+  const coldTimes: Record<World, number> = { Cinema: 0, Penthouse: 0, Lake: 0 };
   let unmasked = "";
   let allocBytesPerFrame = 0;
 
@@ -506,7 +486,7 @@ window.__coldDone = (async () => {
     await chrome.call("Network.setCacheDisabled", { cacheDisabled: true });
 
     // 1. Cold page load from localhost to first room on screen (with cache disabled).
-    for (const world of ["Cinema", "Deck", "Living", "Bedroom"] as const) {
+    for (const world of ["Cinema", "Penthouse", "Lake"] as const) {
       await chrome.navigate(`http://127.0.0.1:${server.port}/cold?world=${world}`);
       const ms = await chrome.evalJson<number>("window.__coldDone");
       coldTimes[world] = ms;
@@ -578,12 +558,12 @@ window.__coldDone = (async () => {
   }
 
   console.log("\nCold load to room on screen (cache disabled, localhost):");
-  for (const w of ["Cinema", "Deck", "Living", "Bedroom"] as const) {
+  for (const w of ["Cinema", "Penthouse", "Lake"] as const) {
     console.log(`  ${w.padEnd(10)} ${coldTimes[w].toFixed(1)} ms  (target <= 300 ms)`);
   }
 
   console.log("\nCompressed download size per room (renderer JS + room asset):");
-  for (const w of ["Cinema", "Deck", "Living", "Bedroom"] as const) {
+  for (const w of ["Cinema", "Penthouse", "Lake"] as const) {
     const d = downloadSizes[w];
     console.log(
       `  ${w.padEnd(10)} gzip=${(d.totalGzip / 1024).toFixed(1)} KB (js ${(d.jsGzip / 1024).toFixed(1)} + room ${(d.roomGzip / 1024).toFixed(1)}), brotli=${(d.totalBrotli / 1024).toFixed(1)} KB  (target <= 1536 KB)`,

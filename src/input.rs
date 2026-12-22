@@ -24,11 +24,11 @@ pub struct Sample {
     /// Where each hand really is this frame, which the drawn laser starts
     /// from.
     pub hands: [Option<Matrix>; 2],
-    /// The stick pushed farther, right and down, and the hand it is in.
+    /// Each hand's stick, right and down.
+    pub sticks: [[f32; 2]; 2],
+    /// The one pushed farther, and the hand it is in.
     pub scroll: [f32; 2],
     pub stick: Option<usize>,
-    /// Both of them.
-    pub sticks: [[f32; 2]; 2],
     /// How far each hand's fingers are curled, from the thumb on, where the
     /// controller can tell.
     pub curls: [Option<[f32; 5]>; 2],
@@ -40,6 +40,18 @@ pub struct Sample {
     /// By `Action`. Click is either trigger, Grab either grip, Radial either
     /// hand's button.
     pub buttons: [bool; Action::ALL.len()],
+}
+impl Sample {
+    /// Scroll with whichever of the sticks is pushed farther.
+    pub fn scrolls(&mut self) {
+        (self.scroll, self.stick) = ([0.; 2], None);
+        for (hand, [x, y]) in self.sticks.into_iter().enumerate() {
+            let [a, b] = self.scroll;
+            if x.hypot(y) > a.hypot(b) {
+                (self.scroll, self.stick) = ([x, y], Some(hand))
+            }
+        }
+    }
 }
 /// The desktop's inputs, in `/actions/desktop/in/`: two poses and the stick
 /// come first, then one boolean action per `Action`.
@@ -342,12 +354,9 @@ impl Actions {
             let [x, y] = self.analog(self.handles[2], Some(hand))?;
             sample.sticks[hand] = [x, -y];
             // Hands work without them, whatever SteamVR has against it.
-            sample.curls[hand] = self.curls(hand).unwrap_or_default();
-            let [a, b] = sample.scroll;
-            if x.hypot(y) > a.hypot(b) {
-                (sample.scroll, sample.stick) = ([x, -y], Some(hand))
-            }
+            sample.curls[hand] = self.curls(hand).unwrap_or_default()
         }
+        sample.scrolls();
         let (click, grab, radial) = (
             Action::Click as usize,
             Action::Grab as usize,
@@ -521,7 +530,6 @@ impl Pointer {
         // In game mode the controllers are the game's pad, and the desktop
         // sees them at rest.
         let sample = crate::ui::shell::game::input(&mut s.registry, sample);
-        let sample = crate::ui::shell::theater::legs(&mut s.registry.desktop, sample);
         let pointer = s.seat.get_pointer().unwrap();
         let mut hits: [Option<ClientHit>; 2] = [None, None];
         for (hand, pose) in sample.poses.into_iter().enumerate() {
@@ -552,6 +560,8 @@ impl Pointer {
                 .emit(Event::Hit(hand, hit.as_ref().map(|h| (h.1, h.2))));
             hits[hand] = hit;
         }
+        let over = hits[0].as_ref().map(|h| h.1);
+        let sample = crate::ui::shell::theater::stride(&mut s.registry, sample, over);
         for hand in 0..2 {
             if sample.grips[hand] && !self.grips[hand] {
                 self.grip_hits[hand] = hits[hand].clone()

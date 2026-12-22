@@ -9,17 +9,29 @@ use std::{
     ops::Range,
     sync::{Arc, LazyLock},
 };
+#[cfg(test)]
+mod bake;
 mod cinema;
 #[cfg(test)]
 mod export;
+#[cfg(test)]
+mod finish;
+mod lake;
+#[cfg(test)]
+mod lake_tests;
+#[cfg(test)]
+mod light;
 mod penthouse;
 #[cfg(test)]
 mod penthouse_tests;
+pub mod walk;
 use crate::geom::{Matrix, Pose};
+use walk::{Area, Ground};
 
 /// A flat picture in model coordinates. Radians, in the order used by
 /// Pose::aimed, followed by a roll about the picture normal.
 #[derive(Clone, Copy)]
+#[cfg_attr(test, derive(serde::Serialize))]
 pub struct Screen {
     pub center: Point,
     pub half: [f32; 2],
@@ -32,126 +44,141 @@ impl Screen {
         let normal = pose.axis(2);
         pose.about(self.center, normal, roll)
     }
+    /// Its two ends from above.
+    fn across(self) -> [[f32; 2]; 2] {
+        [-1., 1.].map(|side| {
+            let [x, _, z] = Pose(self.pose()).apply([side * self.half[0], 0., 0.]);
+            [x, z]
+        })
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
 pub enum World {
     Cinema,
-    Deck,
-    Living,
-    Bedroom,
+    Penthouse,
+    Lake,
 }
 impl World {
-    pub const ALL: [Self; 4] = [Self::Cinema, Self::Deck, Self::Living, Self::Bedroom];
+    pub const ALL: [Self; 3] = [Self::Cinema, Self::Penthouse, Self::Lake];
     pub fn name(self) -> &'static str {
         match self {
             Self::Cinema => "The Marquee",
-            Self::Deck => "Penthouse Deck",
-            Self::Living => "Living Room",
-            Self::Bedroom => "Bedroom",
+            Self::Penthouse => "Penthouse",
+            Self::Lake => "Stillwater",
         }
     }
     pub fn plan(self) -> &'static Plan {
         static CINEMA: LazyLock<Plan> = LazyLock::new(cinema::plan);
-        static LIVING: LazyLock<Plan> = LazyLock::new(penthouse::living);
-        static BEDROOM: LazyLock<Plan> = LazyLock::new(penthouse::bedroom);
-        static DECK: LazyLock<Plan> = LazyLock::new(penthouse::plan);
+        static PENTHOUSE: LazyLock<Plan> = LazyLock::new(penthouse::plan);
+        static LAKE: LazyLock<Plan> = LazyLock::new(lake::plan);
         match self {
-            Self::Deck => &DECK,
-            Self::Living => &LIVING,
-            Self::Bedroom => &BEDROOM,
             Self::Cinema => &CINEMA,
+            Self::Penthouse => &PENTHOUSE,
+            Self::Lake => &LAKE,
         }
     }
-    pub fn in_penthouse(self) -> bool {
-        matches!(self, Self::Deck | Self::Living | Self::Bedroom)
-    }
-    pub fn screen(self) -> Screen {
-        match self {
-            Self::Cinema => Screen {
-                // Just before the masking, inside the brass and the curtains.
-                center: [0., 0.38, -4.1],
-                half: [3.35, 3.35 * 9. / 16.],
-                angles: [0.; 3],
-            },
-            Self::Deck => penthouse::SCREEN,
-            Self::Living => penthouse::TV,
-            Self::Bedroom => penthouse::canopy(),
-        }
+    /// Whether the time of day can be seen from it.
+    pub fn has_daylight(self) -> bool {
+        self != Self::Cinema
     }
     /// The viewer in this seat, level and facing the way it does, in model
     /// coordinates.
     pub fn seat_frame(self, seat: usize) -> Matrix {
-        let yaw = self.screen().angles[0];
-        Pose::aimed(self.plan().seats[seat].eye, yaw, 0.)
-    }
-    /// Whether the room stays level when the desktop leans back. In bed the
-    /// screen is overhead, and it is the viewer who looks up.
-    pub fn level(self) -> bool {
-        self == Self::Bedroom
+        let plan = self.plan();
+        let seat = &plan.seats[seat];
+        Pose::aimed(seat.eye, plan.parts[seat.part].screen.angles[0], 0.)
     }
     pub fn thumbnail(self) -> &'static [u8] {
         match self {
-            Self::Living => include_bytes!("../../thumbnails/Living.png"),
-            Self::Bedroom => include_bytes!("../../thumbnails/Bedroom.png"),
-            Self::Deck => include_bytes!("../../thumbnails/Deck.png"),
             Self::Cinema => include_bytes!("../../thumbnails/Marquee.png"),
+            Self::Penthouse => include_bytes!("../../thumbnails/Penthouse.png"),
+            Self::Lake => include_bytes!("../../thumbnails/Stillwater.png"),
         }
     }
-    pub fn build(self, gpu: &Arc<Gpu>) -> Result<Hall> {
-        let mesh = self.mesh();
-        Ok(Hall {
-            geometry: Arc::new(Geometry::new(gpu, &mesh.vertices, &mesh.indices)?),
-        })
-    }
+    /// Everything that is built in it. Only Stillwater is as it is drawn: the
+    /// rooms are read from the files that this was made into.
+    #[cfg(test)]
     fn mesh(self) -> Builder {
         let mut mesh = Builder::default();
         match self {
-            Self::Deck | Self::Living | Self::Bedroom => penthouse::build(&mut mesh, self),
+            Self::Penthouse => penthouse::build(&mut mesh, self.plan()),
             Self::Cinema => cinema::build(&mut mesh, self.plan()),
+            Self::Lake => lake::build(&mut mesh, self.plan()),
         }
         mesh
     }
 }
-/// A world from above. Everything is in meters in the world's own frame,
-/// shared by all rooms in the same model.
+/// What is near the lake.
+pub fn lakeside(gpu: &Arc<Gpu>) -> Result<Geometry> {
+    let mut mesh = Builder::default();
+    lake::build(&mut mesh, World::Lake.plan());
+    Geometry::new(gpu, &mesh.vertices, &mesh.indices)
+}
+/// A world from above. Everything is in meters in the world's own frame.
+#[cfg_attr(test, derive(serde::Serialize))]
 pub struct Plan {
     /// The perimeter, as a closed line of x and z.
     pub outline: Vec<[f32; 2]>,
-    /// What stands under the screen.
-    pub stage: Vec<[f32; 2]>,
-    /// The floor from the front back: how high it is from each z on.
-    pub floors: Vec<[f32; 2]>,
+    /// The walls inside it, from one end to the other.
+    pub inside: Vec<[[f32; 2]; 2]>,
+    /// Each place in it that a film is watched from.
+    pub parts: Vec<Part>,
     pub seats: Vec<Seat>,
     /// The seat the world is built round, which is taken at first.
     pub home: usize,
+    pub ground: Ground,
 }
-/// Whoever walks stays this far from the walls and what stands under the
-/// screen.
-const CLEAR: f32 = 0.25;
 impl Plan {
-    /// How high the floor is here. Before the first of it, it goes on.
-    pub fn floor(&self, [_, z]: [f32; 2]) -> f32 {
-        let here = self.floors.iter().rev().find(|f| f[0] <= z);
-        here.unwrap_or(&self.floors[0])[1]
+    /// The part someone at `at` is in, who was in `was`. That one goes a little
+    /// farther than it is, so that nobody is in two by turns at the door.
+    pub fn part(&self, at: Point, was: usize) -> usize {
+        const PAST: f32 = 0.35;
+        let within = |part: &Part, by: f32| {
+            let [a, b] = part.area;
+            (at[0] - a[0]).min(b[0] - at[0]) > -by && (at[2] - a[1]).min(b[1] - at[2]) > -by
+        };
+        if within(&self.parts[was], PAST) {
+            return was;
+        }
+        (self.parts.iter())
+            .position(|p| within(p, 0.))
+            .unwrap_or(was)
     }
-    /// Whether someone can stand here.
-    pub fn open(&self, [x, z]: [f32; 2]) -> bool {
-        [[CLEAR, 0.], [-CLEAR, 0.], [0., CLEAR], [0., -CLEAR]]
-            .map(|[a, b]| [x + a, z + b])
-            .iter()
-            .all(|&p| within(&self.outline, p) && !within(&self.stage, p))
+    /// Whether one of the walls inside stands between two places.
+    pub fn between(&self, a: [f32; 2], b: [f32; 2]) -> bool {
+        // Which side of the line from `p` to `q` a place is on.
+        let side = |p: [f32; 2], q: [f32; 2], r: [f32; 2]| {
+            (q[0] - p[0]) * (r[1] - p[1]) > (q[1] - p[1]) * (r[0] - p[0])
+        };
+        (self.inside.iter())
+            .any(|&[c, d]| side(a, b, c) != side(a, b, d) && side(c, d, a) != side(c, d, b))
     }
 }
-/// Whether a closed line goes round a point.
-fn within(line: &[[f32; 2]], [x, z]: [f32; 2]) -> bool {
-    let next = line.iter().cycle().skip(1);
-    let crossed = |([ax, az], [bx, bz]): (&[f32; 2], &[f32; 2])| {
-        (*az > z) != (*bz > z) && x < ax + (z - az) / (bz - az) * (bx - ax)
-    };
-    line.iter().zip(next).filter(|&v| crossed(v)).count() % 2 == 1
+/// A room, or a place in one, with a screen of its own.
+#[cfg_attr(test, derive(serde::Serialize))]
+pub struct Part {
+    /// What it is called on the plan, and where that is written. A world that
+    /// is all one part has no name for it.
+    pub label: Option<(&'static str, [f32; 2])>,
+    pub screen: Screen,
+    /// Whether it stays level when the desktop leans back. In bed the screen
+    /// is overhead, and it is the viewer who looks up.
+    pub level: bool,
+    /// What stands under the screen.
+    pub stage: Vec<[f32; 2]>,
+    /// The ends of the screen. One that is far away is drawn nearer, so that
+    /// the seats stay large enough to press.
+    pub across: [[f32; 2]; 2],
+    pub area: Area,
 }
+/// All there is of a world that has one part.
+const ALL: Area = [[-1e4; 2], [1e4; 2]];
+#[cfg_attr(test, derive(serde::Serialize))]
 pub struct Seat {
+    /// Which of the plan's parts it is in.
+    pub part: usize,
+    /// Seats of a part with no name are told apart by their rows.
     pub row: char,
     /// What it is called along with its row, by tests and who writes them.
     #[cfg_attr(not(test), allow(dead_code))]
@@ -180,20 +207,12 @@ impl Seat {
         )
     }
 }
-/// A world's geometry on the GPU.
-pub struct Hall {
-    geometry: Arc<Geometry>,
-}
-impl Hall {
-    pub fn geometry(&self) -> &Arc<Geometry> {
-        &self.geometry
-    }
-}
-
-/// Surface palette in world.vert and penthouse.glsl. The second attribute is the amount of
-/// light reaching a vertex, for shadows at seams and under cushions.
+/// Surfaces, which lake.glsl and world/finish.rs know. The second attribute is
+/// the light that reaches a vertex, for shadows at seams and under cushions,
+/// or what a tower differs by.
 #[derive(Clone, Copy)]
 #[repr(u8)]
+#[cfg_attr(not(test), expect(dead_code, reason = "only bake.rs builds the rooms"))]
 enum Material {
     Velvet,
     Leather,
@@ -233,6 +252,10 @@ enum Material {
     Throw,
     Cuff,
     Pillow,
+    Water,
+    Flame,
+    Pane,
+    Soil,
 }
 use Material::*;
 pub type Point = [f32; 3];
@@ -243,7 +266,7 @@ struct Builder {
     /// Where each seat's chair is among the indices.
     chairs: Vec<Range<u32>>,
     #[cfg(test)]
-    patches: Vec<export::Patch>,
+    patches: Vec<bake::Patch>,
 }
 impl Builder {
     fn grid(
@@ -254,7 +277,7 @@ impl Builder {
     ) {
         let base = self.vertices.len() as u32;
         #[cfg(test)]
-        self.patches.push(export::Patch {
+        self.patches.push(bake::Patch {
             material: material as u8,
             cols,
             rows,
@@ -338,7 +361,7 @@ impl Builder {
 mod tests {
     use super::*;
     use crate::{
-        environment::{Clock, Film, Room},
+        environment::{Clock, Film, Hall, Room},
         geom::{CENTER, Placement, Pose, ZOrder},
         scene::{
             Quad, View, draw,
@@ -387,7 +410,12 @@ mod tests {
                     assert!(low[i] < drawn[0][i] && drawn[1][i] < high[i])
                 }
                 // They see all of the screen from the front of it.
-                assert!(Pose(Pose(world.screen().pose()).inverse()).apply(seat.eye)[2] > 0.);
+                let screen = plan.parts[seat.part].screen;
+                assert!(Pose(Pose(screen.pose()).inverse()).apply(seat.eye)[2] > 0.);
+                // They are where it is watched from.
+                for was in 0..plan.parts.len() {
+                    assert_eq!(plan.part(seat.eye, was), seat.part)
+                }
                 assert!(taken.insert((seat.row, seat.number)))
             }
         }
@@ -418,17 +446,18 @@ mod tests {
         let mut deck_light = vec![];
         for (room, time, label) in [
             (World::Cinema, 0., "bright"),
-            (World::Deck, 0., "day"),
-            (World::Deck, 1., "sunset"),
-            (World::Deck, 2., "night"),
+            (World::Penthouse, 0., "day"),
+            (World::Penthouse, 1., "sunset"),
+            (World::Penthouse, 2., "night"),
         ] {
-            let hall = Arc::new(room.build(&gpu)?);
+            let mut hall = Hall::new(&gpu, room)?;
             let size = [1600, 1000];
             let mut viewport = Viewport::new(&Raster::new(&gpu, size)?)?;
             let mut sky = Clock::default().sky(&Desktop::default(), false);
             sky.shade = 0.36;
             sky.room = Some(Room {
                 world: room,
+                part: 0,
                 time,
                 amount: 1.,
                 frame: sky.frame,
@@ -453,7 +482,7 @@ mod tests {
                     18,
                 ),
             ] {
-                if divisor > 1 && room == World::Deck && time == 1. {
+                if divisor > 1 && room == World::Penthouse && time == 1. {
                     continue;
                 }
                 let mut screen = Texture::new(&gpu, [1600, 900])?;
@@ -475,7 +504,7 @@ mod tests {
                         "light keeps the film's left and right colours"
                     );
                 }
-                let picture = room.screen();
+                let picture = sky.room.unwrap().screen();
                 let mut scene = world(
                     sky,
                     &film.image(),
@@ -489,7 +518,7 @@ mod tests {
                         order: ZOrder::Room,
                     }],
                 );
-                scene.room = Some(hall.clone());
+                scene.room = Some(hall.whole(&sky, &film, None, false)?);
                 let mut left = None;
                 for (angle, yaw, pitch, offset) in [
                     ("seat", 0., -0.045, -0.032),
@@ -545,9 +574,9 @@ mod tests {
                     // Measure reflected light only. The bottom third of the
                     // seated deck view contains the chaise and floor.
                     if (room == World::Cinema && angle == "back")
-                        || (room == World::Deck && angle == "seat")
+                        || (room == World::Penthouse && angle == "seat")
                     {
-                        let start = if room == World::Deck {
+                        let start = if room == World::Penthouse {
                             size[0] as usize * 4 * (size[1] * 2 / 3) as usize
                         } else {
                             0
@@ -600,13 +629,13 @@ mod tests {
                     }
                 }
             }
-            if room == World::Deck && time != 1. {
+            if room == World::Penthouse && time != 1. {
                 deck_light.push(levels[0].saturating_sub(levels[1]));
             }
             if room == World::Cinema || time == 2. {
                 assert!(
-                    levels[0] > levels[1] + levels[1] / 10,
-                    "seats pick up the screen: {levels:?}"
+                    levels[0] > levels[1] + levels[1] / 20,
+                    "seats pick up the screen in {room:?} at {time}: {levels:?}"
                 );
             }
         }

@@ -3,6 +3,7 @@
 import type { Curls } from "../avatar/figure.ts";
 import { needs } from "../avatar/folder.ts";
 import { type Bytes, type Look, sameParts } from "../avatar/mod.ts";
+import type { World } from "../ui/environment.ts";
 import { type Matrix, Pose } from "../ui/geom.ts";
 import type { Desktop } from "../ui/mod.ts";
 import { heads, own } from "../ui/shell/lobby.ts";
@@ -16,6 +17,10 @@ import worklet from "./worklet.ts?worker&url";
 const OFTEN = 33;
 /** Where it is kept whether their microphone is off. */
 const MUTED = "muted";
+/** What each part of the penthouse sounds like, as `name` in
+ *  src/lobby/voice/acoustics.rs has it. */
+const PENTHOUSE = ["Deck", "Living", "Bedroom"];
+const sound = (room: World, part: number): string => (room === "Penthouse" ? PENTHOUSE[part]! : room);
 /** A file of our avatar is sent again after this many milliseconds, longer each
  *  time, this many times. */
 const AGAIN = 500;
@@ -171,12 +176,13 @@ export class Lobby {
     }
     if (lobby.own === null) return;
     this.dress();
-    const room = theater.immersion.target() > 0 ? theater.room : theater.environment;
+    const { room, environment } = theater;
+    const place = theater.immersion.target() > 0 ? sound(room, theater.part(this.d.now)) : environment;
     this.voice.stand(
       shell.head ?? seat,
       new Map(heads(this.d).map(([person, head]) => [person.id, head])),
       // The real world has a sound of its own already.
-      room === "Passthrough" ? null : room,
+      place === "Passthrough" ? null : place,
       (id) => lobby.gain(id),
     );
     lobby.levels = this.voice.levels(lobby.own);

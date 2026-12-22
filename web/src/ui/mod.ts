@@ -123,6 +123,13 @@ export const IDLE: Sample = {
   taskbar: false,
   face: false,
 };
+/** Has it scroll by whichever of its sticks is farther from rest. */
+export function scrolls(sample: Sample): Sample {
+  const [left, right] = sample.sticks;
+  const stick = Math.hypot(...left) >= Math.hypot(...right) ? 0 : 1;
+  const scroll = sample.sticks[stick];
+  return { ...sample, scroll, stick: Math.hypot(...scroll) > 0 ? stick : null };
+}
 /** How far each hand's laser reaches before it meets a window. */
 type Clients = [number, number];
 export class Router {
@@ -136,7 +143,12 @@ export class Router {
   /** Take in the hands, on the frame as it was last drawn. */
   deliver(r: Registry, sample: Sample): void {
     const d = r.desktop;
-    const s = theater.legs(d, sample);
+    const clients = sample.poses.map((ray) => {
+      const windows = [...r.windows.values()].filter((w) => r.reachable(w.id));
+      const met = windows.map((w) => (ray && meet(placement(w), ray)?.[0]) ?? Infinity);
+      return Math.min(Infinity, ...met);
+    }) as Clients;
+    const s = theater.stride(d, sample, clients[0] < Infinity);
     const h = d.highlights;
     [h.hover, h.held] = [null, null];
     h.near = [];
@@ -152,11 +164,6 @@ export class Router {
       y > Math.max(SCROLL_REST, x)
     )
       this.left = s.stick === 0;
-    const clients = s.poses.map((ray) => {
-      const windows = [...r.windows.values()].filter((w) => r.reachable(w.id));
-      const met = windows.map((w) => (ray && meet(placement(w), ray)?.[0]) ?? Infinity);
-      return Math.min(Infinity, ...met);
-    }) as Clients;
     shell.shortcuts(this, r, s);
     shell.route(this, r, s, clients);
     d.beams = s.poses.map((ray, i) => {

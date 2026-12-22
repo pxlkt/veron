@@ -30,13 +30,15 @@ mostly about bringing it over: see [Converting](#converting).
   is on.
 - **Seats pose the body.** An avatar brings no poses or animations. The left
   stick stands it up and walks, and a seat pressed on the plan takes it back.
+  How long its legs are decides its steps: short ones take more of them. Arms
+  swing if nobody's hands are in them, and hair and tails with a spring sway.
 - **There are no scripts and no shaders**, only the looks below. That keeps
   it quick, safe to get from a stranger, and the same in the headset and the
   browser.
 - **Its picture is taken**, by Veron, in what it has on.
 
 Only a head has to be there. Whatever else a body has moves, and what it lacks
-is left out: no legs, no steps.
+is left out. Without legs it hops along and sways.
 
 ## The models
 

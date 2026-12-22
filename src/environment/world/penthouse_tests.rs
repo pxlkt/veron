@@ -1,7 +1,7 @@
 use super::tests::frame;
 use super::*;
 use crate::{
-    environment::{Clock, Film, Room},
+    environment::{Clock, Film, Hall, Room},
     geom::{Placement, Pose, ZOrder},
     scene::{
         Quad, View, draw,
@@ -16,15 +16,15 @@ fn every_seat_leaves_room_for_a_head_and_sees_the_whole_picture() {
     let sub = |a: Point, b: Point| -> Point { std::array::from_fn(|i| a[i] - b[i]) };
     for room in World::ALL {
         let mesh = room.mesh();
-        let screen = room.screen();
-        let [w, h] = screen.half;
         for (i, seat) in room.plan().seats.iter().enumerate() {
+            let screen = room.plan().parts[seat.part].screen;
+            let [w, h] = screen.half;
             let targets = [[0., 0.], [-w, -h], [-w, h], [w, -h], [w, h]];
             let rays = (targets.into_iter())
                 .map(|[x, y]| sub(Pose(screen.pose()).apply([x, y, 0.]), seat.eye));
             // Behind the head there is more: it goes back as they lean.
             let behind = Pose(room.seat_frame(i)).axis(2);
-            let slack = if room.in_penthouse() { 0.33 } else { 0.16 };
+            let slack = if room != World::Cinema { 0.33 } else { 0.16 };
             let rays: Vec<_> = rays
                 .chain([
                     behind.map(|v| v * slack),
@@ -40,7 +40,7 @@ fn every_seat_leaves_room_for_a_head_and_sees_the_whole_picture() {
                 // From the ends of a cinema's front rows its curtains cover
                 // a corner. Chairs never do.
                 let chair = |c: &std::ops::Range<u32>| c.contains(&(k as u32 * 3));
-                let all = room.in_penthouse() || mesh.chairs.iter().any(chair);
+                let all = room != World::Cinema || mesh.chairs.iter().any(chair);
                 let [a, b, c] = triangle.map(|k| {
                     let [x, y, z, ..] = mesh.vertices[k as usize];
                     sub([x, y, z], seat.eye)
@@ -85,9 +85,11 @@ fn penthouse_views() -> Result<()> {
     film.texture.wait()?;
     film.update(&screen)?;
     let export = std::env::var_os("VERON_SCENE_DIR").is_some();
-    for room in [World::Deck, World::Bedroom, World::Living] {
-        let plan = room.plan();
-        let picture = room.screen();
+    let plan = World::Penthouse.plan();
+    let mut hall = Hall::new(&gpu, World::Penthouse)?;
+    for (part, name) in ["Deck", "Living", "Bed"].into_iter().enumerate() {
+        let picture = plan.parts[part].screen;
+        let seats: Vec<_> = plan.seats.iter().filter(|s| s.part == part).collect();
         let mut sky = Clock::default().sky(&Desktop::default(), false);
         sky.shade = 0.36;
         sky.glow = Some(Glow {
@@ -95,7 +97,8 @@ fn penthouse_views() -> Result<()> {
             ..Default::default()
         });
         sky.room = Some(Room {
-            world: room,
+            world: World::Penthouse,
+            part,
             time: 1.,
             amount: 1.,
             frame: sky.frame,
@@ -112,12 +115,12 @@ fn penthouse_views() -> Result<()> {
                 order: ZOrder::Room,
             }],
         );
-        scene.room = Some(Arc::new(room.build(&gpu)?));
         let [yaw, pitch, _] = picture.angles;
         for (time, phase) in [(1., "sunset"), (0., "day"), (2., "night")] {
             scene.sky.room.as_mut().unwrap().time = time;
-            for (i, seat) in plan.seats.iter().enumerate() {
-                if !export && i != plan.home {
+            scene.room = Some(hall.whole(&scene.sky, &film, None, false)?);
+            for (i, seat) in seats.iter().enumerate() {
+                if !export && i != 1 {
                     continue;
                 }
                 let [x, y, z] = Pose(Pose(picture.pose()).inverse()).apply(seat.eye);
@@ -130,25 +133,35 @@ fn penthouse_views() -> Result<()> {
                     ("up", seat.eye, yaw, FRAC_PI_2),
                     ("back", seat.eye, yaw + PI, 0.),
                 ];
-                if i == plan.home {
-                    match room {
-                        World::Bedroom => views.push(("preview", [2.62, 0.04, 6.91], 2.58, 0.31)),
-                        World::Living => views.push(("preview", [-1.44, 0.82, 9.87], -1.01, -0.17)),
-                        World::Deck => views.extend([
+                if i == 1 {
+                    match name {
+                        "Bed" => views.extend([
+                            ("preview", [2.62, 0.04, 6.91], 2.58, 0.31),
+                            ("living", [2.5, 0.6, 5.8], -FRAC_PI_2, -0.1),
+                            ("deck", [4.6, 0.6, 7.2], -0.2, -0.05),
+                        ]),
+                        "Living" => views.extend([
+                            ("preview", [-1.44, 0.82, 9.87], -1.01, -0.17),
+                            ("deck", [-1.2, 0.6, 7.6], -0.2, -0.05),
+                            ("bed", [-0.4, 0.6, 5.8], 1.7, -0.1),
+                            ("door", [-2., 0.6, 4.], PI + 0.5, -0.1),
+                        ]),
+                        _ => views.extend([
+                            ("inside", [-0.9, 0.6, 2.3], PI, -0.08),
+                            ("glass", [2.8, 0.6, 1.6], PI - 0.35, -0.08),
                             ("outside", [-10.8, 6., -10.8], 2.45, -0.39),
                             ("city", [-4.6, 0.4, -5.2], -0.54, 0.04),
                         ]),
-                        _ => unreachable!(),
                     }
                 }
                 for (label, at, turn, rise) in views {
                     if !export && (label != "ahead" || time != 2.) {
                         continue;
                     }
-                    if room == World::Deck
+                    if name == "Deck"
                         && !matches!(
                             label,
-                            "outside" | "back" | "city" | "left" | "right" | "screen"
+                            "outside" | "back" | "city" | "inside" | "glass" | "screen"
                         )
                     {
                         continue;
@@ -168,11 +181,7 @@ fn penthouse_views() -> Result<()> {
                     };
                     draw(&mut viewport, &view, &scene, 0., &[], &[])?;
                     let pixels = viewport.texture.pixels()?;
-                    png(
-                        &format!("{room:?}-{}-{phase}-{label}", i + 1),
-                        size,
-                        &pixels,
-                    )?;
+                    png(&format!("{name}-{}-{phase}-{label}", i + 1), size, &pixels)?;
 
                     if label == "ahead" && time == 2. && std::env::var_os("VERON_FILM").is_none() {
                         // Below the screen: the duvet or the coffee tables,
@@ -188,10 +197,7 @@ fn penthouse_views() -> Result<()> {
                         scene.sky.glow = None;
                         draw(&mut viewport, &view, &scene, 0., &[], &[])?;
                         let dark = reflected(&viewport.texture.pixels()?);
-                        assert!(
-                            reflected(&pixels) > dark + dark / 10,
-                            "{room:?} screen spill"
-                        );
+                        assert!(reflected(&pixels) > dark + dark / 10, "{name} screen spill");
                         scene.sky.glow = sky.glow;
                     }
                 }

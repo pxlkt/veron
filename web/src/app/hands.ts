@@ -5,7 +5,7 @@ import { PAGE_VIEW, type Row } from "../contract.ts";
 import haptics from "../../../assets/haptics.json";
 import { PANEL, Tween } from "../ui/anim.ts";
 import { CENTER, type Matrix, PI, type Pair, type Point, Pose, clamp } from "../ui/geom.ts";
-import { IDLE, type Sample } from "../ui/mod.ts";
+import { IDLE, type Sample, scrolls } from "../ui/mod.ts";
 import type { Cue } from "../ui/shell/services.ts";
 
 /** Radians that dragging across the height of the page turns the head by, and
@@ -220,12 +220,9 @@ export class Headset {
         sample.taskbar = buttons[LOWER]?.pressed ?? false;
         sample.face = buttons[UPPER]?.pressed ?? false;
       }
-      const stick: Pair = [axes[2] ?? 0, -(axes[3] ?? 0)];
-      sample.sticks[hand] = stick;
-      if (Math.hypot(...stick) > Math.hypot(...sample.scroll))
-        [sample.scroll, sample.stick] = [stick, hand];
+      sample.sticks[hand] = [axes[2] ?? 0, -(axes[3] ?? 0)];
     }
-    return { head: viewer ? rows(viewer) : null, sample, curls };
+    return { head: viewer ? rows(viewer) : null, sample: scrolls(sample), curls };
   }
   feel(cue: Cue, hand: number): void {
     const source = [...this.session.inputSources].find((v) => handOf(v) === hand);

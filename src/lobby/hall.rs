@@ -492,10 +492,10 @@ pub mod tests {
         assert_eq!(seats(&hall)[0], before[1]);
         assert!(apart(&seats(&hall)));
         // Another room has other seats.
-        let deck = World::Deck;
-        hall.arrange(room(Some(deck)), deck.plan().home);
+        let other = World::Penthouse;
+        hall.arrange(room(Some(other)), other.plan().home);
         let there = seats(&hall);
-        assert!(there.iter().all(|s| *s < deck.plan().seats.len()));
+        assert!(there.iter().all(|s| *s < other.plan().seats.len()));
         hall.leave(ids[1]);
         assert_eq!(hall.members().len(), 4)
     }

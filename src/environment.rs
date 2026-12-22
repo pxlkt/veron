@@ -1,7 +1,11 @@
+mod hall;
+mod interior;
+mod valley;
 mod world;
 use crate::vulkan::{Kernel, Texture};
 use anyhow::Result;
-pub use world::{Hall, Seat, World};
+pub use hall::{Hall, Standing};
+pub use world::{Screen, Seat, World, walk};
 impl Texture {
     pub fn environment(
         &mut self,
@@ -88,6 +92,8 @@ pub const FILM: [u32; 2] = [32, 18];
 #[cfg_attr(test, derive(serde::Serialize))]
 pub struct Room {
     pub world: World,
+    /// Which of its parts the film is on in.
+    pub part: usize,
     /// Day, sunset and night at 0, 1 and 2.
     pub time: f32,
     /// How much of the sky it has replaced.
@@ -96,6 +102,11 @@ pub struct Room {
     pub frame: Matrix,
     /// How dark it has gone while the seat is changed.
     pub blink: f32,
+}
+impl Room {
+    pub fn screen(&self) -> Screen {
+        self.world.plan().parts[self.part].screen
+    }
 }
 /// How the environment looks at one moment: which one, how lit, and where
 /// it stands. Worked out once a frame; the panorama behind glass and the
@@ -170,7 +181,7 @@ impl Sky {
             extent[0],
             extent[1],
             self.room
-                .filter(|r| r.world.in_penthouse())
+                .filter(|r| r.world.has_daylight())
                 .map_or(-1., |r| r.time),
         ]
     }

@@ -1,0 +1,152 @@
+#version 450
+// The land round the lake, as it is seen from the middle of the deck: a
+// valley of snowy peaks with a forest along its shore. Each pixel keeps how
+// much light it returns, so the time of day costs nothing to change:
+//   r  of the setting sun, g  of the moon and the day, b  of the open sky,
+//   a  nothing in the sky, .35 lost in the haze, 1 near and clear.
+// Every pass adds a sample to the average of the ones before it.
+layout(local_size_x=8,local_size_y=8) in;
+layout(binding=0,rgba8) uniform image2D target;
+layout(push_constant) uniform Params { uint x,y,pass; } p;
+#include "valley.glsl"
+const float FAR=9000., TOP=1500.;
+const mat2 TURN=mat2(.8,-.6,.6,.8);
+// Value noise with its slope.
+vec3 sloped(vec2 v){
+    vec2 a=floor(v),f=fract(v);
+    vec2 u=f*f*(3.-2.*f),du=6.*f*(1.-f);
+    float A=hash(a),B=hash(a+vec2(1,0)),C=hash(a+vec2(0,1)),D=hash(a+1.);
+    return vec3(A+(B-A)*u.x+(C-A)*u.y+(A-B-C+D)*u.x*u.y,
+                du*(vec2(B-A,C-A)+(A-B-C+D)*u.yx));
+}
+// Height over the water. A long lake ahead, closed off behind the deck.
+float land(vec2 at,int octaves){
+    float r=length(at),ahead=.5-.5*at.y/r;
+    float shore=250.+2300.*ahead*ahead;
+    float bays=noise2(at*.0017+7.3)-.5+.35*(noise2(at*.0061)-.5);
+    float d=r-shore+bays*min(r*.62,900.)+9.*(noise2(at*.04)-.5);
+    if(d<0.)return max(-20.,d*.08);
+    // Creased by the slope so far: ridges stay sharp and valleys fill.
+    vec2 q=at*.00072+vec2(3.7,1.9);
+    float sum=0.,size=1.;
+    vec2 slope=vec2(0.);
+    for(int i=0;i<octaves;i++){
+        vec3 n=sloped(q);
+        slope+=n.yz*(i==0?1.:.86);
+        sum+=size*n.x/(1.+dot(slope,slope));
+        size*=.5;
+        q=TURN*q*2.03;
+    }
+    float ridge=1.-abs(2.*noise2(at*.00053+vec2(11.2,4.1))-1.);
+    float rise=smoothstep(30.,2100.,d);
+    float hills=min(d*.11,16.+d*.03);
+    float peaks=rise*(1060.*sum*(.45+.75*ridge)*mix(.72,1.,ahead)-60.*rise);
+    // None stands taller than its picture, however near it is.
+    float most=.52*r,over=max(0.,peaks/most-.72);
+    return hills+(over>0.?most*(.72+.28*(1.-exp2(-over*3.))):peaks);
+}
+float lit(vec3 at,vec3 to){
+    float open=1.,t=14.;
+    for(int i=0;i<26;i++){
+        vec3 q=at+to*t;
+        if(q.y>TOP)break;
+        float gap=q.y-land(q.xz,5);
+        open=min(open,.5+14.*gap/t);
+        if(open<=0.)return 0.;
+        t+=max(12.,.16*t);
+    }
+    return smoothstep(0.,1.,open);
+}
+// A conifer in the row of them at distance r: its shape across and up.
+bool tree(float angle,float r,float row,float y,out vec2 across,out float tall){
+    const float CELL=5.6;
+    float u=angle*r/CELL+31.*hash(vec2(row,7.));
+    float k=floor(u);
+    for(float i=-1.;i<=1.;i++){
+        vec2 id=vec2(k+i,row);
+        if(hash(id+3.7)>.62)continue;
+        tall=8.5+13.*hash(id)*hash(id+19.1)+3.*hash(id+5.);
+        float up=y/tall;
+        if(up<0.||up>1.)continue;
+        float x=(u-k-i-.25-.5*hash(id+41.))*CELL;
+        // Whorls of branches, each hanging a little below where it grows.
+        float whorl=fract(up*(9.+4.*hash(id+2.))+.16*abs(x));
+        float wide=tall*.17*pow(1.-up,.82)*(.56+.44*whorl);
+        wide*=.72+.56*noise2(vec2(x*2.3+id.x*7.,y*1.9));
+        if(up<.07)wide=.22;
+        if(abs(x)<wide){
+            across=vec2(x/max(wide,.1),up);
+            return true;
+        }
+    }
+    return false;
+}
+vec4 look(vec3 ray){
+    float level=length(ray.xz),slope=ray.y/level;
+    vec2 dir=ray.xz/level;
+    float angle=atan(dir.x,-dir.y);
+    float r=120.,last=r,row=0.;
+    for(int i=0;i<400;i++,row++){
+        float y=slope*r-LAKE;
+        if(y>TOP||r>FAR)break;
+        vec2 at=dir*r;
+        float ground=land(at,6);
+        if(y<ground){
+            // Home in on the slope between this step and the one before.
+            float a=last,b=r;
+            for(int k=0;k<8;k++){
+                float m=(a+b)*.5;
+                if(slope*m-LAKE<land(dir*m,8))b=m;else a=m;
+            }
+            at=dir*b;
+            float e=max(.7,b*.0011);
+            float h=land(at,10);
+            vec3 N=normalize(vec3(h-land(at+vec2(e,0),10),e,h-land(at+vec2(0,e),10)));
+            float broad=land(at,3);
+            float hollow=clamp(.62+(h-broad)*.0032,.25,1.);
+            float grain=noise2(at*.06)*.6+noise2(at*.21)*.4;
+            // Snow lies where it is high and not too steep.
+            float line=smoothstep(250.,520.,h+190.*(grain-.5)+90.*N.y);
+            float snow=line*smoothstep(.46,.70,N.y+.13*(grain-.5));
+            float rock=.105+.1*grain;
+            float woods=(1.-smoothstep(210.,370.,h+150.*(noise2(at*.011)-.5)))*smoothstep(.42,.62,N.y);
+            float albedo=mix(mix(rock,.022+.035*grain*grain,woods),.86,snow);
+            vec3 q=vec3(at.x,h+2.,at.y);
+            float low=max(0.,dot(N,SUN))*lit(q,SUN);
+            float high=max(0.,dot(N,HIGH))*lit(q,HIGH);
+            float sky=hollow*(.55+.45*N.y);
+            float clear=exp2(-b*.00011)*(1.-.45*exp2(-h*.02)*smoothstep(300.,2600.,b));
+            return vec4(albedo*vec3(low,high,sky),clear);
+        }
+        float reach=y-ground;
+        if(reach<25.&&ground>1.4&&ground<330.){
+            vec2 across; float tall;
+            if(tree(angle,r,row,reach,across,tall)){
+                // Round, and darker toward the trunk and the ground.
+                vec3 side=vec3(-dir.y,0.,dir.x);
+                vec3 N=normalize(side*across.x*.9+vec3(-dir.x,.55,-dir.y)*(1.1-abs(across.x)*.6));
+                float leaf=(.024+.04*hash(vec2(floor(across.x*5.),floor(reach*2.7))+row))*(.35+.65*across.y);
+                float sun=smoothstep(.0,.6,ground/90.)*max(0.,.25+dot(N,SUN));
+                float clear=exp2(-r*.00011);
+                return vec4(leaf*vec3(sun,max(0.,.2+dot(N,HIGH)),.6),clear);
+            }
+        }
+        last=r;
+        r*=1.0085+.0035*smoothstep(700.,3000.,r);
+    }
+    return vec4(0.);
+}
+void main(){
+    ivec2 i=ivec2(gl_GlobalInvocationID.xy)+ivec2(p.x,p.y),n=imageSize(target);
+    if(any(greaterThanEqual(i,n))) return;
+    // Four samples on a turned square, then in between them.
+    vec2 spot=fract(vec2(.375,.125)+float(p.pass)*vec2(.25,.5)+floor(float(p.pass)*.5)*vec2(0.,.25));
+    vec2 uv=(vec2(i)+spot)/vec2(n);
+    float angle=(uv.x-.5)*6.2831853,slope=mix(SLOPES.y,SLOPES.x,uv.y);
+    vec4 seen=look(normalize(vec3(sin(angle),slope,-cos(angle))));
+    float there=step(.001,seen.a);
+    // Close to how it is seen: more of the bits for what is dark.
+    seen=vec4(sqrt(seen.rgb*seen.a),there*(.35+.65*seen.a));
+    if(p.pass>0u)seen=mix(imageLoad(target,i),seen,1./float(p.pass+1u));
+    imageStore(target,i,seen);
+}

@@ -9,7 +9,6 @@ import {
   sheetVert,
 } from "../../generated/shaders.ts";
 import { BackdropPipeline, envIndex, skyDark } from "./backdrop.ts";
-import { RoomBaker } from "./baker.ts";
 import {
   type Caps,
   type EyeTarget,
@@ -34,8 +33,8 @@ import {
   tipMatrix,
   within,
 } from "./math.ts";
-import { type MeshLoader, RoomCache } from "./mesh.ts";
-import { RoomRenderer } from "./room-pass.ts";
+import { HallRenderer } from "./hall.ts";
+import { LakeRenderer } from "./lake.ts";
 import { SurfaceManager } from "./surfaces.ts";
 import {
   type ControllerMesh,
@@ -69,7 +68,6 @@ export interface VeronRenderer extends Renderer {
   ): void;
   /** Reads RGBA8 pixels of the last `renderView` call (top-to-bottom row order). */
   readPixels(out?: Uint8Array): Uint8Array;
-  setMeshLoader(loader: MeshLoader): void;
   setStaticCanvasMode(staticMode: boolean): void;
 }
 
@@ -194,11 +192,8 @@ export function createRenderer(canvas: HTMLCanvasElement): VeronRenderer {
     skin: gl.getUniformLocation(modelProg, "skin"),
   };
 
-  const baker = new RoomBaker(gl, emptyVao, caps);
-  const roomRenderer = new RoomRenderer(gl, reversedZ);
-  const rooms = new RoomCache(gl, undefined, (mesh) => {
-    baker.bakeRoom(mesh);
-  });
+  const halls = new HallRenderer(gl, emptyVao, reversedZ);
+  const lake = new LakeRenderer(gl, emptyVao, reversedZ);
   const backdrop = new BackdropPipeline(gl, emptyVao, caps);
   const surfaces = new SurfaceManager(gl, emptyVao);
   const controllerMesh: ControllerMesh = createControllerMesh(gl);
@@ -350,10 +345,8 @@ export function createRenderer(canvas: HTMLCanvasElement): VeronRenderer {
   ): void {
     const sky = frame.sky;
     const room = sky.room;
-    const roomMesh = room ? rooms.get(room.world) : undefined;
-    const baked = room ? baker.rooms.get(room.world) : undefined;
     const amount = room ? room.amount : 0;
-    const hasRoom = Boolean(room && roomMesh && baked);
+    const hasRoom = room !== null && (room.world === "Lake" ? lake.ready : halls.ready(room.world));
 
     gl.viewport(vpX, vpY, vpW, vpH);
     gl.scissor(vpX, vpY, vpW, vpH);
@@ -398,18 +391,9 @@ export function createRenderer(canvas: HTMLCanvasElement): VeronRenderer {
       gl.bindVertexArray(null);
     }
 
-    // 1. Room geometry (UV-lightmapped + procedural albedo + culled + front-to-back).
+    // 1. The room itself.
     if (hasRoom) {
-      roomRenderer.draw(
-        roomMesh!,
-        baked!,
-        baker,
-        sky,
-        room!,
-        viewPose,
-        fov,
-        backdrop.filmRt.texture,
-      );
+      (room.world === "Lake" ? lake : halls).draw(sky, room, viewPose, fov, backdrop.filmRt.texture);
     }
 
     // 2. Ambient sky (or transition fade over the room).
@@ -640,19 +624,26 @@ export function createRenderer(canvas: HTMLCanvasElement): VeronRenderer {
   function updateFrameResources(frame: Frame, forceBackdrop: boolean): void {
     const nowMs = performance.now();
     const room = frame.sky.room;
-    if (room) {
-      const mesh = rooms.get(room.world);
-      if (!mesh) {
-        void rooms.prepare(room.world);
-      } else {
-        const baked = baker.bakeRoom(mesh);
-        roomRenderer.prepareFrame(baker, baked, room, frame.sky.shade, forceBackdrop);
-      }
+    if (room?.world === "Lake") {
+      if (!lake.asked) lake.prepare().catch(console.error);
+    } else if (room) {
+      if (!halls.asked(room.world)) halls.prepare(room.world).catch(console.error);
+      halls.update(frame.sky, nowMs, forceBackdrop);
     }
     const { people = [], mirror } = frame;
     figures.prepare(mirror ? [...people, mirror.person] : people);
     figures.reflect(mirror);
     backdrop.updateFilm(frame.screen, nowMs, forceBackdrop);
+    if (room?.world === "Lake") {
+      lake.update(
+        frame.sky,
+        backdrop.filmRt.texture,
+        frame.screen && backdrop.hasPicture ? backdrop.screenTex : null,
+        backdrop.screenGeneration,
+        nowMs,
+        forceBackdrop,
+      );
+    }
     if (frame.surfaces.length > 0) {
       backdrop.updatePanorama(frame.sky, nowMs, forceBackdrop);
       surfaces.update(frame.surfaces, frame.sky, frame.screen, backdrop, forceBackdrop);
@@ -661,6 +652,7 @@ export function createRenderer(canvas: HTMLCanvasElement): VeronRenderer {
 
   let lastXrFrameRef: Frame | null = null;
   const xr = new XrSessionManager(gl, caps, {
+    scale: () => halls.scale,
     onFrame(
       _xrFrame: XRFrame,
       eyes: readonly XrEyeView[],
@@ -797,7 +789,7 @@ export function createRenderer(canvas: HTMLCanvasElement): VeronRenderer {
     gl,
     caps,
     prepare(world: World): Promise<void> {
-      return rooms.prepare(world);
+      return world === "Lake" ? lake.prepare() : halls.prepare(world);
     },
     render(frame: Frame, viewer: Matrix): void {
       if (xr.session) {
@@ -833,17 +825,13 @@ export function createRenderer(canvas: HTMLCanvasElement): VeronRenderer {
     renderView,
     renderStereo,
     readPixels,
-    setMeshLoader(loader: MeshLoader): void {
-      rooms.setLoader(loader);
-    },
     setStaticCanvasMode(staticMode: boolean): void {
       backdrop.setStaticCanvasMode(staticMode);
     },
     dispose(): void {
       xr.dispose();
-      rooms.dispose();
-      baker.dispose();
-      roomRenderer.dispose();
+      halls.dispose();
+      lake.dispose();
       backdrop.dispose();
       surfaces.dispose();
       disposeControllerMesh(gl, controllerMesh);

@@ -8,7 +8,7 @@ layout(location=4) in vec4 weights;
 layout(location=0) out vec3 facing;
 layout(location=1) out vec3 standing;
 layout(location=2) out vec2 uv;
-layout(std140,binding=2) uniform Bones {
+layout(std140,binding=8) uniform Bones {
     // Three rows for each: from the model at rest to where they stand.
     vec4 rows[768];
 };

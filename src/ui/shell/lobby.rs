@@ -564,7 +564,7 @@ fn listen(d: &mut Desktop) {
         listener: Some(d.shell.head.unwrap_or_else(|| own(d))),
         speakers: heads(d),
         volumes: d.shell.lobby.volumes(),
-        ..Scene::in_room(Some(&d.shell.theater.room()))
+        ..Scene::in_room(Some(&d.shell.theater.room()), d.shell.theater.part(d.now))
     };
     d.shell.lobby.link.listen(scene)
 }

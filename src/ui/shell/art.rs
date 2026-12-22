@@ -12,8 +12,8 @@ const COVER: &str = "thumbnails/Orrery.png";
 /// Who is in the call, with a face that is nobody's.
 const PEOPLE: [(&str, &str); 5] = [
     ("Juniper", "thumbnails/Sclimmer.png"),
-    ("Milo", "thumbnails/Living.png"),
-    ("Wren", "thumbnails/Deck.png"),
+    ("Milo", "thumbnails/Penthouse.png"),
+    ("Wren", "thumbnails/Stillwater.png"),
     ("Otis", "thumbnails/Lanterns.png"),
     ("Pip", "thumbnails/Marquee.png"),
 ];

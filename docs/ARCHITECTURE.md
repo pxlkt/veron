@@ -276,27 +276,33 @@ dark for a blink and the room is then seen from that seat. Your facing
 stays the same. The room stands so that the seat's eyes are where your head
 was when you sat down, however low you sit, and from every seat the whole
 picture clears the chairs in front. The left stick stands you up and walks,
-1.8 m a second, the way you look: eyes 1.6 m over the floor, which knows the
-rows' steps, through furniture but not through walls or the stage
-(`Plan::open`). Press a seat to sit down again, or point at a chair in the room
+1.7 m a second, the way you look: eyes 1.6 m over the floor, which knows the
+rows' steps, and round furniture and walls (src/environment/world/walk.rs, from
+the plan's `ground`). It takes a moment to set off and to stop, and pushing
+against something slides along it. Press a seat to sit down again, or point at a chair in the room
 and press **Sit**: while standing, or while the taskbar is out with no panel. Ambient restores the sky choices and the adjustable
 size and curve. The room
 fits the film to its flat screen and stays fixed when the desktop moves.
 
-Select **Penthouse Deck** in Rooms for a 6.96 m screen at the railing
-and three loungers above the city. The middle lounger is the home seat.
+**Penthouse** is one flat above the city that you can walk all through, with
+the names of its parts on the seat map. **Deck** has a 6.96 m screen at the
+railing and three loungers, the middle one being the home seat. **Living Room**
+has three sofa seats facing a 3.16 m TV. **Bed** has three places on it, with a
+2.74 m TV pitched down from the ceiling. The bed faces the way you do and the
+room stays level, so you look up at the screen, while the other rooms lean back
+with the desktop. The chairs of the deck and The Marquee stand 0.2 m back,
+which leaves room for your head.
+
+The film is on in the part you are in. Walk through a door and it goes dark
+there and comes on where you are now; the other screens stay dark.
 Choose **Day**, **Sunset** or **Night** beside the seat map. The whole
 penthouse eases between them, starting at sunset and keeping the choice
 for the session. The film lights the penthouse most strongly at night.
 
-**Living Room** has three sofa seats facing a 3.16 m TV. **Bedroom**
-has three places on the bed, with a 2.74 m TV pitched down from the
-ceiling. Its bed faces the way you do and the room stays level, so you look
-up at the screen, while the other rooms lean back with the desktop. The
-chairs of the deck and The Marquee stand 0.2 m back, which leaves room for
-your head.
-The deck, living room, kitchen and bedroom share one building. The other
-screens stay dark.
+**Stillwater** is a round cedar deck on a mountain lake, with seven chaises in
+two rows, two bowls of fire and a 20 m screen that stands in the water 16 m
+off. The lake mirrors the film, and by night the aurora over the peaks slowly
+takes up its colors. It has the same three times of day.
 
 Each physical world in src/environment/world.rs supplies a plan, a preview
 and a geometry builder. The plan (`Plan`) is its perimeter, its
@@ -308,6 +314,44 @@ At most once every 32 ms, src/swatch.comp filters the window into a
 32 × 18 field of overlapping colour averages. Room surfaces sample that
 field once, with distance, surface orientation and material controlling
 how much screen light reaches them. In ambient mode it supplies the halo.
+
+### How the rooms are lit
+
+How light spreads in The Marquee and the penthouse is worked out beforehand, by
+src/environment/world/bake.rs, which only the tests build. It takes the mesh of
+world.rs, dresses it in what world/finish.rs says each material is, follows
+light through the room, and writes to `rooms/`, which is checked in and built
+into the binary:
+
+- the mesh, with a place for each surface in the pictures of light
+- the light on everything, by kinds: day, dusk, night (in the cinema its guide
+  lights), lamps and the film, in the penthouse one for each part's screen
+- where each kind mostly comes from, which lets the relief of a material show
+- the room all round, for what is shiny in it
+
+src/environment/interior.rs adds the kinds up on the GPU, for the time of day
+and the house lights, whenever those change (src/room-light.comp, room-way.comp
+and room-round.comp). So a frame looks its light up, and src/surface.glsl adds
+the material, the film's light and what is mirrored.
+
+After a change to a room's shapes, finishes or lamps run
+
+    scripts/rooms.sh                # all of them, some minutes each
+    scripts/rooms.sh penthouse 0.1  # one, as a rough draft
+    cd web && bun run rooms         # the browser's smaller pictures
+
+The test the_rooms_are_lit_as_they_are_built fails until that is done. How much
+there is of each kind of light is `amounts` in src/room.glsl, and needs none of
+it. The materials' pictures come from scripts/materials.py: photographs by
+[Poly Haven](https://polyhaven.com), which are in the public domain (CC0), and
+some it draws.
+
+Stillwater has open sky for light and no rooms to spread it in, so nothing of
+it is baked: src/lake.glsl lights it as it is drawn. Its land and stars are
+drawn by direction when it is first entered, a tile a frame
+(src/environment/valley.rs).
+
+### The panorama
 
 The compositor also keeps a 1024 × 512 panorama of the sky or a soft room tint
 (src/environment.comp, src/lighting.comp) at up to 30 Hz. Nothing shows it:
@@ -661,7 +705,9 @@ reachable. The code friends type is the tunnel's name without its
 - **Everyone** wears their avatar ([AVATARS](AVATARS.md), src/avatar): the head
   and hands go where theirs are, fingers curl as theirs do on the controllers,
   the seat or the way they walk poses the rest, and the mouth follows their
-  voice. Whoever has chosen none is a grey Tworpian (assets/avatars/tworpian,
+  voice. A walk is worked out from how the head moves over the floor
+  (src/avatar/gait.rs), so it is the same for a stick and for real steps, and
+  nothing more is sent for it. Whoever has chosen none is a grey Tworpian (assets/avatars/tworpian,
   made by web/scripts/tworpian.ts). The card on the right of the panel shows
   yours and leads to the Dressing Room (src/ui/shell/dressing.rs).
 - **People here** leads to a page for each of the others: how loud they are for
@@ -792,7 +838,9 @@ The theater_light_and_parallax test exports bright and dark views of The
 Marquee and all three times of day on the deck to VERON_SCENE_DIR.
 With --nocapture it also reports full-resolution headless eye timings.
 The penthouse_views test exports views around each pillow and sofa seat,
-plus the terrace looking in and an exterior view.
+plus the terrace looking in and an exterior view, and lake_views those of
+Stillwater. look_at_a_walk exports an avatar's steps: the one in VERON_AVATAR,
+or else the Tworpian.
 Set VERON_FILM to a local 16:9 still to replace the two-colour test
 pattern. Set VERON_THUMBNAIL_DIR to an existing directory when running
 the animated_scenes test to export RGBA8 thumbnails and 1024 × 512 panoramas.

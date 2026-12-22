@@ -11,7 +11,7 @@ pub mod cast;
 mod models;
 pub mod presenter;
 use crate::{
-    environment::{Hall, Sky},
+    environment::{Sky, Standing},
     geom::{Matrix, Placement, Pose, ZOrder, beam},
     vulkan::{self, Draw, Figure, Fill, Image, Mesh, Picture, Sheet, Viewport},
 };
@@ -100,7 +100,8 @@ pub struct Beam {
 }
 /// The world at one moment of the compositor's.
 pub struct Scene {
-    pub room: Option<Arc<Hall>>,
+    /// The world they are in, once it has been loaded.
+    pub room: Option<Standing>,
     pub sky: Sky,
     /// The theater screen's picture, as the light it casts.
     pub film: Arc<Image>,
@@ -219,14 +220,16 @@ fn paint(
         0.
     };
     let amount = sky.immersion();
-    let room = scene.room.as_ref().zip(sky.room).map(|(hall, room)| {
+    let room = scene.room.as_ref().zip(sky.room).map(|(standing, room)| {
         let [x, y, z] = Pose(Pose(view.pose).within(room.frame)).origin();
-        let screen = room.world.screen();
+        let screen = room.screen();
         let [a, b, c] = screen.center;
         let [yaw, pitch, roll] = screen.angles;
         vulkan::WorldDraw {
-            geometry: hall.geometry(),
+            world: room.world as usize,
+            geometry: &standing.geometry,
             film: &scene.film,
+            views: &standing.views,
             clip: view.clip(room.frame).0,
             screen: [a, b, c, screen.half[0]],
             orientation: [yaw, pitch, roll, screen.half[1]],
@@ -236,7 +239,7 @@ fn paint(
                 1. - room.blink,
                 room.time,
             ],
-            eye: [x, y, z, 0.],
+            eye: [x, y, z, seconds],
         }
     });
     let shade = PROP_FLOOR + (1. - PROP_FLOOR) * sky.shade.clamp(0., 1.);
@@ -512,12 +515,12 @@ pub mod tests {
     #[test]
     #[ignore = "requires Vulkan"]
     fn the_desktop_is_drawn_over_a_room_and_the_screen_within_it() -> Result<()> {
-        use crate::environment::World;
+        use crate::environment::{Film, Hall, World};
         let gpu = Gpu::new()?;
         let size = [480, 512];
         let mut viewport = Viewport::new(&Raster::new(&gpu, size)?)?;
         let film = solid(&gpu, FILM, [20, 20, 20, 255])?;
-        let hall = Arc::new(World::Cinema.build(&gpu)?);
+        let mut hall = Hall::new(&gpu, World::Cinema)?;
         let mut seen = |order: ZOrder, out: f32| -> Result<usize> {
             let quad = Quad {
                 image: solid(&gpu, [8, 8], [255, 0, 255, 255])?,
@@ -531,13 +534,14 @@ pub mod tests {
             let mut sky = sky(Environment::Black);
             sky.room = Some(crate::environment::Room {
                 world: World::Cinema,
+                part: 0,
                 time: 0.,
                 amount: 1.,
                 frame: sky.frame,
                 blink: 0.,
             });
             let mut scene = world(sky, &film, vec![quad]);
-            scene.room = Some(hall.clone());
+            scene.room = Some(hall.whole(&sky, &Film::new(&gpu)?, None, false)?);
             let from = view(eye(crate::geom::CENTER, 0., 0.));
             draw(&mut viewport, &from, &scene, 0., &[], &[])?;
             let rgba = viewport.texture.pixels()?;
@@ -939,7 +943,10 @@ pub mod tests {
     #[test]
     #[ignore = "requires Vulkan"]
     fn the_real_world_is_an_environment() -> Result<()> {
-        use crate::{environment::Room, vr::passthrough::THRESHOLD};
+        use crate::{
+            environment::{Film, Hall, Room, World},
+            vr::passthrough::THRESHOLD,
+        };
         let gpu = Gpu::new()?;
         let size = [200, 200];
         let mut viewport = Viewport::new(&Raster::new(&gpu, size)?)?;
@@ -951,12 +958,14 @@ pub mod tests {
             alpha: 1.,
             order: ZOrder::Window,
         };
-        let hall = Arc::new(crate::environment::World::Cinema.build(&gpu)?);
+        let mut hall = Hall::new(&gpu, World::Cinema)?;
         // How much of the picture is the real world, and whether the rest is
         // clear of it.
         let mut seen = |sky: Sky, yaw: f32, name: &str| -> Result<f32> {
             let mut scene = world(sky, &film, vec![window.clone()]);
-            scene.room = sky.room.map(|_| hall.clone());
+            if sky.room.is_some() {
+                scene.room = Some(hall.whole(&sky, &Film::new(&gpu)?, None, false)?)
+            }
             let v = View {
                 pose: eye([0., 1.5, 0.], yaw, 0.),
                 fov: [-1., 1., 1., -1.],
@@ -1000,7 +1009,8 @@ pub mod tests {
         assert!((seen(missing, 0., "real-missing")? - window).abs() < 0.01);
         let room = |amount| Sky {
             room: Some(Room {
-                world: crate::environment::World::Cinema,
+                world: World::Cinema,
+                part: 0,
                 time: 0.,
                 amount,
                 frame: whole.frame,
@@ -1018,7 +1028,7 @@ pub mod tests {
     #[ignore = "requires Vulkan"]
     fn nothing_in_a_room_is_as_green_as_the_real_world_s_window() -> Result<()> {
         use crate::{
-            environment::{Room, World},
+            environment::{Film, Hall, Room, World},
             ui::shell::theater::Glow,
             vr::passthrough::THRESHOLD,
         };
@@ -1036,13 +1046,18 @@ pub mod tests {
             });
             lit.room = Some(Room {
                 world: room,
+                part: 0,
                 time: 0.,
                 amount: 1.,
                 frame: lit.frame,
                 blink: 0.,
             });
             let mut scene = world(lit, &film, vec![]);
-            scene.room = Some(Arc::new(room.build(&gpu)?));
+            let mut film = Film::new(&gpu)?;
+            film.texture.wait()?;
+            (film.texture).upload(&[0, 255, 0, 255].repeat((FILM[0] * FILM[1]) as usize))?;
+            let mut hall = Hall::new(&gpu, room)?;
+            scene.room = Some(hall.whole(&lit, &film, Some(&film.texture), true)?);
             let mut greenest = [0; 2];
             for turn in 0..6 {
                 let v = View {

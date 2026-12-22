@@ -32,7 +32,8 @@ with as little work as there can be:
 - **Shaders** are not copied. The client compiles the `.glsl`, `.vert` and
   `.frag` files in `src/`, which `sync` turns into GLSL ES 3.
 - **Rooms** are not modeled again. `sync` exports each world's mesh, plan,
-  seats and screen from src/environment/world.rs.
+  seats and screen from src/environment/world.rs. The meshes of the lit rooms
+  come straight from `rooms/`, and their pictures from there at half the size.
 - **The interface** is written in TypeScript, one file for each Rust file
   under the same name (`src/ui/shell/theater.rs` is
   `web/src/ui/shell/theater.ts`),
@@ -96,16 +97,22 @@ has. They are told of and do not count.
 ## Changing the rooms
 
 Change the Rust or the shaders and run `bun run parity rooms`. It exports them
-anew, draws 168 views in both and holds each to an average, to its structure
+anew, draws 221 views in both and holds each to an average, to its structure
 and to its worst patch of 16 x 16 pixels, so that a missing lamp counts.
 
-To be fast the client does not run the room shaders as they are. sync/rooms.ts
-takes them apart: light is baked into textures when a room loads, and what is
-finer than those stays in small shaders, one for each kind of material. Where
-it alters a line, that line has to be there. If it is not, `sync` stops and
-prints it, and that place in sync/rooms.ts wants the same change. New shapes
-and moved furniture need nothing. A new material wants a kind in
-src/environment/world/export.rs.
+The client runs the same room shaders, and light is worked out beforehand for
+both: see [ARCHITECTURE](ARCHITECTURE.md#how-the-rooms-are-lit). Once
+scripts/rooms.sh or scripts/materials.py have been run, `bun run rooms` makes the
+client's own pictures in web/assets, which are checked in too. Stillwater's land is
+as well: `bun run land` draws it. New shapes and
+moved furniture need nothing here.
+
+web/src/render/hall.ts draws the depth of a room first and then only what shows,
+near and far with a shader each. It also watches the time between frames. If
+that stays over 22 ms it changes to a light version of the shader, without
+reliefs and with reflections on metal alone, and asks the headset for four fifths
+of the resolution. If that does not help, the room was not what was slow, and it
+changes back.
 
 `bun run bench` measures a frame for both eyes on the weakest GPU it finds.
 

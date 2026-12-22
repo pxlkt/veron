@@ -1,4 +1,4 @@
-use super::{dressed::Dressed, figure::*, *};
+use super::{dressed::Dressed, figure::*, turn::Point, *};
 use crate::{
     geom::Pose,
     scene::{Person, View, portrait},
@@ -37,6 +37,294 @@ fn now(stance: Stance) -> Now<'static> {
         mouth: [0.; 3],
         expression: None,
     }
+}
+/// Bones of someone with legs, and nothing round them.
+fn walker() -> Figure {
+    let mut bones: Vec<model::Bone> = vec![];
+    let mut bone = |above: Option<usize>, at: Point| {
+        bones.push(model::Bone {
+            name: String::new(),
+            above,
+            at,
+        });
+        bones.len() - 1
+    };
+    let hips = bone(None, [0., 0.9, 0.]);
+    let chest = bone(Some(hips), [0., 1.2, 0.]);
+    let head = bone(Some(chest), [0., 1.42, 0.]);
+    let legs = [1., -1.].map(|side| {
+        let upper = bone(Some(hips), [side * 0.09, 0.86, 0.]);
+        let lower = bone(Some(upper), [side * 0.09, 0.47, 0.01]);
+        let foot = bone(Some(lower), [side * 0.09, 0.08, -0.01]);
+        Some(rig::Leg { upper, lower, foot })
+    });
+    let arms = [1., -1.].map(|side| {
+        let upper = bone(Some(chest), [side * 0.17, 1.35, 0.]);
+        let lower = bone(Some(upper), [side * 0.42, 1.35, 0.]);
+        let hand = bone(Some(lower), [side * 0.67, 1.35, 0.]);
+        Some(rig::Arm {
+            shoulder: None,
+            upper,
+            lower,
+            hand,
+            fingers: Default::default(),
+            palm: turn::NONE,
+        })
+    });
+    let rig = rig::Rig {
+        bones,
+        models: vec![],
+        eyes: [0., 1.5, 0.08],
+        top: 0.12,
+        head,
+        trunk: vec![hips, chest],
+        hips: Some(hips),
+        chest,
+        sight: vec![],
+        arms,
+        legs,
+        tail: vec![],
+        chains: vec![],
+        capsules: vec![],
+        face: Default::default(),
+        seat: 0.09,
+        grips: [None; 2],
+    };
+    Figure::new(rig, 1)
+}
+const FLOOR: f32 = 1.5;
+/// Where the feet are after each frame of a walk this way, with the head's
+/// place, both as the model has its axes.
+fn walk(
+    f: &mut Figure,
+    from: Point,
+    speed: Point,
+    rate: f32,
+    long: f32,
+) -> Vec<([Point; 2], Point)> {
+    let feet = [0, 1].map(|i| f.rig.legs[i].as_ref().unwrap().foot);
+    (1..=(long * rate) as usize)
+        .map(|n| {
+            let [x, y, z] = turn::add(from, speed, n as f32 / rate);
+            let now = Now {
+                // The desktop has x and z the other way.
+                head: Pose::aimed([-x, y, -z], 0., 0.),
+                ..now(Stance::Standing { floor: FLOOR })
+            };
+            f.step(&now, 1. / rate);
+            (feet.map(|b| f.posed.at[b]), [x, y, z])
+        })
+        .collect()
+}
+/// A foot on the floor stays where it is, and they take turns.
+#[test]
+fn feet_do_not_slide() {
+    for rate in [30., 72., 144.] {
+        for speed in [
+            [0., 0., 0.8],
+            [0., 0., 1.7],
+            [0., 0., -1.2],
+            [1.4, 0., 0.],
+            [-1., 0., 1.],
+        ] {
+            let mut f = walker();
+            walk(&mut f, [0.; 3], [0.; 3], rate, 0.5);
+            let fast = turn::length(speed);
+            let went = walk(&mut f, [0.; 3], speed, rate, 5.);
+            let went = &went[rate as usize..];
+            let (mut steps, mut last, mut slid) = (0, 2, 0f32);
+            for pair in went.windows(2) {
+                let (was, (feet, head)) = (pair[0].0, &pair[1]);
+                let moved = [0, 1].map(|i| {
+                    let d = turn::sub(feet[i], was[i]);
+                    d[0].hypot(d[2]) * rate
+                });
+                let on = (moved[1] < moved[0]) as usize;
+                slid = slid.max(moved[on]);
+                if on != last && moved[1 - on] > fast {
+                    (steps, last) = (steps + 1, on)
+                }
+                for foot in feet {
+                    let far = turn::sub(*foot, *head);
+                    assert!(far[0].hypot(far[2]) < 0.75, "{speed:?} at {rate}: {far:?}");
+                    assert!((-FLOOR + 0.05..-FLOOR + 0.42).contains(&foot[1]))
+                }
+            }
+            println!("{speed:?} at {rate}: {steps} steps, slid {slid} m/s");
+            assert!(
+                slid < 0.3 * fast,
+                "{speed:?} at {rate}: a foot slid at {slid} m/s"
+            );
+            let quick = steps as f32 / 4.;
+            assert!(
+                (1.2..4.).contains(&quick),
+                "{speed:?} at {rate}: {quick} steps a second"
+            )
+        }
+    }
+}
+/// Once they stop, both feet are under them again.
+#[test]
+fn who_stops_stands() {
+    let mut f = walker();
+    walk(&mut f, [0.; 3], [0., 0., 1.7], 90., 2.2);
+    let went = walk(&mut f, [0., 0., 3.74], [0.; 3], 90., 1.5);
+    let (feet, head) = went.last().unwrap();
+    for (foot, side) in feet.iter().zip([1., -1.]) {
+        assert!((foot[0] - side * 0.09).abs() < 0.17, "{foot:?}");
+        assert!((foot[2] - head[2]).abs() < 0.25, "{foot:?} {head:?}");
+        assert!((foot[1] + FLOOR - 0.08).abs() < 0.01, "{foot:?}")
+    }
+    // And nothing goes on by itself.
+    let again = walk(&mut f, *head, [0.; 3], 90., 0.2);
+    for (a, b) in again.last().unwrap().0.iter().zip(feet) {
+        assert!(turn::length(turn::sub(*a, *b)) < 1e-3, "{a:?} {b:?}")
+    }
+}
+/// Nobody who sits down is on the seat within a frame.
+#[test]
+fn sitting_down_takes_a_moment() {
+    let mut f = walker();
+    walk(&mut f, [0.; 3], [0.; 3], 90., 1.);
+    let hips = f.rig.hips.unwrap();
+    let mut was = f.posed.at[hips];
+    let first = was;
+    for _ in 0..90 {
+        f.step(&now(Stance::Seated(CINEMA)), 1. / 90.);
+        let at = f.posed.at[hips];
+        assert!(turn::length(turn::sub(at, was)) < 0.05, "{was:?} to {at:?}");
+        was = at
+    }
+    assert!(turn::length(turn::sub(was, first)) > 0.1);
+    let mut sat = walker();
+    sat.step(&now(Stance::Seated(CINEMA)), 1. / 90.);
+    assert!(turn::length(turn::sub(was, sat.posed.at[hips])) < 1e-4)
+}
+/// A walk with all there is to one, which web/src/avatar/figure.test.ts takes
+/// too. Set VERON_WALK to write down anew how it goes.
+#[test]
+fn the_browser_walks_the_same_way() {
+    let at = concat!(env!("CARGO_MANIFEST_DIR"), "/web/src/avatar/walk.json");
+    let mut f = walker();
+    let short = |v: f32| (v as f64 * 1e4).round() / 1e4;
+    let (mut x, mut z, mut heads, mut frames) = (0f32, 0f32, vec![], vec![]);
+    for n in 0..72 * 6 {
+        let t = n as f32 / 72.;
+        // Ahead, aside, round a corner, back, and to a seat.
+        let ([right, back], yaw) = match t {
+            ..0.3 => ([0., 0.], 0.),
+            ..1.8 => ([0., -1.7], 0.),
+            ..2.6 => ([1.2, 0.], 0.),
+            ..3.8 => ([-0.9, -0.9], (t - 2.6) * 0.9),
+            ..4.6 => ([0.4, 1.], 1.08),
+            _ => ([0., 0.], 0.2),
+        };
+        (x, z) = (x + right / 72., z + back / 72.);
+        let (sits, head) = (t >= 5.2, [x, z, yaw].map(short));
+        let [a, b, turned] = head.map(|v| v as f32);
+        let now = Now {
+            head: Pose::aimed([a, 0., b], turned, 0.),
+            ..now(if sits {
+                Stance::Seated(CINEMA)
+            } else {
+                Stance::Standing { floor: FLOOR }
+            })
+        };
+        heads.push((head, sits));
+        f.step(&now, 1. / 72.);
+        if n % 9 == 8 {
+            let at = f.posed.at.iter().map(|p| p.map(short));
+            frames.push(at.collect::<Vec<_>>())
+        }
+    }
+    let bones = f.rig.bones.iter().map(|b| (b.above, b.at.map(short)));
+    let goes = serde_json::json!({
+        "floor": FLOOR,
+        "seat": CINEMA,
+        "bones": bones.collect::<Vec<_>>(),
+        "heads": heads,
+        "every": 9,
+        "frames": frames,
+    });
+    if std::env::var_os("VERON_WALK").is_some() {
+        std::fs::write(at, format!("{goes}\n")).unwrap()
+    }
+    let written: serde_json::Value = serde_json::from_slice(&std::fs::read(at).unwrap()).unwrap();
+    assert!(near(&goes, &written), "it is written down otherwise")
+}
+fn near(a: &serde_json::Value, b: &serde_json::Value) -> bool {
+    use serde_json::Value::*;
+    match (a, b) {
+        (Number(a), Number(b)) => (a.as_f64().unwrap() - b.as_f64().unwrap()).abs() < 2e-3,
+        (Array(a), Array(b)) => a.len() == b.len() && a.iter().zip(b).all(|(a, b)| near(a, b)),
+        (Object(a), Object(b)) => {
+            a.len() == b.len() && a.iter().all(|(k, a)| b.get(k).is_some_and(|b| near(a, b)))
+        }
+        _ => a == b,
+    }
+}
+/// Pictures of a walk, for whoever changes it: ahead, back, to the side, and
+/// from standing. Set VERON_AVATAR and VERON_SCENE_DIR as below; without the
+/// first it is the Tworpian.
+#[test]
+#[ignore = "requires Vulkan"]
+fn look_at_a_walk() -> Result<()> {
+    let dir = std::path::PathBuf::from(std::env::var_os("VERON_SCENE_DIR").unwrap());
+    let gpu = Gpu::new()?;
+    let avatar = match std::env::var_os("VERON_AVATAR") {
+        Some(at) => Arc::new(Avatar::open("", Path::new(&at))?),
+        None => Avatar::tworpian(),
+    };
+    let size = [300, 420];
+    let mut viewport = Viewport::new(&Raster::new(&gpu, size)?)?;
+    let floor = Stance::Standing { floor: 1.5 };
+    // Where to, as the desktop has its axes, and from where it is seen.
+    let ways = [
+        ("ahead", [0., 0., -1.7], 1.9),
+        ("front", [0., 0., -1.7], std::f32::consts::PI - 0.3),
+        ("slow", [0., 0., -0.7], 1.9),
+        ("back", [0., 0., 1.4], 1.9),
+        ("aside", [1.4, 0., 0.], std::f32::consts::PI),
+        ("starts", [0., 0., -1.7], 1.9),
+    ];
+    for (name, speed, yaw) in ways {
+        let first = avatar.folder.outfit();
+        let mut dressed = Dressed::new(&gpu, &avatar, &first, 7, &Default::default())?;
+        let from = if name == "starts" { 0 } else { 220 };
+        for n in 0..from + 96 {
+            let t = (n as f32 - 30.).max(0.) / 90.;
+            let at = turn::add([0.; 3], speed, t);
+            let now = Now {
+                head: Pose::aimed(at, 0., 0.),
+                ..now(floor)
+            };
+            dressed.figure.step(&now, 1. / 90.);
+            if n < from || n % 8 != 0 {
+                continue;
+            }
+            let middle = [at[0], -0.68, at[2] - 0.05];
+            let view = View {
+                pose: Pose(Pose::aimed(middle, yaw, -0.1)).translate_local(0., 0., 2.6),
+                fov: [-0.27, 0.27, 0.38, -0.38],
+            };
+            let person = Person {
+                worn: dressed.frame()?,
+                pose: Pose::aimed([0.; 3], 0., 0.),
+            };
+            portrait(&mut viewport, &view, &person)?;
+            let mut pixels = viewport.texture.pixels()?;
+            for p in pixels.as_chunks_mut::<4>().0 {
+                let a = p[3] as f32 / 255.;
+                for (v, under) in p[..3].iter_mut().zip([70., 76., 92.]) {
+                    *v = (*v as f32 + under * (1. - a)) as u8
+                }
+                p[3] = 255
+            }
+            let file = format!("{name}-{:02}.png", (n - from) / 8);
+            crate::scene::tests::save(&dir.join(file), size, &pixels)?
+        }
+    }
+    Ok(())
 }
 /// Set VERON_AVATAR to a folder and VERON_SCENE_DIR to where its pictures go.
 #[test]
