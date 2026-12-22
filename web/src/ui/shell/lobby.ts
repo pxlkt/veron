@@ -126,7 +126,7 @@ export class State {
       const person = before.find((p) => p.id === id) ?? new tags.Person(id, body);
       person.call(name, muted);
       if (shell.sees && this.fetch) person.wear(look, this.fetch);
-      const stance = shell.theater.stance(seat, body.head, body.stands) ?? { Standing: { floor: FLOOR } };
+      const stance = shell.theater.stance(seat, body) ?? { Standing: { floor: FLOOR } };
       person.update(now, since, body, stance, this.levels.get(id) ?? null);
       return [person];
     });
@@ -153,9 +153,10 @@ export class State {
       if (picture) this.portraits.set(id, picture);
     }
   }
-  /** Whether someone else sits there. */
+  /** Whether someone else sits there, or is about to be back. */
   taken(seat: number): boolean {
-    return this.members.some((p) => p.id !== (this.own ?? 0) && p.seat === seat);
+    const has = (p: Member) => p.seat === seat && !this.bodies.get(p.id)?.left;
+    return this.members.some((p) => p.id !== (this.own ?? 0) && has(p));
   }
 }
 /** The card, `x` from the left. */

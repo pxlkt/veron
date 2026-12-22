@@ -10,6 +10,11 @@ const GIRTH = 0.18;
 export const STANDS = 1.6;
 /** Meters a second, how fast that is reached, and how fast it is lost. */
 export const SPEED = 1.7;
+/** Who runs is so many times as fast. */
+export const RUN = 1.9;
+/** How fast a jump leaves the floor, and what brings them back to it. */
+const LEAP = 3;
+const FALL = 9.8;
 const STARTS = 6;
 const STOPS = 9;
 /** How much of the way up or down a step the eyes get in a second. */
@@ -91,19 +96,32 @@ export class Walk {
   /** Where they stand up to, and how long since they began. */
   private to: Pair;
   private up = 0;
+  /** How high they have jumped, and how fast they rise. */
+  private lift = 0;
+  private rises = 0;
   /** Where their eyes are, and where they were while they sat. */
   private constructor(
     ground: Ground,
     public at: Point,
     private from: Point,
+    seat: Pair,
     ahead: Pair,
   ) {
-    this.to = beside(ground, [from[0], from[2]], ahead);
+    this.to = beside(ground, seat, ahead);
   }
-  /** Out of a seat, where one looks along `seat`. */
-  static begin(ground: Ground, seat: Matrix): Walk {
+  /** Out of a seat, where one looks along `seat`, by someone whose eyes are at
+   *  `from`. */
+  static begin(ground: Ground, seat: Matrix, from: Point): Walk {
     const [eye, back] = [Pose(seat).origin(), Pose(seat).axis(2)];
-    return new Walk(ground, eye, eye, [-back[0], -back[2]]);
+    return new Walk(ground, from, from, [eye[0], eye[2]], [-back[0], -back[2]]);
+  }
+  /** Off the floor, if they are on it. */
+  jump(): void {
+    if (this.up >= RISE && !this.jumps()) this.rises = LEAP;
+  }
+  /** Whether they are in the air. */
+  jumps(): boolean {
+    return this.lift > 0 || this.rises > 0;
   }
   /** How far they are up, from 0 to 1. */
   risen(): number {
@@ -113,8 +131,8 @@ export class Walk {
   speed(): number {
     return Math.hypot(...this.velocity);
   }
-  /** `push` is where to and how fast, up to 1, in the room's frame. Their head
-   *  is really `aside` from `at`, as they lean and step about, and that is what
+  /** `push` is where to and how fast, 1 being a walk, in the room's frame.
+   *  Their head is really `aside` from `at`, as they lean and step about, and that is what
    *  walls stop. */
   update(ground: Ground, push: Pair, aside: Pair, dt: number): void {
     if (this.up < RISE) {
@@ -149,7 +167,11 @@ export class Walk {
       this.velocity = went.map((v) => v * k) as Pair;
     }
     const eyes = floorAt(ground, at) + STANDS;
-    const y = this.at[1] + (eyes - this.at[1]) * (1 - Math.exp(-CLIMB * dt));
+    const low = this.at[1] - this.lift;
+    this.lift += this.rises * dt - (FALL * dt * dt) / 2;
+    this.rises -= FALL * dt;
+    if (this.lift <= 0) this.lift = this.rises = 0;
+    const y = low + (eyes - low) * (1 - Math.exp(-CLIMB * dt)) + this.lift;
     this.at = [at[0] - aside[0], y, at[1] - aside[1]];
   }
 }

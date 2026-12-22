@@ -91,6 +91,43 @@ impl State {
             }
         }
     }
+    /// Whether they have walked away from their seat.
+    fn left(&self, id: u16) -> bool {
+        self.bodies.iter().any(|b| b.0 == id && b.1.left)
+    }
+    /// The seats that anyone but this one has.
+    fn taken(&self, but: Option<u16>) -> Vec<usize> {
+        let others = self.members.iter().filter(|p| Some(p.id) != but);
+        others
+            .filter(|p| !self.left(p.id))
+            .map(|p| p.seat)
+            .collect()
+    }
+    /// They have a seat again, whichever they had.
+    fn back(&mut self, id: u16) {
+        if let Some(body) = self.bodies.iter_mut().find(|b| b.0 == id) {
+            body.1.left = false
+        }
+    }
+    /// Whoever sits where this one does now moves over.
+    fn make_room(&mut self, for_whom: usize) {
+        let Member { id, seat, .. } = self.members[for_whom];
+        for i in 0..self.members.len() {
+            let Member {
+                id: other,
+                seat: theirs,
+                ..
+            } = self.members[i];
+            if other != id && theirs == seat && !self.left(other) {
+                self.move_over(i, seat)
+            }
+        }
+    }
+    /// Find them another seat, as near to this one as there is.
+    fn move_over(&mut self, i: usize, near: usize) {
+        let taken = self.taken(Some(self.members[i].id));
+        self.members[i].seat = free(self.room.world, &taken, near)
+    }
     /// What nobody wears any more is gone, unless it was sent to someone.
     fn tidy(&mut self) {
         let mut wardrobe = std::mem::take(&mut self.wardrobe);
@@ -99,7 +136,7 @@ impl State {
     }
 }
 /// A seat nobody has, as near to `wanted` as there is.
-fn free(world: Option<World>, taken: &[Member], wanted: usize) -> usize {
+fn free(world: Option<World>, taken: &[usize], wanted: usize) -> usize {
     let Some(world) = world else { return wanted };
     let seats = &world.plan().seats;
     let place = |seat: usize| {
@@ -112,7 +149,7 @@ fn free(world: Option<World>, taken: &[Member], wanted: usize) -> usize {
         (0..3).map(|i| (at[i] - to[i]).powi(2)).sum::<f32>()
     };
     (0..seats.len())
-        .filter(|seat| taken.iter().all(|p| p.seat != *seat))
+        .filter(|seat| !taken.contains(seat))
         .min_by(|a, b| far(*a).total_cmp(&far(*b)))
         // More people than seats share the last.
         .unwrap_or(seats.len() - 1)
@@ -197,23 +234,20 @@ impl Hall {
         let moved = state.room.world != room.world;
         state.room = room;
         state.members[0].seat = seat;
-        // Whoever sat where the host sits now moves over, and everyone finds
-        // a seat in another room.
-        for i in 1..state.members.len() {
-            let Member { seat: theirs, .. } = state.members[i];
-            if moved || theirs == seat {
-                let near = room
-                    .world
-                    .filter(|_| moved)
-                    .map_or(theirs, |w| w.plan().home);
-                let (before, after) = state.members.split_at(i);
-                let others = if moved {
-                    before.to_vec()
-                } else {
-                    [before, &after[1..]].concat()
-                };
-                state.members[i].seat = free(room.world, &others, near)
+        state.back(HOST);
+        if moved {
+            // Everyone finds a seat in another room.
+            let mut taken = vec![seat];
+            let near = room.world.map(|w| w.plan().home);
+            for i in 1..state.members.len() {
+                let Member { id, seat, .. } = state.members[i];
+                let theirs = free(room.world, &taken, near.unwrap_or(seat));
+                state.members[i].seat = theirs;
+                state.back(id);
+                taken.push(theirs)
             }
+        } else {
+            state.make_room(0)
         }
         drop(state);
         self.changed.send_replace(());
@@ -229,7 +263,11 @@ impl Hall {
         let id = state.next;
         state.next = state.next.checked_add(1).unwrap_or(HOST + 1);
         let world = state.room.world;
-        let seat = free(world, &state.members, world.map_or(0, |w| w.plan().home));
+        let seat = free(
+            world,
+            &state.taken(None),
+            world.map_or(0, |w| w.plan().home),
+        );
         let name = wire::name(name);
         state.members.push(Member {
             id,
@@ -259,13 +297,13 @@ impl Hall {
         let Some(world) = state.room.world else {
             return;
         };
-        let taken = state.members.iter().any(|p| p.seat == seat);
-        if taken || seat >= world.plan().seats.len() {
+        if state.taken(None).contains(&seat) || seat >= world.plan().seats.len() {
             return;
         }
         if let Some(member) = state.members.iter_mut().find(|p| p.id == id) {
             member.seat = seat
         }
+        state.back(id);
         drop(state);
         self.changed.send_replace(());
     }
@@ -360,12 +398,29 @@ impl Hall {
     pub fn talk(&self) -> broadcast::Receiver<Talk> {
         self.talk.subscribe()
     }
+    /// They are here now. A seat that someone comes back to may have been taken
+    /// in the meantime: the host has it all the same, and a guest finds another.
     pub fn stand(&self, id: u16, body: Body) {
         let mut state = self.state();
+        let back = state.left(id) && !body.left;
         match state.bodies.iter_mut().find(|b| b.0 == id) {
             Some(known) => known.1 = body,
             None => state.bodies.push((id, body)),
         }
+        let Some(i) = state.members.iter().position(|p| p.id == id) else {
+            return;
+        };
+        let seat = state.members[i].seat;
+        if !back || !state.taken(Some(id)).contains(&seat) {
+            return;
+        }
+        if id == HOST {
+            state.make_room(i)
+        } else {
+            state.move_over(i, seat)
+        }
+        drop(state);
+        self.changed.send_replace(());
     }
     /// Where everyone but this one is.
     pub fn others(&self, id: u16) -> Vec<(u16, Body)> {
@@ -490,6 +545,29 @@ pub mod tests {
         // The host takes theirs all the same, and they move over.
         hall.arrange(room(Some(World::Cinema)), before[1]);
         assert_eq!(seats(&hall)[0], before[1]);
+        assert!(apart(&seats(&hall)));
+        // One that someone has walked away from is there for others, and for
+        // them only until then.
+        let [first, second] = [ids[0], ids[1]];
+        let gone = |left| Body {
+            stands: left,
+            left,
+            ..Default::default()
+        };
+        let theirs = seats(&hall)[2];
+        hall.stand(second, gone(true));
+        hall.sit(first, theirs);
+        assert_eq!(seats(&hall)[1..3], [theirs; 2]);
+        hall.stand(second, gone(false));
+        assert_eq!(seats(&hall)[1], theirs);
+        assert!(apart(&seats(&hall)));
+        // The host has theirs back whoever sits there.
+        let own = seats(&hall)[0];
+        hall.stand(HOST, gone(true));
+        hall.sit(first, own);
+        assert_eq!(seats(&hall)[1], own);
+        hall.stand(HOST, gone(false));
+        assert_eq!(seats(&hall)[0], own);
         assert!(apart(&seats(&hall)));
         // Another room has other seats.
         let other = World::Penthouse;

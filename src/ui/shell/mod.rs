@@ -786,14 +786,19 @@ pub fn shortcuts(router: &Router, r: &mut Registry, sample: &Sample, clients: [O
     let pressed = |action: crate::registry::Action| {
         sample.buttons[action as usize] && !router.buttons[action as usize]
     };
-    // Y, held: face me. It acts once per hold.
+    // Y, held: face me. It acts once per hold. A tap sits down or stands up.
     let now = r.desktop.now;
     let view = &mut r.desktop.shell.view;
+    let mut tapped = false;
     if pressed(crate::registry::Action::Face) {
         view.facing = Some(now)
     } else if !sample.buttons[crate::registry::Action::Face as usize] {
-        view.facing = None
+        tapped = view.facing.take().is_some()
     }
+    if tapped && r.desktop.shell.theater.roams() {
+        theater::sit_or_stand(r)
+    }
+    let view = &mut r.desktop.shell.view;
     if view.facing.is_some_and(|since| now - since >= FACE_HOLD) {
         view.facing = None;
         click(r, Btn::Recenter);
@@ -801,7 +806,13 @@ pub fn shortcuts(router: &Router, r: &mut Registry, sample: &Sample, clients: [O
             r.desktop.cues.push((Cue::Press, 0, ray))
         }
     }
-    if pressed(crate::registry::Action::Voice) {
+    // A jumps where there is nothing to dictate into.
+    let s = &mut r.desktop.shell;
+    let jumps = s.theater.roams() && !voice::listens(s);
+    if pressed(crate::registry::Action::Voice) && jumps {
+        let stands = r.desktop.layout.stands();
+        s.theater.jump(now, s.head, stands)
+    } else if pressed(crate::registry::Action::Voice) {
         click(r, Btn::Voice);
         if let Some(ray) = sample.poses[1] {
             r.desktop.cues.push((Cue::Press, 1, ray))
@@ -868,9 +879,11 @@ pub fn shortcuts(router: &Router, r: &mut Registry, sample: &Sample, clients: [O
         if let Some(ray) = sample.poses[0] {
             d.cues.push((Cue::Press, 0, ray))
         }
-        s.theater.menu = !s.theater.menu;
-        if !s.theater.menu {
+        if s.theater.menu {
+            s.theater.menu = false;
             s.show(d.now, None)
+        } else {
+            theater::call(d)
         }
     }
 }

@@ -133,14 +133,26 @@ fn astray(at: Matrix, home: Matrix) -> bool {
 /// The user has just been faced: what they would not find comes home.
 /// Everything else stays where they put it.
 pub fn gather(s: &mut Shell, now: f32) {
-    const STILL: Matrix = [[1., 0., 0., 0.], [0., 1., 0., 0.], [0., 0., 1., 0.]];
     let bar = taskbar::home();
     if astray(Pose(s.dock.target()).then(bar), bar) {
-        s.dock.set(now, STILL, PANEL, Ease::InOut)
+        s.dock.set(now, Pose::IDENTITY, PANEL, Ease::InOut)
     }
+    keys(s, now, Pose::IDENTITY)
+}
+/// The taskbar opens before someone the world would face if it stood at `at`
+/// in its own frame, with the keyboard if they would not find it.
+pub fn bring(s: &mut Shell, now: f32, at: Matrix) {
+    if s.bar.show.value(now) == 0. {
+        s.dock.snap(at)
+    } else {
+        s.dock.set(now, at, PANEL, Ease::InOut)
+    }
+    keys(s, now, at)
+}
+fn keys(s: &mut Shell, now: f32, at: Matrix) {
     let keys = keyboard::home();
     let apart = &mut s.keyboard.apart.at;
-    if astray(apart.target(), keys) {
-        apart.set(now, keys, PANEL, Ease::InOut)
+    if astray(Pose(apart.target()).within(at), keys) {
+        apart.set(now, Pose(at).then(keys), PANEL, Ease::InOut)
     }
 }

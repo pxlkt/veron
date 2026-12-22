@@ -264,10 +264,11 @@ impl State {
             lobby::Status::Watching(_) => "In a lobby",
         }
     }
-    /// Whether somebody else sits there.
+    /// Whether somebody else sits there, or is about to be back.
     pub fn taken(&self, seat: usize) -> bool {
         let own = self.link.own();
-        (self.link.members.iter()).any(|p| p.id != own && p.seat == seat)
+        let left = |id| self.link.others.iter().any(|o| o.id == id && o.body.left);
+        (self.link.members.iter()).any(|p| p.id != own && p.seat == seat && !left(p.id))
     }
     /// Whether our avatars are shown, to be sent to someone.
     pub fn sends(&self) -> bool {
@@ -421,6 +422,9 @@ pub fn update(r: &mut Registry, since: f32) {
         hands: d.aims.map(|a| a.map(within)),
         curls: d.curls.map(|c| c.unwrap_or(RELAXED)),
         stands: d.shell.theater.stood(),
+        left: d.shell.theater.left(),
+        jumps: d.shell.theater.jumps(),
+        holds: d.shell.theater.menu,
     };
     let s = &mut d.shell;
     let was = s.lobby.link.guest();

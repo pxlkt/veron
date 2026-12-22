@@ -26,15 +26,18 @@ pub enum Action {
     Taskbar,
     Grab,
     Face,
+    /// The left stick, pressed.
+    Run,
 }
 impl Action {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Click,
         Self::Voice,
         Self::Radial,
         Self::Taskbar,
         Self::Grab,
         Self::Face,
+        Self::Run,
     ];
 }
 #[derive(Debug)]

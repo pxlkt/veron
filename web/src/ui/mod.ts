@@ -110,9 +110,13 @@ export interface Sample {
   stick: number | null;
   /** Both of them. */
   sticks: [Pair, Pair];
-  /** X, which calls the taskbar, and Y, which held brings the world round. */
+  /** X, which calls the taskbar, and Y, which held brings the world round and
+   *  tapped sits down or stands up. */
   taskbar: boolean;
   face: boolean;
+  /** A, and the left stick pressed. */
+  jump: boolean;
+  run: boolean;
 }
 export const IDLE: Sample = {
   poses: [null, null],
@@ -122,6 +126,8 @@ export const IDLE: Sample = {
   sticks: [[0, 0], [0, 0]],
   taskbar: false,
   face: false,
+  jump: false,
+  run: false,
 };
 /** Has it scroll by whichever of its sticks is farther from rest. */
 export function scrolls(sample: Sample): Sample {

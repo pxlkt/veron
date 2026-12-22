@@ -2,7 +2,7 @@
 import { expect, test } from "bun:test";
 import { RELAXED } from "../avatar/figure.ts";
 import { type Matrix, type Point, Pose, aimed } from "../ui/geom.ts";
-import type { Body } from "../ui/shell/tags.ts";
+import { NOBODY } from "../ui/shell/tags.ts";
 import { Gate } from "./voice.ts";
 import { body, codeIn, read, voice } from "./wire.ts";
 
@@ -10,7 +10,14 @@ const near = (a: Point, b: Point) => a.forEach((v, i) => expect(v).toBeCloseTo(b
 test("a body comes back as it was sent", () => {
   const head = aimed([0.1, 1.2, -0.3], 0.7, -0.2);
   const right = aimed([0.3, 0.9, -0.5], -1.1, 0.4);
-  const sent = body({ head, hands: [null, right], curls: [RELAXED, [0, 0.2, 0.4, 0.6, 1]], stands: true });
+  const sent = body({
+    ...NOBODY,
+    head,
+    hands: [null, right],
+    curls: [RELAXED, [0, 0.2, 0.4, 0.6, 1]],
+    stands: true,
+    jumps: true,
+  });
   // The host puts whose it is before it.
   const relayed = new Uint8Array([4, 7, 1, ...sent.subarray(1), 9, 0, 0]);
   const media = read(relayed.buffer);
@@ -20,9 +27,8 @@ test("a body comes back as it was sent", () => {
     for (const axis of [0, 1, 2, 3]) near(Pose(a).axis(axis), Pose(b).axis(axis));
   expect(them.hands[0]).toBeNull();
   expect(them.curls).toEqual([RELAXED, [0, 0.2, 0.4, 0.6, 1]]);
-  expect(them.stands).toBe(true);
-  const nobody: Body = { head: null, hands: [null, null], curls: [RELAXED, RELAXED], stands: false };
-  expect(media.bodies.get(9)).toEqual(nobody);
+  expect(them).toMatchObject({ stands: true, left: false, jumps: true, holds: false });
+  expect(media.bodies.get(9)).toEqual(NOBODY);
 });
 test("a code is found in whatever was pasted", () => {
   const code = "seasonal-deck-organisms-sf";

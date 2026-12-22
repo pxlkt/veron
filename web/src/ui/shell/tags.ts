@@ -2,7 +2,7 @@
 //! their head, which fills with the color of voices while they speak, and what
 //! they say over that, if the lobby writes it down.
 import { Dressing } from "../../avatar/dressed.ts";
-import type { Curls, Stance } from "../../avatar/figure.ts";
+import { type Curls, RELAXED, type Stance } from "../../avatar/figure.ts";
 import type { Fetch, Look } from "../../avatar/mod.ts";
 import { QUICK, Tween } from "../anim.ts";
 import { type Matrix, type Pair, type Point, Pose, aimed, clamp, dot } from "../geom.ts";
@@ -58,7 +58,23 @@ export interface Body {
   curls: Curls;
   /** They have stood up from their seat. */
   stands: boolean;
+  /** They have walked away from it since, and others can have it. */
+  left: boolean;
+  /** They are in the air. */
+  jumps: boolean;
+  /** Their hands hold the controllers, as they do while they use the taskbar. */
+  holds: boolean;
 }
+/** Nobody yet. */
+export const NOBODY: Body = {
+  head: null,
+  hands: [null, null],
+  curls: [RELAXED, RELAXED],
+  stands: false,
+  left: false,
+  jumps: false,
+  holds: false,
+};
 /** Someone else, as they are seen. */
 export class Person {
   name = "";
@@ -100,6 +116,7 @@ export class Person {
     const toward = (from: Matrix | null, to: Matrix | null) =>
       from && to ? Pose(Pose(from).blend(to, k)).squared() : to;
     this.body = {
+      ...body,
       head: toward(this.body.head, body.head),
       hands: [toward(this.body.hands[0], body.hands[0]), toward(this.body.hands[1], body.hands[1])],
       curls: [0, 1].map((i) =>
@@ -108,7 +125,6 @@ export class Person {
           return from + (to - from) * k;
         }),
       ) as Curls,
-      stands: body.stands,
     };
     if (level !== null) this.speaks.set(now, 1, COMES, "Spring");
     else this.speaks.set(now, 0, GOES, "Out");

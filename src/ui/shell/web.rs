@@ -48,6 +48,11 @@ enum Step {
     Turn(f32),
     /// The left stick, held right and up this far from here on.
     Walk([f32; 2]),
+    /// The same, with the stick held down.
+    Run([f32; 2]),
+    /// Y, let go of at once, and A.
+    Tap,
+    Jump,
     /// Where the hands point.
     Point([Option<Matrix>; 2]),
     /// We wear an avatar with this wardrobe.
@@ -456,11 +461,28 @@ fn play(export: &mut Export, name: &str, steps: Vec<Step>) -> Result<Value> {
                 r.desktop.shell.view.latched = false
             }
             Head(head) => app.server.registry.desktop.shell.head = Some(head),
-            Walk([right, up]) => {
-                let sample = Sample {
+            Tap | Jump => {
+                use crate::registry::Action;
+                let button = match step {
+                    Tap => Action::Face,
+                    _ => Action::Voice,
+                };
+                let mut sample = Sample::default();
+                let mut router = Router::default();
+                let r = &mut app.server.registry;
+                for held in [true, false] {
+                    sample.buttons[button as usize] = held;
+                    shortcuts(&router, r, &sample, [None; 2]);
+                    router.buttons = sample.buttons
+                }
+            }
+            Walk([right, up]) | Run([right, up]) => {
+                let mut sample = Sample {
                     sticks: [[right, -up], [0.; 2]],
                     ..Default::default()
                 };
+                let run = crate::registry::Action::Run as usize;
+                sample.buttons[run] = matches!(step, Run(_));
                 theater::stride(&mut app.server.registry, sample, None);
             }
             Point(poses) => {
@@ -805,6 +827,43 @@ fn cases() -> Vec<(&'static str, Vec<Step>)> {
         time += 1000
     }
     cases.push(("walks", steps));
+    // Up and down with Y, jumping and running with the menu away, and the menu
+    // where they look then.
+    let mut steps = theater();
+    steps.push(Head(Pose::aimed([0.1, 0.8, 0.2], 0.4, 0.1)));
+    let mut time = 7000;
+    let go = |steps: &mut Vec<Step>, time: &mut u32, frames| {
+        for _ in 0..frames {
+            *time += 20;
+            steps.push(At(*time))
+        }
+        steps.push(Look(None))
+    };
+    for world in World::ALL {
+        steps.extend([Press(Btn::Scene(Scene::Room(world))), At(time), Menu]);
+        go(&mut steps, &mut time, 60);
+        steps.push(Tap);
+        go(&mut steps, &mut time, 60);
+        steps.extend([Head(Pose::aimed([0.2, 1.1, 0.1], 1.2, 0.)), Tap]);
+        go(&mut steps, &mut time, 3);
+        go(&mut steps, &mut time, 40);
+        steps.push(Tap);
+        go(&mut steps, &mut time, 60);
+        steps.push(Jump);
+        go(&mut steps, &mut time, 10);
+        steps.extend([Run([0.1, 1.]), Jump]);
+        go(&mut steps, &mut time, 60);
+        steps.push(Run([-1., -0.2]));
+        go(&mut steps, &mut time, 150);
+        steps.extend([Walk([0.; 2]), Tap]);
+        go(&mut steps, &mut time, 40);
+        steps.push(Menu);
+        go(&mut steps, &mut time, 30);
+        steps.push(Press(Btn::Seat(world.plan().home)));
+        go(&mut steps, &mut time, 30);
+    }
+    steps.push(Look(Some("called")));
+    cases.push(("leaps", steps));
     // Out of the living room onto the deck, where the film goes too, and back
     // to bed.
     let mut steps = theater();

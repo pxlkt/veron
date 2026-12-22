@@ -11,6 +11,11 @@ const GIRTH: f32 = 0.18;
 pub const STANDS: f32 = 1.6;
 /// Meters a second, how fast that is reached, and how fast it is lost.
 pub const SPEED: f32 = 1.7;
+/// Who runs is so many times as fast.
+pub const RUN: f32 = 1.9;
+/// How fast a jump leaves the floor, and what brings them back to it.
+const LEAP: f32 = 3.;
+const FALL: f32 = 9.8;
 const STARTS: f32 = 6.;
 const STOPS: f32 = 9.;
 /// How much of the way up or down a step the eyes get in a second.
@@ -116,19 +121,35 @@ pub struct Walk {
     from: Point,
     to: [f32; 2],
     up: f32,
+    /// How high they have jumped, and how fast they rise.
+    lift: f32,
+    rises: f32,
 }
 impl Walk {
-    /// Out of a seat, where one looks along `seat`.
-    pub fn begin(ground: &Ground, seat: Matrix) -> Self {
+    /// Out of a seat, where one looks along `seat`, by someone whose eyes are
+    /// at `from`.
+    pub fn begin(ground: &Ground, seat: Matrix, from: Point) -> Self {
         let seat = Pose(seat);
         let (eye, back) = (seat.origin(), seat.axis(2));
         Self {
-            at: eye,
+            at: from,
             velocity: [0.; 2],
-            from: eye,
+            from,
             to: ground.beside([eye[0], eye[2]], [-back[0], -back[2]]),
             up: 0.,
+            lift: 0.,
+            rises: 0.,
         }
+    }
+    /// Off the floor, if they are on it.
+    pub fn jump(&mut self) {
+        if self.up >= RISE && !self.jumps() {
+            self.rises = LEAP
+        }
+    }
+    /// Whether they are in the air.
+    pub fn jumps(&self) -> bool {
+        self.lift > 0. || self.rises > 0.
     }
     /// How far they are up, from 0 to 1.
     pub fn risen(&self) -> f32 {
@@ -138,7 +159,7 @@ impl Walk {
     pub fn speed(&self) -> f32 {
         self.velocity[0].hypot(self.velocity[1])
     }
-    /// `push` is where to and how fast, up to 1, in the world's frame. Their
+    /// `push` is where to and how fast, 1 being a walk, in the world's frame. Their
     /// head is really `aside` from `at`, as they lean and step about, and that
     /// is what walls stop.
     pub fn update(&mut self, ground: &Ground, push: [f32; 2], aside: [f32; 2], dt: f32) {
@@ -177,9 +198,15 @@ impl Walk {
         }
         let eyes = ground.floor(at) + STANDS;
         let k = 1. - (-CLIMB * dt).exp();
+        let low = self.at[1] - self.lift;
+        self.lift += self.rises * dt - FALL * dt * dt / 2.;
+        self.rises -= FALL * dt;
+        if self.lift <= 0. {
+            (self.lift, self.rises) = (0., 0.)
+        }
         self.at = [
             at[0] - aside[0],
-            self.at[1] + (eyes - self.at[1]) * k,
+            low + (eyes - low) * k + self.lift,
             at[1] - aside[1],
         ]
     }
@@ -231,6 +258,11 @@ mod tests {
             })
             .collect()
     }
+    /// Where they stand up to from a seat.
+    fn up(world: World, seat: usize) -> [f32; 2] {
+        let seat = world.seat_frame(seat);
+        Walk::begin(&world.plan().ground, seat, Pose(seat).origin()).to
+    }
     #[test]
     fn nobody_walks_into_what_there_is() {
         for world in World::ALL {
@@ -240,7 +272,7 @@ mod tests {
             let shins = if world == World::Cinema { 0.85 } else { 0.5 };
             // Everywhere one gets to on foot from the home seat.
             let key = |at: [f32; 2]| at.map(|v| (v * 10.).round() as i32);
-            let start = Walk::begin(&plan.ground, world.seat_frame(plan.home)).to;
+            let start = up(world, plan.home);
             let mut known = HashSet::from([key(start)]);
             let mut next = VecDeque::from([start]);
             while let Some(at) = next.pop_front() {
@@ -280,7 +312,7 @@ mod tests {
             );
             // Every part of it is to be reached, and so is every seat.
             for (i, seat) in plan.seats.iter().enumerate() {
-                let [x, z] = Walk::begin(&plan.ground, world.seat_frame(i)).to;
+                let [x, z] = up(world, i);
                 let near = free.iter().any(|f| (f[0] - x).hypot(f[1] - z) < 0.15);
                 assert!(near, "{world:?}: {}{} at {x} {z}", seat.row, seat.number)
             }
@@ -293,7 +325,7 @@ mod tests {
             walls: vec![[[-9., -3.], [9., -2.9]]],
             round: None,
         };
-        let mut w = Walk::begin(&ground, Pose::aimed([0., 1.1, 0.], 0., 0.));
+        let mut w = Walk::begin(&ground, Pose::aimed([0., 1.1, 0.], 0., 0.), [0., 1.1, 0.]);
         let dt = 1. / 90.;
         let go = |w: &mut Walk, push, seconds: f32| {
             for _ in 0..(seconds / dt) as usize {
@@ -320,6 +352,43 @@ mod tests {
         );
         go(&mut w, [0., 0.], 0.5);
         assert_eq!(w.speed(), 0.)
+    }
+    #[test]
+    fn a_jump_leaves_the_floor_and_lands_on_it() {
+        let ground = Ground {
+            floors: vec![([[-9.; 2], [9.; 2]], 0.), ([[-9., -9.], [9., -1.]], 0.3)],
+            ..Default::default()
+        };
+        let seat = [0., 1.1, 0.];
+        let mut w = Walk::begin(&ground, Pose::aimed(seat, 0., 0.), seat);
+        // Not while they get up.
+        w.jump();
+        assert!(!w.jumps());
+        let dt = 1. / 90.;
+        let step = |w: &mut Walk, push| w.update(&ground, push, [0.; 2], dt);
+        for _ in 0..90 {
+            step(&mut w, [0.; 2])
+        }
+        w.jump();
+        let (mut top, mut frames) = (0f32, 0);
+        while w.jumps() {
+            // There is nothing to jump from up there.
+            w.jump();
+            step(&mut w, [0., -RUN]);
+            top = top.max(w.lift);
+            frames += 1
+        }
+        assert!((0.4..0.5).contains(&top), "{top}");
+        assert!((50..60).contains(&frames), "{frames}");
+        assert!(w.speed() > 1.5 * SPEED);
+        // They have come down on the step, or are about to be up on it.
+        for _ in 0..60 {
+            step(&mut w, [0.; 2])
+        }
+        assert!(
+            w.at[2] < -1. && (w.at[1] - 0.3 - STANDS).abs() < 0.01,
+            "{w:?}"
+        )
     }
     #[test]
     fn a_push_goes_where_the_head_looks() {

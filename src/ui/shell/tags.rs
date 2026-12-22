@@ -102,7 +102,7 @@ impl Person {
                     from + (to - from) * k
                 })
             }),
-            stands: body.stands,
+            ..body
         };
         let (time, ease) = match level {
             Some(_) => (COMES, Ease::Spring),

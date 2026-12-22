@@ -52,6 +52,12 @@ const MINI_TILT: f32 = 16.;
 const MINI_PILL: f32 = 260.;
 /// A window pulled down from the desktop flies to its spot this long.
 const PULL: f32 = 0.6;
+/// A seat is left once they are this far from its edges, and one this near is
+/// sat down in without pointing at it.
+const LEAVES: f32 = 0.6;
+const REACH: f32 = 0.8;
+/// How far who jumps draws their feet up.
+const TUCK: f32 = 0.08;
 /// Changing seats is a blink: this long, and dark at this share of it, when
 /// the room is swapped. Nobody is carried through the room.
 const BLINK: f32 = 0.36;
@@ -144,6 +150,8 @@ pub struct Theater {
     /// walking until it rests again.
     push: [f32; 2],
     strides: Option<bool>,
+    /// They hold the stick down, to run.
+    runs: bool,
     /// Where their hands point.
     points: [Option<Matrix>; 2],
     immersion: Tween,
@@ -151,6 +159,8 @@ pub struct Theater {
     pub side: Side,
     /// The taskbar has been called back with X.
     pub menu: bool,
+    /// Where the taskbar was moved to on the desktop, for after theater.
+    desk: Matrix,
     size: i32,
     zoom: Tween,
     curve: bool,
@@ -176,12 +186,14 @@ struct Trade {
 /// A seat, and where the head of whoever took it was from the center point.
 /// The room stands so that the seat's eyes are theirs: someone who sits lower
 /// than the desktop would else look at the chairs in front. Once they have got
-/// up it stands so for wherever they have walked, and the seat is still theirs.
+/// up it stands so for wherever they have walked, and the seat is still theirs
+/// until they have left it.
 #[derive(Clone, Copy, Debug)]
 struct Seated {
     seat: usize,
     head: [f32; 3],
     walk: Option<Walk>,
+    left: bool,
 }
 pub struct Mini {
     pub id: Id,
@@ -207,6 +219,7 @@ impl Default for Theater {
                 seat: World::Cinema.plan().home,
                 head: [0.; 3],
                 walk: None,
+                left: false,
             }; 2],
             blink: Tween::at(1.),
             aside: Tween::at(1.),
@@ -214,11 +227,13 @@ impl Default for Theater {
             carried: Tween::at(1.),
             push: [0.; 2],
             strides: None,
+            runs: false,
             points: [None; 2],
             immersion: Tween::at(1.),
             tab: Tab::Rooms,
             side: Side::Scenes,
             menu: false,
+            desk: Pose::IDENTITY,
             size: 0,
             zoom: Tween::default(),
             curve: false,
@@ -299,12 +314,70 @@ impl Theater {
         let aside = self.aside.value(now);
         before.head = before.head.map(|v| v * aside);
         self.aside = Tween::at(1.);
-        let walk = None;
-        self.seat = [Seated { seat, head, walk }, before]
+        let taken = Seated {
+            seat,
+            head,
+            walk: None,
+            left: false,
+        };
+        self.seat = [taken, before]
+    }
+    /// The room stands from now on so that their real `head` is where it is
+    /// in it, which moves nothing. That is where they are, in the room.
+    fn settle(&mut self, now: f32, head: Matrix, stands: Facing) -> Option<[f32; 3]> {
+        let room = self.world(now, stands)?;
+        let at = Pose(Pose(head).within(room.frame)).origin();
+        let head = Pose(head).origin();
+        self.seat[0].head = std::array::from_fn(|i| head[i] - stands.center[i]);
+        self.aside = Tween::at(1.);
+        Some(at)
+    }
+    /// Get up, once the room is there.
+    fn rise(&mut self, now: f32, head: Option<Matrix>, stands: Facing) {
+        let there = self.active() && self.amount(now) * self.immersion.value(now) == 1.;
+        if self.stood() || !there || self.immersion.target() == 0. || self.blink.value(now) < 1. {
+            return;
+        }
+        let seat = self.room.seat_frame(self.seat[0].seat);
+        let from = head.and_then(|head| self.settle(now, head, stands));
+        let from = from.unwrap_or(Pose(seat).origin());
+        self.seat[0].walk = Some(Walk::begin(&self.room.plan().ground, seat, from))
+    }
+    /// As tall as whoever stands, however they hold their head now.
+    fn stretch(&mut self, now: f32, head: Option<Matrix>, stands: Facing) {
+        if self.seat[0]
+            .walk
+            .is_none_or(|w| w.jumps() || w.risen() < 1.)
+        {
+            return;
+        }
+        if let Some(at) = head.and_then(|head| self.settle(now, head, stands))
+            && let Some(walk) = &mut self.seat[0].walk
+        {
+            walk.at = at
+        }
+    }
+    /// Off the floor, or first out of the seat.
+    pub fn jump(&mut self, now: f32, head: Option<Matrix>, stands: Facing) {
+        match &mut self.seat[0].walk {
+            Some(walk) => walk.jump(),
+            None => self.rise(now, head, stands),
+        }
+    }
+    pub fn jumps(&self) -> bool {
+        self.seat[0].walk.is_some_and(|w| w.jumps())
+    }
+    /// In a room with the taskbar away, the buttons are for getting about.
+    pub fn roams(&self) -> bool {
+        self.watching() && self.immersion.target() > 0.
     }
     /// Whether they have got up from their seat.
     pub fn stood(&self) -> bool {
         self.seat[0].walk.is_some()
+    }
+    /// Whether they have walked away from their seat, so that it is anyone's.
+    pub fn left(&self) -> bool {
+        self.seat[0].left
     }
     /// The part of the room the film is on in, and how much of it is gone from
     /// the screen there, on its way from another.
@@ -331,23 +404,29 @@ impl Theater {
         head: Option<Matrix>,
         stands: Facing,
     ) {
-        let ground = &self.room.plan().ground;
+        let plan = self.room.plan();
         let shown = self.active() && self.immersion.target() > 0.;
-        let there = shown && self.amount(now) * self.immersion.value(now) == 1.;
-        if self.seat[0].walk.is_none() && there && walk::pushed(push) && self.blink.value(now) == 1.
-        {
-            let seat = self.room.seat_frame(self.seat[0].seat);
-            self.seat[0].walk = Some(Walk::begin(ground, seat))
+        if walk::pushed(push) {
+            self.rise(now, head, stands)
         }
+        let fast = if self.runs { walk::RUN } else { 1. };
         if shown
             && let Some(head) = head
             && let Some(room) = self.world(now, stands)
-            && let Some(walk) = &mut self.seat[0].walk
+            && let Seated {
+                seat,
+                walk: Some(walk),
+                left,
+                ..
+            } = &mut self.seat[0]
         {
             let head = Pose(head).within(room.frame);
             let [x, _, z] = Pose(head).origin();
             let aside = [x - walk.at[0], z - walk.at[2]];
-            walk.update(ground, walk::push(push, head), aside, since)
+            let push = walk::push(push, head).map(|v| v * fast);
+            walk.update(&plan.ground, push, aside, since);
+            let at = [walk.at[0] + aside[0], walk.at[2] + aside[1]];
+            *left |= plan.seats[*seat].away(at) > LEAVES
         }
         let part = self.part(now);
         if part != self.film[0] {
@@ -445,7 +524,11 @@ impl Theater {
         let head = body.head.filter(|_| body.stands);
         Some(head.map_or(Stance::Seated(taken.rest), |head| {
             let [x, _, z] = Pose(self.room.seat_frame(seat)).apply(Pose(head).origin());
-            let floor = taken.eye[1] - plan.ground.floor([x, z]);
+            let mut floor = taken.eye[1] - plan.ground.floor([x, z]);
+            if body.jumps {
+                // Their feet come along, drawn up a little.
+                floor = floor.min(walk::STANDS - TUCK - head[1][3])
+            }
             Stance::Standing { floor }
         }))
     }
@@ -466,7 +549,8 @@ impl Theater {
                 if self.room != room {
                     let plan = room.plan();
                     for seated in &mut self.seat {
-                        (seated.seat, seated.walk) = (plan.home, None)
+                        (seated.seat, seated.walk) = (plan.home, None);
+                        seated.left = false
                     }
                     self.film = [plan.seats[plan.home].part; 2];
                     self.carried = Tween::at(1.)
@@ -564,6 +648,9 @@ pub fn answer(r: &mut Registry, id: Id, yes: bool) {
         s.theater.sit(now, seat, head);
         s.theater.seat[1] = s.theater.seat[0]
     }
+    if !s.theater.active() {
+        s.theater.desk = s.dock.target()
+    }
     s.theater.begin(now, id);
     s.send(Request::Screen { pid: w.pid });
     r.desktop.cues.push((Cue::TheaterEnter, 1, w.transform));
@@ -657,9 +744,46 @@ pub fn take_out(r: &mut Registry) {
 fn clear(r: &mut Registry) {
     let s = &mut r.desktop.shell;
     s.theater.screen = None;
-    s.theater.menu = true;
     s.theater.cinema.active = false;
-    s.send(Request::Screen { pid: None })
+    s.send(Request::Screen { pid: None });
+    call(&mut r.desktop)
+}
+/// Have the taskbar, before whoever calls it and wherever they look.
+pub fn call(d: &mut Desktop) {
+    if d.shell.theater.menu {
+        return;
+    }
+    d.shell.theater.menu = true;
+    if let Some(to) = d.shell.head.and_then(Facing::toward) {
+        let at = Pose(to.frame()).within(d.layout.frame());
+        grab::bring(&mut d.shell, d.now, at)
+    }
+}
+/// Sit down in the chair they stand at, or get up from the one they are in.
+/// With no chair near, they stand as tall as they do.
+pub fn sit_or_stand(r: &mut Registry) {
+    let d = &mut r.desktop;
+    let (now, head, stands) = (d.now, d.shell.head, d.layout.stands());
+    let t = &mut d.shell.theater;
+    let Some(walk) = t.seat[0].walk else {
+        return t.rise(now, head, stands);
+    };
+    if walk.risen() < 1. || walk.jumps() {
+        return;
+    }
+    let at = (t.world(now, stands).zip(head)).map_or(walk.at, |(room, head)| {
+        Pose(Pose(head).within(room.frame)).origin()
+    });
+    let at = [at[0], at[2]];
+    let (plan, lobby) = (t.room.plan(), &d.shell.lobby);
+    let near = (plan.seats.iter().enumerate())
+        .map(|(i, seat)| (i, seat.away(at), seat.middle().0))
+        .filter(|&(i, away, middle)| away < REACH && !lobby.taken(i) && !plan.between(at, middle))
+        .min_by(|a, b| a.1.total_cmp(&b.1));
+    match near {
+        Some((i, ..)) => click(r, Btn::Seat(i)),
+        None => t.stretch(now, head, stands),
+    }
 }
 /// What was on the screen is gone. In a lobby the others stay, and so does
 /// theater.
@@ -766,6 +890,8 @@ pub fn exit(r: &mut Registry) {
     }
     s.show(now, None);
     s.theater.menu = false;
+    let desk = s.theater.desk;
+    s.dock.set(now, desk, EXIT, Ease::InOut);
     s.theater.transition.toggle(now, false, EXIT, Ease::InOut);
     s.send(Request::Screen { pid: None });
     s.theater.cinema.active = false;
@@ -828,6 +954,7 @@ pub fn stride(r: &mut Registry, mut sample: Sample, over: Option<Id>) -> Sample 
     let [x, y] = sample.sticks[0];
     let push = [x, -y];
     t.push = [0.; 2];
+    t.runs = sample.buttons[crate::registry::Action::Run as usize] && t.roams();
     if !walk::pushed(push) {
         t.strides = None;
         return sample;
@@ -1392,7 +1519,7 @@ fn ticket(c: &mut Canvas, t: &Theater, m: &lobby::State) {
             c.label(at, seat.row.to_string(), 9.5, Ink::Dim)
         }
         let taken = m.taken(i);
-        let color = if t.seat[0].seat == i {
+        let color = if t.seat[0].seat == i && !t.left() {
             // Theirs, though they have got up.
             if t.stood() { LEFT } else { WHITE }
         } else if taken {
@@ -1624,6 +1751,117 @@ mod tests {
             t.click(90., Btn::Seat(home), [0.; 3]);
             assert!(!t.stood())
         }
+    }
+    #[test]
+    fn y_sits_and_stands_and_a_jumps_until_the_taskbar_is_there() {
+        use crate::registry::Action;
+        for world in World::ALL {
+            let mut r = Registry::default();
+            let mut router = Router::default();
+            let mut time = 0;
+            // Lower than the desktop stands, and off to its side.
+            let head = Pose::aimed([0.1, -0.2, 0.05], 0.3, 0.);
+            r.desktop.shell.head = Some(head);
+            // Theater is over once nothing is on its screen.
+            r.desktop.shell.theater.begin(0., 1);
+            let to = Btn::Scene(Scene::Room(world));
+            r.desktop.shell.theater.click(0., to, [0.; 3]);
+            // With this button held, if any, and the left stick at `push`.
+            let mut run = |r: &mut Registry, held: Option<Action>, push, seconds: f32| {
+                let mut sample = Sample::default();
+                sample.sticks[0] = push;
+                if let Some(held) = held {
+                    sample.buttons[held as usize] = true
+                }
+                for _ in 0..(seconds * 100.) as u32 {
+                    time += 10;
+                    let sample = stride(r, sample, None);
+                    router.deliver(r, &sample, time, [None; 2]);
+                    r.desktop.now = time as f32 / 1000.;
+                    update(r, 0.01)
+                }
+            };
+            let still = [0.; 2];
+            run(&mut r, None, still, 2.5);
+            let t = |r: &Registry| r.desktop.shell.theater.seat[0];
+            let eyes = |r: &Registry| {
+                let d = &r.desktop;
+                let room = d.shell.theater.world(d.now, d.layout.stands()).unwrap();
+                Pose(Pose(head).within(room.frame)).origin()
+            };
+            let (seat, plan) = (t(&r).seat, world.plan());
+            // They get up, as tall as they are, however low they held their head.
+            run(&mut r, Some(Action::Face), still, 0.2);
+            assert!(t(&r).walk.is_none());
+            run(&mut r, None, still, 1.);
+            let floor = |at: [f32; 3]| plan.ground.floor([at[0], at[2]]);
+            let at = eyes(&r);
+            assert!(
+                (at[1] - floor(at) - walk::STANDS).abs() < 0.01,
+                "{world:?}: {at:?}"
+            );
+            assert!(!t(&r).left && r.desktop.shell.theater.stood(), "{world:?}");
+            run(&mut r, Some(Action::Voice), still, 0.2);
+            assert!(r.desktop.shell.theater.jumps());
+            run(&mut r, None, still, 1.);
+            assert!(!r.desktop.shell.theater.jumps());
+            // Their own chair is near, and takes them back.
+            run(&mut r, Some(Action::Face), still, 0.1);
+            run(&mut r, None, still, 1.);
+            assert!(t(&r).walk.is_none() && t(&r).seat == seat, "{world:?}");
+            // With the taskbar there, neither does anything.
+            let menu = |r: &Registry| r.desktop.shell.theater.menu;
+            run(&mut r, Some(Action::Taskbar), still, 0.1);
+            run(&mut r, Some(Action::Face), still, 0.1);
+            run(&mut r, None, still, 0.1);
+            assert!(menu(&r) && t(&r).walk.is_none());
+            // It is where they look.
+            let bar = Pose(Pose(taskbar::pose(&r.desktop)).within(head)).origin();
+            assert!(bar[0].abs() < 1e-3 && bar[2] < -0.5, "{bar:?}");
+            run(&mut r, Some(Action::Taskbar), still, 0.1);
+            assert!(!menu(&r));
+            // Further away the seat is nobody's, and Y sits only where there is
+            // a chair.
+            let far = |r: &Registry| {
+                let [x, _, z] = eyes(r);
+                let away = plan.seats.iter().map(|s| s.away([x, z]));
+                away.fold(f32::INFINITY, f32::min) > REACH
+            };
+            for push in [[1., 0.], [0., -1.], [-1., 0.], [0., 1.]].repeat(4) {
+                if !(far(&r) || world == World::Cinema && t(&r).left) {
+                    run(&mut r, None, push, 3.)
+                }
+            }
+            run(&mut r, None, still, 0.5);
+            assert!(t(&r).left, "{world:?}: {:?}", t(&r));
+            let far = far(&r);
+            run(&mut r, Some(Action::Face), still, 0.1);
+            run(&mut r, None, still, 1.);
+            assert_eq!(t(&r).walk.is_some(), far, "{world:?}");
+            assert!(far || !t(&r).left);
+            r.desktop
+                .shell
+                .theater
+                .click(time as f32 / 1000., Btn::Seat(seat), [0.; 3]);
+            assert!(!t(&r).left)
+        }
+    }
+    #[test]
+    fn who_holds_the_stick_down_runs() {
+        let head = Pose::aimed([0.; 3], 0., 0.);
+        let stands = Facing::toward(head).unwrap();
+        let fast = |runs| {
+            let mut t = Theater::default();
+            t.begin(0., 1);
+            t.runs = runs;
+            for i in 0..125 {
+                t.stroll(5. + i as f32 / 100., 0.01, [1., 0.], Some(head), stands)
+            }
+            t.seat[0].walk.unwrap().speed()
+        };
+        let (walks, runs) = (fast(false), fast(true));
+        assert!((walks - walk::SPEED).abs() < 0.01, "{walks}");
+        assert!((runs / walks - walk::RUN).abs() < 0.01, "{runs}")
     }
     #[test]
     fn a_hand_points_at_the_first_chair_in_its_way() {

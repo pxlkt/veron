@@ -143,6 +143,8 @@ export class Page {
         sticks: [this.walk(), [0, 0]],
         taskbar,
         face,
+        jump: held("Space"),
+        run: held("ShiftLeft") || held("ShiftRight"),
       },
     };
   }
@@ -171,6 +173,7 @@ const LEFT = 0;
 const RIGHT = 1;
 const handOf = (source: XRInputSource): number => (source.handedness === "left" ? LEFT : RIGHT);
 /** The buttons of a controller, by their places in WebXR's list. */
+const STICK = 3;
 const LOWER = 4;
 const UPPER = 5;
 /** How far fingers go round a controller: a thumb that touches it, and one that
@@ -219,7 +222,8 @@ export class Headset {
       if (hand === LEFT) {
         sample.taskbar = buttons[LOWER]?.pressed ?? false;
         sample.face = buttons[UPPER]?.pressed ?? false;
-      }
+        sample.run = buttons[STICK]?.pressed ?? false;
+      } else sample.jump = buttons[LOWER]?.pressed ?? false;
       sample.sticks[hand] = [axes[2] ?? 0, -(axes[3] ?? 0)];
     }
     return { head: viewer ? rows(viewer) : null, sample: scrolls(sample), curls };

@@ -4,7 +4,7 @@
 //! lobby's card.
 import type { Stance } from "../../avatar/figure.ts";
 import type { Glow } from "../../contract.ts";
-import { PANEL as PANEL_TIME, Tween } from "../anim.ts";
+import { Glide, PANEL as PANEL_TIME, Tween } from "../anim.ts";
 import * as chrome from "../chrome.ts";
 import {
   ENVIRONMENTS,
@@ -42,7 +42,7 @@ import type { Glyph } from "../glyph.ts";
 import type { Facing } from "../layout.ts";
 import { type Desktop, type Sample, type Spec, scrolls, touch } from "../mod.ts";
 import { type Registry, placement } from "../registry.ts";
-import { Walk, floorAt, push, pushed } from "../walk.ts";
+import { RUN, STANDS, Walk, floorAt, push, pushed } from "../walk.ts";
 import {
   BUTTON_RADIUS,
   Canvas,
@@ -59,6 +59,7 @@ import * as dressing from "./dressing.ts";
 import * as lobby from "./lobby.ts";
 import { type Btn, aside, stance } from "./mod.ts";
 import type { Cinema } from "./services.ts";
+import type { Body } from "./tags.ts";
 import * as tags from "./tags.ts";
 import * as taskbar from "./taskbar.ts";
 
@@ -102,6 +103,12 @@ const MINI_TILT = 16;
 const MINI_PILL = 260;
 /** A window pulled down from the desktop flies to its spot this long. */
 const PULL = 0.6;
+/** A seat is left once they are this far from its edges, and one this near is
+ *  sat down in without pointing at it. */
+const LEAVES = 0.6;
+const REACH = 0.8;
+/** How far who jumps draws their feet up. */
+const TUCK = 0.08;
 /** Changing seats is a blink: this long, and dark at this share of it, when
  *  the room is swapped. */
 const BLINK = 0.36;
@@ -151,11 +158,13 @@ interface Trade {
 }
 /** A seat, and where the head of whoever took it was from the center point.
  *  The room stands so that the seat's eyes are theirs. Once they have got up it
- *  stands so for wherever they have walked, and the seat is still theirs. */
+ *  stands so for wherever they have walked, and the seat is still theirs until
+ *  they have left it. */
 interface Seated {
   seat: number;
   head: Point;
   walk: Walk | null;
+  left: boolean;
 }
 export interface Mini {
   id: number;
@@ -178,8 +187,8 @@ export class Theater {
   /** The seat taken in the room, the one before it, and the blink between
    *  them, 0 to 1. */
   seat: [Seated, Seated] = [
-    { seat: planOf("Cinema").home, head: [0, 0, 0], walk: null },
-    { seat: planOf("Cinema").home, head: [0, 0, 0], walk: null },
+    { seat: planOf("Cinema").home, head: [0, 0, 0], walk: null, left: false },
+    { seat: planOf("Cinema").home, head: [0, 0, 0], walk: null, left: false },
   ];
   blink = Tween.at(1);
   /** The part of the room the film is on in and the one it was on in before,
@@ -193,6 +202,8 @@ export class Theater {
    *  walking until it rests again. */
   push: Pair = [0, 0];
   strides: boolean | null = null;
+  /** They hold the stick down, to run. */
+  runs = false;
   /** Where their hands point. */
   points: Sample["poses"] = [null, null];
   immersion = Tween.at(1);
@@ -200,6 +211,8 @@ export class Theater {
   side: Side = "Scenes";
   /** The taskbar has been called back with X. */
   menu = false;
+  /** Where the taskbar was on the desktop, for after theater. */
+  desk: Matrix = new Glide().target();
   size = 0;
   zoom = Tween.at();
   curve = false;
@@ -222,14 +235,17 @@ export class Theater {
   active(): boolean {
     return this.transition.target() > 0;
   }
-  /** How whoever has this seat holds themselves with their head at `head` from
-   *  its eyes, or null without a room. They stand if `stands`. */
-  stance(seat: number, head: Matrix | null, stands: boolean): Stance | null {
+  /** How whoever has this seat holds themselves with their head where `body`
+   *  has it from its eyes, or null without a room. */
+  stance(seat: number, { head, stands, jumps }: Body): Stance | null {
     const taken = this.immersion.target() > 0 && planOf(this.room).seats[seat];
     if (!taken) return null;
     if (!stands || !head) return { Seated: taken.rest };
     const [x, , z] = Pose(seatFrame(this.room, seat)).apply(Pose(head).origin());
-    return { Standing: { floor: taken.eye[1] - floorAt(planOf(this.room).ground, [x, z]) } };
+    const floor = taken.eye[1] - floorAt(planOf(this.room).ground, [x, z]);
+    // Their feet come along, drawn up a little.
+    const up = jumps ? STANDS - TUCK - head[1][3] : floor;
+    return { Standing: { floor: Math.min(floor, up) } };
   }
   /** Only watching: in theater with the taskbar away. */
   watching(): boolean {
@@ -275,9 +291,66 @@ export class Theater {
     const was = before.head.map((v) => v * aside) as Point;
     this.aside = Tween.at(1);
     this.seat = [
-      { seat, head, walk: null },
+      { seat, head, walk: null, left: false },
       { ...before, head: was },
     ];
+  }
+  /** The room stands from now on so that their real `head` is where it is in
+   *  it, which moves nothing. That is where they are, in the room. */
+  private settle(now: number, head: Matrix, stands: () => Facing): Point | null {
+    const room = this.world(now, stands());
+    if (!room) return null;
+    const { center } = stands();
+    this.seat[0].head = Pose(head).origin().map((v, i) => v - center[i]!) as Point;
+    this.aside = Tween.at(1);
+    return Pose(Pose(head).within(room.frame)).origin();
+  }
+  /** Get up, once the room is there. */
+  private rise(now: number, head: Matrix | null, stands: () => Facing): void {
+    const there = this.active() && this.amount(now) * this.immersion.value(now) === 1;
+    if (this.stood() || !there || !this.immersion.target() || this.blink.value(now) < 1) return;
+    const seat = seatFrame(this.room, this.seat[0].seat);
+    const from = (head && this.settle(now, head, stands)) ?? Pose(seat).origin();
+    this.seat[0].walk = Walk.begin(planOf(this.room).ground, seat, from);
+  }
+  /** As tall as whoever stands, however they hold their head now. */
+  private stretch(now: number, head: Matrix | null, stands: () => Facing): void {
+    const at = head && this.settle(now, head, stands);
+    if (at) this.seat[0].walk!.at = at;
+  }
+  /** Off the floor, or first out of the seat. */
+  jump(now: number, head: Matrix | null, stands: () => Facing): void {
+    const { walk } = this.seat[0];
+    if (walk) walk.jump();
+    else this.rise(now, head, stands);
+  }
+  jumps(): boolean {
+    return this.seat[0].walk?.jumps() ?? false;
+  }
+  /** Sit down in the chair they stand at, which `take` does, or get up from the
+   *  one they are in. With no chair near, they stand as tall as they do. */
+  sitOrStand(d: Desktop, take: (seat: number) => void): void {
+    const { now, shell } = d;
+    const { head } = shell;
+    const stands = () => d.layout.stands();
+    const { walk } = this.seat[0];
+    if (!walk) return this.rise(now, head, stands);
+    if (walk.risen() < 1 || walk.jumps()) return;
+    const room = this.world(now, stands());
+    const [x, , z] = room && head ? Pose(Pose(head).within(room.frame)).origin() : walk.at;
+    const plan = planOf(this.room);
+    let [near, nearest]: [number | null, number] = [null, REACH];
+    for (const [i, seat] of plan.seats.entries()) {
+      const far = away(seat, [x, z]);
+      if (far >= nearest || shell.lobby.taken(i) || between(plan, [x, z], middle(seat)[0])) continue;
+      [near, nearest] = [i, far];
+    }
+    if (near === null) this.stretch(now, head, stands);
+    else take(near);
+  }
+  /** In a room with the taskbar away, the buttons are for getting about. */
+  roams(): boolean {
+    return this.watching() && this.immersion.target() > 0;
   }
   /** Whether they have got up from their seat. */
   stood(): boolean {
@@ -297,19 +370,20 @@ export class Theater {
   }
   /** Go where the stick pushes for `since` seconds, and have the film follow. */
   stroll(now: number, since: number, head: Matrix | null, stands: () => Facing): void {
-    const { ground } = planOf(this.room);
+    const { ground, seats } = planOf(this.room);
     const shown = this.active() && this.immersion.target() > 0;
-    const there = shown && this.amount(now) * this.immersion.value(now) === 1;
-    const [own] = this.seat;
     const still = this.blink.value(now) === 1;
-    if (!own.walk && there && still && pushed(this.push))
-      own.walk = Walk.begin(ground, seatFrame(this.room, own.seat));
+    if (pushed(this.push)) this.rise(now, head, stands);
+    const [own] = this.seat;
     const room = shown && head && own.walk && this.world(now, stands());
     if (room && own.walk) {
       const within = Pose(head).within(room.frame);
       const [x, , z] = Pose(within).origin();
       const aside: Pair = [x - own.walk.at[0], z - own.walk.at[2]];
-      own.walk.update(ground, push(this.push, within), aside, since);
+      const to = push(this.push, within).map((v) => v * (this.runs ? RUN : 1)) as Pair;
+      own.walk.update(ground, to, aside, since);
+      const at: Pair = [own.walk.at[0] + aside[0], own.walk.at[2] + aside[1]];
+      own.left ||= away(seats[own.seat]!, at) > LEAVES;
     }
     const part = this.part(now);
     if (part === this.parts[0]) return;
@@ -378,7 +452,7 @@ export class Theater {
         const room = b.Scene.Room;
         if (this.room !== room) {
           const { home, seats } = planOf(room);
-          for (const seated of this.seat) [seated.seat, seated.walk] = [home, null];
+          for (const seated of this.seat) Object.assign(seated, { seat: home, walk: null, left: false });
           this.parts = [seats[home]!.part, seats[home]!.part];
           this.carried = Tween.at(1);
         }
@@ -411,6 +485,7 @@ export function stride(d: Desktop, sample: Sample, over: boolean): Sample {
   const busy = open === "Activity" || open === "Dressing" || (over && !d.shell.holds());
   const [left, right] = sample.sticks;
   t.push = [0, 0];
+  t.runs = sample.run && t.roams();
   if (!pushed(left)) {
     t.strides = null;
     return sample;
@@ -458,6 +533,7 @@ export function answer(r: Registry, id: number, yes: boolean): void {
     s.theater.sit(now, s.theater.seat[0].seat, head);
     s.theater.seat[1] = { ...s.theater.seat[0] };
   }
+  if (!s.theater.active()) s.theater.desk = s.dock.target();
   s.theater.begin(now, id);
   s.send({ screen: { pid: w.pid } });
   r.desktop.cues.push(["theater-enter", 1, w.transform]);
@@ -536,6 +612,7 @@ export function exit(r: Registry): void {
   const at = r.windows.get(id)?.transform ?? hang(r.desktop, 1).pose;
   s.show(now, null);
   s.theater.menu = false;
+  s.dock.set(now, s.theater.desk, EXIT, "InOut");
   s.theater.transition.toggle(now, false, EXIT, "InOut");
   s.send({ screen: { pid: null } });
   s.theater.cinema.active = false;
@@ -809,6 +886,12 @@ function middle({ shape }: Seat): [Pair, Pair] {
     [high[0] - low[0], high[1] - low[1]],
   ];
 }
+/** How far a place in x and z is from a chair's edges. */
+function away(seat: Seat, from: Pair): number {
+  const [at, size] = middle(seat);
+  const out = at.map((v, i) => Math.max(Math.abs(from[i]! - v) - size[i]! / 2, 0));
+  return Math.hypot(...out);
+}
 /** The first chair that a ray in the room meets, from outside of it, and how
  *  far along it is. */
 function met(seats: Seat[], ray: Matrix): [number, number] | null {
@@ -990,7 +1073,7 @@ function ticket(c: Canvas, t: Theater, m: lobby.State): void {
     row = seat.row;
     const taken = m.taken(i);
     // Theirs, though they have got up.
-    const own = t.seat[0].seat === i && (t.stood() ? LEFT : WHITE);
+    const own = t.seat[0].seat === i && !t.seat[0].left && (t.stood() ? LEFT : WHITE);
     const color: Color = own || (taken ? TAKEN : [1, 1, 1, 0.24]);
     c.shape(shape, color);
     if (!taken) c.hit([x, y, size[0], size[1]], 3, { Seat: i });

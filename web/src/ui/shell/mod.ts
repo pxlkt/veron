@@ -1,7 +1,7 @@
 //! src/ui/shell/mod.rs: what the surfaces share: which panel is open, pointer
 //! routing, and the per-frame update.
 import { type Matrix, PI, type Point, Pose, clamp, toRadians, wrap } from "../geom.ts";
-import { PANEL, QUICK, Tween } from "../anim.ts";
+import { Glide, PANEL, QUICK, Tween } from "../anim.ts";
 import * as chrome from "../chrome.ts";
 import { ENVIRONMENTS, type Environment } from "../environment.ts";
 import { OUTPUT } from "../geom.ts";
@@ -131,6 +131,9 @@ export class Shell {
   share = new share.State();
   lobby = new lobby.State();
   dressing = new dressing.State();
+  /** How far the taskbar, with all that is attached to it, has been moved from
+   *  its home in the world. */
+  dock = new Glide();
   /** Whether avatars can be drawn. In tests, nobody is seen. */
   sees = false;
   pins = new Pins();
@@ -164,7 +167,7 @@ export class Shell {
   }
   /** As `anchor`, `yaw` round to the side. */
   stand(d: Desktop, yaw: number, y: number, depth: number, tilt: number): Matrix {
-    return d.layout.room(stance(yaw, y, depth, tilt));
+    return d.layout.room(Pose(this.dock.at(d.now)).then(stance(yaw, y, depth, tilt)));
   }
   /** Where a panel of `height` mockup pixels stands above the taskbar. */
   above(d: Desktop, p: Panel, height: number, tilt: number): Matrix {
@@ -425,14 +428,31 @@ function recenter(d: Desktop): void {
   view.lean = [azimuth, glide(l.lean.tilt, to.lean.tilt)];
   d.shell.theater.face(now);
 }
+/** Have the taskbar, before whoever calls it and wherever they look. */
+export function call(d: Desktop): void {
+  const { shell: s, now, layout } = d;
+  if (s.theater.menu) return;
+  s.theater.menu = true;
+  const to = s.head && Facing.toward(s.head);
+  if (!to) return;
+  const at = Pose(to.frame()).within(layout.frame());
+  if (s.bar.show.value(now) === 0) s.dock.snap(at);
+  else s.dock.set(now, at, PANEL, "InOut");
+}
 /** Face buttons and the stick, which act wherever the lasers point. */
 export function shortcuts(router: Router, r: Registry, sample: Sample): void {
   const d = r.desktop;
   const [now, s] = [d.now, d.shell];
   const { view } = s;
-  // Y, held: face me. It acts once per hold.
+  // Y, held: face me. It acts once per hold. A tap sits down or stands up.
   if (sample.face && !router.last.face) view.facing = now;
-  else if (!sample.face) view.facing = null;
+  else if (!sample.face) {
+    if (view.facing !== null && s.theater.roams())
+      s.theater.sitOrStand(d, (Seat) => click(r, { Seat }));
+    view.facing = null;
+  }
+  if (sample.jump && !router.last.jump && s.theater.roams())
+    s.theater.jump(now, s.head, () => d.layout.stands());
   const [left] = sample.poses;
   if (view.facing !== null && now - view.facing >= FACE_HOLD) {
     view.facing = null;
@@ -461,9 +481,13 @@ export function shortcuts(router: Router, r: Registry, sample: Sample): void {
   }
   if (sample.taskbar && !router.last.taskbar && s.theater.active()) {
     if (left) d.cues.push(["press", 0, left]);
-    s.theater.menu = !s.theater.menu;
-    if (!s.theater.menu) s.show(now, null);
-    else if (s.guest) s.show(now, "Theater");
+    if (s.theater.menu) {
+      s.theater.menu = false;
+      s.show(now, null);
+    } else {
+      call(d);
+      if (s.guest) s.show(now, "Theater");
+    }
   }
 }
 /** Pointer input on shell surfaces. `clients` is how far each laser goes

@@ -131,6 +131,11 @@
       "name": "/actions/desktop/in/face",
       "type": "boolean",
       "requirement": "optional"
+    },
+    {
+      "name": "/actions/desktop/in/run",
+      "type": "boolean",
+      "requirement": "optional"
     }
   ],
   "default_bindings": [

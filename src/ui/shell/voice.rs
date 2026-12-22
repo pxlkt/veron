@@ -86,13 +86,13 @@ pub fn toggle(d: &mut Desktop) {
         react(d, effect)
     }
 }
+pub fn listens(s: &Shell) -> bool {
+    use crate::dictation::Phase;
+    !matches!(s.dictation.session.phase, Phase::Off | Phase::Finishing)
+}
 /// Stop listening, if it is.
 pub fn hush(d: &mut Desktop) {
-    use crate::dictation::Phase;
-    if !matches!(
-        d.shell.dictation.session.phase,
-        Phase::Off | Phase::Finishing
-    ) {
+    if listens(&d.shell) {
         toggle(d)
     }
 }

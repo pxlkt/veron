@@ -311,7 +311,7 @@ folder.addEventListener("change", async () => {
   said.value = "";
   try {
     dressing.add(d, await Avatar.open(files));
-    s.theater.menu = true;
+    shell.call(d);
     s.show(d.now, "Dressing");
   } catch (error) {
     console.error(error);

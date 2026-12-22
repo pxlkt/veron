@@ -172,7 +172,17 @@ export class Lobby {
     if (time - this.told >= OFTEN && this.socket.readyState === WebSocket.OPEN) {
       this.told = time;
       const [left, right] = hands;
-      this.socket.send(body({ head: within(shell.head), hands: [within(left), within(right)], curls, stands: theater.stood() }));
+      this.socket.send(
+        body({
+          head: within(shell.head),
+          hands: [within(left), within(right)],
+          curls,
+          stands: theater.stood(),
+          left: theater.seat[0].left,
+          jumps: theater.jumps(),
+          holds: theater.menu,
+        }),
+      );
     }
     if (lobby.own === null) return;
     this.dress();

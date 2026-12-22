@@ -67,6 +67,9 @@
           "inputs": {
             "position": {
               "output": "/actions/desktop/in/turn_scroll"
+            },
+            "click": {
+              "output": "/actions/desktop/in/run"
             }
           }
         },

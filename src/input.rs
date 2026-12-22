@@ -65,6 +65,7 @@ const DESKTOP: [&str; BUTTONS + Action::ALL.len()] = [
     "taskbar",
     "grab",
     "face",
+    "run",
 ];
 const BUTTONS: usize = 3;
 /// The way to the controllers while veron is in the headset. The desktop

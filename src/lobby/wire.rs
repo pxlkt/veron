@@ -194,6 +194,12 @@ pub struct Body {
     pub curls: [[f32; FINGERS]; 2],
     /// They have stood up from their seat.
     pub stands: bool,
+    /// They have walked away from it since, and others can have it.
+    pub left: bool,
+    /// They are in the air.
+    pub jumps: bool,
+    /// Their hands hold the controllers, as they do while they use the taskbar.
+    pub holds: bool,
 }
 const FINGERS: usize = 5;
 impl Default for Body {
@@ -203,22 +209,35 @@ impl Default for Body {
             hands: [None; 2],
             curls: [RELAXED; 2],
             stands: false,
+            left: false,
+            jumps: false,
+            holds: false,
         }
     }
 }
 /// Nobody gets this far from their seat, in meters.
 const FARTHEST: f32 = 50.;
-/// The bit that says they stand, after those of the parts.
+/// After the bits of the parts, those of what they do.
 const STANDS: u8 = 1 << 3;
+const LEFT: u8 = 1 << 4;
+const JUMPS: u8 = 1 << 5;
+const HOLDS: u8 = 1 << 6;
 /// Up, back and where it is: the third axis follows from these.
 const PART: usize = 9 * 4;
 impl Body {
-    /// A byte that says which of head, left and right hand follow and whether
-    /// they stand, then each, a hand with a byte for each finger.
+    /// A byte that says which of head, left and right hand follow and what they
+    /// do, then each, a hand with a byte for each finger.
     pub fn write(&self, out: &mut Vec<u8>) {
         let parts = [self.head, self.hands[0], self.hands[1]];
         let bits: u8 = (0..3).map(|i| (parts[i].is_some() as u8) << i).sum();
-        out.push(bits | if self.stands { STANDS } else { 0 });
+        let does = [
+            (self.stands, STANDS),
+            (self.left, LEFT),
+            (self.jumps, JUMPS),
+            (self.holds, HOLDS),
+        ];
+        let does: u8 = does.map(|(does, bit)| does as u8 * bit).iter().sum();
+        out.push(bits | does);
         for (i, part) in parts.into_iter().enumerate() {
             let Some(part) = part else { continue };
             for axis in 1..4 {
@@ -256,6 +275,9 @@ impl Body {
             hands: [left, right],
             curls,
             stands: bits & STANDS != 0,
+            left: bits & LEFT != 0,
+            jumps: bits & JUMPS != 0,
+            holds: bits & HOLDS != 0,
         })
     }
 }
@@ -298,6 +320,9 @@ mod tests {
             hands: [None, Some(hand)],
             curls: [RELAXED, [0., 0.2, 0.4, 0.6, 1.]],
             stands: true,
+            left: false,
+            jumps: true,
+            holds: false,
         };
         let mut bytes = vec![];
         body.write(&mut bytes);
@@ -309,7 +334,7 @@ mod tests {
         };
         assert!(near(read.head.unwrap(), head) && near(read.hands[1].unwrap(), hand));
         assert_eq!((read.hands[0], read.curls), (None, body.curls));
-        assert!(read.stands);
+        assert!(read.stands && !read.left && read.jumps && !read.holds);
         assert_eq!(Body::read(&mut rest), Some(Body::default()));
         assert!(rest.is_empty() && Body::read(&mut rest).is_none());
         // Cut short, flat, not a number, or a world away.

@@ -107,7 +107,7 @@ pub struct Glide {
 }
 impl Default for Glide {
     fn default() -> Self {
-        Self::at_rest([[1., 0., 0., 0.], [0., 1., 0., 0.], [0., 0., 1., 0.]])
+        Self::at_rest(Pose::IDENTITY)
     }
 }
 impl Glide {

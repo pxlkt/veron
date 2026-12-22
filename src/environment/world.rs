@@ -206,6 +206,12 @@ impl Seat {
             [0, 1].map(|i| high[i] - low[i]),
         )
     }
+    /// How far a place in x and z is from the chair's edges.
+    pub fn away(&self, from: [f32; 2]) -> f32 {
+        let (middle, size) = self.middle();
+        let out = [0, 1].map(|i| ((from[i] - middle[i]).abs() - size[i] / 2.).max(0.));
+        out[0].hypot(out[1])
+    }
 }
 /// Surfaces, which lake.glsl and world/finish.rs know. The second attribute is
 /// the light that reaches a vertex, for shadows at seams and under cushions,

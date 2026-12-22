@@ -33,6 +33,7 @@ pub fn logical(m: f64) -> f64 {
 #[derive(Clone, Copy)]
 pub struct Pose(pub Matrix);
 impl Pose {
+    pub const IDENTITY: Matrix = [[1., 0., 0., 0.], [0., 1., 0., 0.], [0., 0., 1., 0.]];
     pub fn translate_local(self, x: f32, y: f32, z: f32) -> Matrix {
         self.0.map(|mut r| {
             r[3] += r[0] * x + r[1] * y + r[2] * z;

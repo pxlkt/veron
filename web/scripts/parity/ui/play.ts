@@ -1,5 +1,4 @@
 //! Plays the steps of src/ui/shell/web.rs in the client.
-import { RELAXED } from "../../../src/avatar/figure.ts";
 import tworpian from "../../../../assets/avatars/tworpian/avatar.json";
 import { read } from "../../../src/avatar/folder.ts";
 import { Avatar, PLAIN } from "../../../src/avatar/mod.ts";
@@ -9,6 +8,7 @@ import { Registry } from "../../../src/ui/registry.ts";
 import type { Message } from "../../../src/ui/shell/services.ts";
 import * as shell from "../../../src/ui/shell/mod.ts";
 import * as share from "../../../src/ui/shell/share.ts";
+import { NOBODY } from "../../../src/ui/shell/tags.ts";
 import * as theater from "../../../src/ui/shell/theater.ts";
 
 type Step =
@@ -20,6 +20,9 @@ type Step =
   | { Head: Matrix }
   | { Turn: number }
   | { Walk: Pair }
+  | { Run: Pair }
+  | "Tap"
+  | "Jump"
   | { Point: [Matrix | null, Matrix | null] }
   | { Wardrobe: unknown }
   | { Stick: Pair }
@@ -71,6 +74,12 @@ export function* play(
     if (step === "Menu") {
       shell.shortcuts(new Router(), r, { ...IDLE, taskbar: true });
       d.shell.view.latched = false;
+    } else if (step === "Tap" || step === "Jump") {
+      const router = new Router();
+      const pressed = { ...IDLE, face: step === "Tap", jump: step === "Jump" };
+      shell.shortcuts(router, r, pressed);
+      router.last = pressed;
+      shell.shortcuts(router, r, IDLE);
     } else if ("At" in step) shell.update(r, step.At);
     else if ("Press" in step) shell.click(r, step.Press);
     else if ("Hover" in step) d.highlights.hover = step.Hover;
@@ -80,6 +89,8 @@ export function* play(
       shell.shortcuts(new Router(), r, { ...IDLE, scroll: [step.Turn, 0] });
       d.shell.view.latched = false;
     } else if ("Walk" in step) theater.stride(d, { ...IDLE, sticks: [step.Walk, [0, 0]] }, false);
+    else if ("Run" in step)
+      theater.stride(d, { ...IDLE, sticks: [step.Run, [0, 0]], run: true }, false);
     else if ("Point" in step) theater.stride(d, { ...IDLE, poses: step.Point }, false);
     else if ("Wardrobe" in step) {
       const { closet } = d.shell.dressing;
@@ -109,7 +120,7 @@ export function* play(
     } else if ("Others" in step) {
       const [heads, levels] = step.Others;
       d.shell.lobby.bodies = new Map(
-        heads.map(([id, head]) => [id, { head, hands: [null, null], curls: [RELAXED, RELAXED], stands: false }]),
+        heads.map(([id, head]) => [id, { ...NOBODY, head }]),
       );
       d.shell.lobby.levels = new Map(levels);
     } else if ("Say" in step) {

@@ -54,8 +54,8 @@ export type Media =
 const PART = 9 * 4;
 /** A hand has a byte for each finger after that. */
 const FINGERS = 5;
-/** The bit that says they stand, after those of the parts. */
-const STANDS = 1 << 3;
+/** After the bits of the parts, those of what they do. */
+const DOES = { stands: 1 << 3, left: 1 << 4, jumps: 1 << 5, holds: 1 << 6 } as const;
 
 export function read(message: ArrayBuffer): Media | null {
   const view = new DataView(message);
@@ -99,16 +99,23 @@ function bodies(view: DataView): Map<number, Body> {
       const out = cross(up, back);
       return [0, 1, 2].map((k) => [out[k], up[k], back[k], origin[k]]) as Matrix;
     });
-    all.set(id, { head: head!, hands: [left!, right!], curls, stands: !!(bits & STANDS) });
+    const does = Object.fromEntries(
+      Object.entries(DOES).map(([what, bit]) => [what, !!(bits & bit)]),
+    ) as Pick<Body, keyof typeof DOES>;
+    all.set(id, { head: head!, hands: [left!, right!], curls, ...does });
   }
   return all;
 }
-export function body({ head, hands, curls, stands }: Body): Uint8Array<ArrayBuffer> {
+export function body({ head, hands, curls, ...rest }: Body): Uint8Array<ArrayBuffer> {
+  const does = Object.entries(DOES).reduce(
+    (bits, [what, bit]) => bits | (rest[what as keyof typeof DOES] ? bit : 0),
+    0,
+  );
   const parts = [head, ...hands];
   const sizes = parts.map((p, i) => (p ? PART + (i > 0 ? FINGERS : 0) : 0));
   const view = new DataView(new ArrayBuffer(2 + sizes.reduce((a, b) => a + b, 0)));
   view.setUint8(0, BODIES!);
-  view.setUint8(1, parts.reduce((bits, p, i) => bits | (p ? 1 << i : 0), stands ? STANDS : 0));
+  view.setUint8(1, parts.reduce((bits, p, i) => bits | (p ? 1 << i : 0), does));
   let at = 2;
   for (const [i, part] of parts.entries()) {
     if (!part) continue;
