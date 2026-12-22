@@ -422,6 +422,18 @@ pub struct Lean {
     pub azimuth: f32,
     pub tilt: f32,
 }
+/// The bearing of a head's gaze and how far up it looks. `None` when it gives
+/// no bearing.
+pub fn gaze(head: Matrix) -> Option<[f32; 2]> {
+    let h = Pose(head);
+    let (forward, up) = (h.axis(2).map(|v| -v), h.axis(1));
+    let pitch = forward[1].clamp(-1., 1.).asin();
+    // Looking straight up, the gaze has no bearing but the top of the head
+    // does. Together they give one at any pitch.
+    let (s, c) = pitch.sin_cos();
+    let level = [0, 2].map(|i| forward[i] * c - up[i] * s);
+    (level[0].hypot(level[1]) >= 0.1).then(|| [level[0].atan2(-level[1]), pitch])
+}
 /// Where the world stands. `Facing::toward` stands it to face a head.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Facing {
@@ -438,20 +450,10 @@ impl Facing {
     /// home a little below: the head rests where it is and sees the world
     /// as a seated one does. `None` when the head gives no bearing.
     pub fn toward(head: Matrix) -> Option<Self> {
-        let h = Pose(head);
-        let (forward, up) = (h.axis(2).map(|v| -v), h.axis(1));
-        let pitch = forward[1].clamp(-1., 1.).asin();
-        // Looking straight up, the gaze has no bearing but the top of the
-        // head does. Together they give one at any pitch.
-        let (s, c) = pitch.sin_cos();
-        let level = [0, 2].map(|i| forward[i] * c - up[i] * s);
-        if level[0].hypot(level[1]) < 0.1 {
-            return None;
-        }
-        let azimuth = level[0].atan2(-level[1]);
+        let [azimuth, pitch] = gaze(head)?;
         let t = ((pitch - LEAN[0]) / (LEAN[1] - LEAN[0])).clamp(0., 1.);
         Some(Self {
-            center: h.origin(),
+            center: Pose(head).origin(),
             heading: azimuth,
             lean: Lean {
                 azimuth,

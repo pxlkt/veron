@@ -4,6 +4,16 @@
   "description": "Desktop input",
   "bindings": {
     "/actions/desktop": {
+      "skeleton": [
+        {
+          "path": "/user/hand/left/input/skeleton/left",
+          "output": "/actions/desktop/in/left_fingers"
+        },
+        {
+          "path": "/user/hand/right/input/skeleton/right",
+          "output": "/actions/desktop/in/right_fingers"
+        }
+      ],
       "poses": [
         {
           "path": "/user/hand/left/pose/tip",

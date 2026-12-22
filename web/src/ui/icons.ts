@@ -31,6 +31,8 @@ export class Files implements Gallery {
   constructor(
     private icons: Record<string, string>,
     private previews: Record<string, string>,
+    /** Those that are made here, by what they are called. */
+    private made: (name: string) => Picture | null = () => null,
   ) {}
   icon(app: string): Picture | null {
     const at = this.icons[app];
@@ -42,6 +44,8 @@ export class Files implements Gallery {
   }
   art(path: string): Picture | null {
     if (!path) return null;
+    const made = this.made(path);
+    if (made) return made;
     const known = this.known.get(path);
     if (known !== undefined) return known;
     this.known.set(path, null);

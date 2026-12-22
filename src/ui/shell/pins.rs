@@ -120,6 +120,8 @@ pub struct Pins {
     pub slots: Vec<Slot>,
     /// Width of the icon strip.
     pub span: Tween,
+    /// 1 while there is nothing on it.
+    pub bare: Tween,
     carry: Option<Carry>,
     /// 1 while an icon is in the hand.
     pub holding: Tween,
@@ -217,8 +219,11 @@ impl Pins {
         }
         self.slots
             .retain(|s| s.show.target() > 0. || s.show.value(now) > 0.);
+        // It stays as wide while the first icon is held over it.
+        let empty = count == 0 || count == 1 && gap.is_some();
         self.span
-            .set(now, count as f32 * taskbar::PITCH, QUICK, Ease::Out);
+            .set(now, taskbar::strip(count, empty), QUICK, Ease::Out);
+        self.bare.toggle(now, count == 0, QUICK, Ease::Out);
         self.holding.toggle(now, lifted.is_some(), QUICK, Ease::Out)
     }
 }

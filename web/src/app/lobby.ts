@@ -1,18 +1,30 @@
 //! A guest's side of a lobby: the connection to its host, and everyone else in
 //! it as they are seen. src/ui/shell/lobby.rs is Veron's own.
+import type { Curls } from "../avatar/figure.ts";
+import { needs } from "../avatar/folder.ts";
+import { type Bytes, type Look, sameParts } from "../avatar/mod.ts";
+import type { World } from "../ui/environment.ts";
 import { type Matrix, Pose } from "../ui/geom.ts";
 import type { Desktop } from "../ui/mod.ts";
-import { heads, others, own } from "../ui/shell/lobby.ts";
+import { heads, own } from "../ui/shell/lobby.ts";
 import type { Hosted } from "../ui/shell/theater.ts";
-import * as avatar from "./avatar.ts";
 import { Stream } from "./stream.ts";
 import { Voice } from "./voice.ts";
-import { type FromGuest, PATH, type ToGuest, body, read, voice } from "./wire.ts";
+import { AVATAR, type FromGuest, PATH, type ToGuest, body, read, voice } from "./wire.ts";
+import worklet from "./worklet.ts?worker&url";
 
 /** Where we are goes out this often, in milliseconds. */
 const OFTEN = 33;
 /** Where it is kept whether their microphone is off. */
 const MUTED = "muted";
+/** What each part of the penthouse sounds like, as `name` in
+ *  src/lobby/voice/acoustics.rs has it. */
+const PENTHOUSE = ["Deck", "Living", "Bedroom"];
+const sound = (room: World, part: number): string => (room === "Penthouse" ? PENTHOUSE[part]! : room);
+/** A file of our avatar is sent again after this many milliseconds, longer each
+ *  time, this many times. */
+const AGAIN = 500;
+const TRIES = 6;
 
 export interface Hears {
   /** We are in. */
@@ -28,6 +40,9 @@ export class Lobby {
   private voice: Voice;
   private told = 0;
   private left = false;
+  /** How everyone sees us, and what of it the host has got. */
+  private shown: Look | null = null;
+  private brought = new Set<string>();
   constructor(
     private d: Desktop,
     context: AudioContext,
@@ -35,11 +50,13 @@ export class Lobby {
     password: string,
     private hears: Hears,
   ) {
-    this.film = new Stream(context);
+    const ready = context.audioWorklet.addModule(worklet);
+    this.film = new Stream(context, ready, (what) => this.say(what));
     this.voice = new Voice(
       context,
-      (opus) => {
-        if (this.socket.readyState === WebSocket.OPEN) this.socket.send(voice(opus));
+      ready,
+      (said) => {
+        if (this.socket.readyState === WebSocket.OPEN) this.socket.send(voice(said));
       },
       () => this.hush(true, true),
     );
@@ -52,8 +69,11 @@ export class Lobby {
       if (typeof data === "string") this.hear(JSON.parse(data));
       else {
         const media = read(data);
-        if (media && "bodies" in media) this.d.shell.lobby.bodies = media.bodies;
-        else if (media && "voice" in media) this.voice.hear(media.id, media.voice);
+        if (media && "bodies" in media) {
+          this.d.shell.lobby.bodies = media.bodies;
+          // They come even while nothing is drawn or played.
+          this.film.advance();
+        } else if (media && "voice" in media) this.voice.hear(media.id, media.voice);
         else if (media) this.film.take(media);
       }
     };
@@ -66,6 +86,11 @@ export class Lobby {
     const { lobby } = this.d.shell;
     if ("welcome" in message) {
       lobby.own = message.welcome;
+      lobby.fetch = async (sum) => {
+        const got = await fetch(AVATAR + sum);
+        if (!got.ok) throw new Error("an avatar is still on its way");
+        return new Uint8Array(await got.arrayBuffer());
+      };
       this.hears.welcome();
       this.hush(localStorage.getItem(MUTED) === "true", false);
     } else if ("lobby" in message) {
@@ -74,6 +99,10 @@ export class Lobby {
       this.voice.keep(new Set(lobby.members.map((p) => p.id)));
     } else if ("caption" in message) {
       lobby.said.push(message.caption);
+    } else if ("gift" in message) {
+      const { closet } = this.d.shell.dressing;
+      const from = lobby.members[0]?.name ?? "";
+      if (lobby.fetch) closet.lend(message.gift, lobby.fetch, from).catch(console.error);
     } else this.end(message.refused === "full" ? "The lobby is full" : "The password is another");
   }
   private end(why: string): void {
@@ -88,6 +117,7 @@ export class Lobby {
       bodies: new Map(),
       levels: new Map(),
       said: [],
+      fetch: null,
     });
     this.hears.over(why);
   }
@@ -108,8 +138,33 @@ export class Lobby {
     this.voice.mute(muted);
     this.say({ muted });
   }
+  /** Have everyone see us as we have dressed. */
+  private dress(): void {
+    const { closet } = this.d.shell.dressing;
+    const look = closet.shown();
+    if (JSON.stringify(look) === JSON.stringify(this.shown)) return;
+    this.say({ look });
+    // They have what was brought to them until we wear another.
+    if (this.shown && !sameParts(this.shown.parts, look.parts)) this.brought.clear();
+    this.shown = look;
+    const { avatar } = closet;
+    if (!Object.keys(look.parts).length || avatar.theirs) return;
+    for (const name of needs(avatar.folder, look.worn)) {
+      if (this.brought.has(name)) continue;
+      this.brought.add(name);
+      void avatar.get(name).then((bytes) => this.bring(avatar.parts[name]!, bytes));
+    }
+  }
+  private async bring(sum: string, body: Bytes): Promise<void> {
+    for (let i = 1; i <= TRIES && !this.left; i++) {
+      const put = await fetch(AVATAR + sum, { method: "PUT", body }).catch(() => null);
+      if (put?.ok) return;
+      await new Promise((done) => setTimeout(done, AGAIN * i));
+    }
+    if (!this.left) console.error("a file of the avatar did not get to the host");
+  }
   /** Tell the host where we are, and hear everyone from where they are. */
-  update(time: number, hands: [Matrix | null, Matrix | null]): void {
+  update(time: number, hands: [Matrix | null, Matrix | null], curls: Curls): void {
     const { shell } = this.d;
     const { lobby, theater } = shell;
     const seat = Pose(own(this.d)).at;
@@ -117,23 +172,19 @@ export class Lobby {
     if (time - this.told >= OFTEN && this.socket.readyState === WebSocket.OPEN) {
       this.told = time;
       const [left, right] = hands;
-      this.socket.send(body({ head: within(shell.head), hands: [within(left), within(right)] }));
+      this.socket.send(body({ head: within(shell.head), hands: [within(left), within(right)], curls, stands: theater.stood() }));
     }
     if (lobby.own === null) return;
-    const room = theater.immersion.target() > 0 ? theater.room : theater.environment;
+    this.dress();
+    const { room, environment } = theater;
+    const place = theater.immersion.target() > 0 ? sound(room, theater.part(this.d.now)) : environment;
     this.voice.stand(
       shell.head ?? seat,
       new Map(heads(this.d).map(([person, head]) => [person.id, head])),
       // The real world has a sound of its own already.
-      room === "Passthrough" ? null : room,
+      place === "Passthrough" ? null : place,
+      (id) => lobby.gain(id),
     );
     lobby.levels = this.voice.levels(lobby.own);
-  }
-  /** Where each part of everyone else stands. */
-  people(): Matrix[][] {
-    return others(this.d).flatMap(([person, seat]) => {
-      const parts = avatar.pose(person.body);
-      return parts ? [parts.map((m) => Pose(seat).then(m))] : [];
-    });
   }
 }

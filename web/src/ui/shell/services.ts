@@ -26,6 +26,8 @@ export type Request =
   /** Go to where one joins a lobby, leave this one, turn our microphone on or
    *  off in it, or take a seat. */
   | { lobby: "join" | "leave" | "mic" | { seat: number } }
+  /** Have them choose another avatar. */
+  | { avatar: "add" }
   | { shared: { id: number; what: What } }
   /** The app is shown nothing, or no longer. */
   | { unshared: number };

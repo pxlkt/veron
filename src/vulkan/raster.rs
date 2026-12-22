@@ -26,6 +26,9 @@ pub(super) struct Pipelines {
     sky: vk::Pipeline,
     iris: vk::Pipeline,
     model: vk::Pipeline,
+    /// People, in what is solid and in what is see-through.
+    figure: [vk::Pipeline; 2],
+    skins: vk::Sampler,
     /// One for each world, in their order.
     worlds: [vk::Pipeline; WORLDS],
     /// Sheets that only glow, and ones that hide what is behind them.
@@ -42,6 +45,10 @@ enum Shape {
     Iris,
     /// A `Vertex` mesh, opaque.
     Mesh,
+    /// What people wear. `clear` is see-through.
+    Figure {
+        clear: bool,
+    },
     /// The lake, which is a `Vertex` mesh too.
     Lake,
     /// A room of its own kind, with the vertices of `Geometry::room`.
@@ -59,6 +66,8 @@ enum Shape {
 }
 /// Pictures of its own that a world may have besides the film.
 const VIEWS: usize = 6;
+/// Where figure.vert has someone's bones, after those.
+pub(super) const BONES: u32 = 2 + VIEWS as u32;
 const WORLDS: usize = 3;
 /// A picture that a world is drawn with.
 #[derive(Clone)]
@@ -94,12 +103,14 @@ impl Pipelines {
                 real,
                 resolve,
                 sheet: [glow, solid],
+                figure: [worn, clear],
                 ..
             } = self;
-            let others = [sky, iris, model, real, resolve, glow, solid];
+            let others = [sky, iris, model, real, resolve, glow, solid, worn, clear];
             for p in others.into_iter().chain(worlds) {
                 d.destroy_pipeline(p, None)
             }
+            d.destroy_sampler(self.skins, None);
             d.destroy_pipeline_layout(self.layout, None);
             d.destroy_descriptor_set_layout(self.set, None);
             d.destroy_render_pass(self.pass, None);
@@ -196,16 +207,19 @@ impl Pipelines {
             )?;
             let pass = guard(pass, |v| d.destroy_render_pass(v, None));
             // One picture: the film behind the sky, or a mesh's skin. Then
-            // the samples to resolve, and a world's own.
-            let mut bindings = [vk::DescriptorType::COMBINED_IMAGE_SAMPLER; 2 + VIEWS];
-            bindings[1] = vk::DescriptorType::INPUT_ATTACHMENT;
+            // the samples to resolve, a world's own, and someone's bones.
+            let (vertex, fragment) = (vk::ShaderStageFlags::VERTEX, vk::ShaderStageFlags::FRAGMENT);
+            let picture = (vk::DescriptorType::COMBINED_IMAGE_SAMPLER, fragment);
+            let mut bindings = [picture; 3 + VIEWS];
+            bindings[1].0 = vk::DescriptorType::INPUT_ATTACHMENT;
+            bindings[BONES as usize] = (vk::DescriptorType::UNIFORM_BUFFER, vertex);
             let mut binding = 0..;
-            let bindings = bindings.map(|kind| {
+            let bindings = bindings.map(|(kind, stage)| {
                 vk::DescriptorSetLayoutBinding::default()
                     .binding(binding.next().unwrap())
                     .descriptor_count(1)
                     .descriptor_type(kind)
-                    .stage_flags(vk::ShaderStageFlags::FRAGMENT)
+                    .stage_flags(stage)
             });
             let set = d.create_descriptor_set_layout(
                 &vk::DescriptorSetLayoutCreateInfo::default()
@@ -250,6 +264,14 @@ impl Pipelines {
                 }
             }
             let model = pipeline(spv!("model.vert"), spv!("model.frag"), Shape::Mesh)?;
+            let [worn, clear] = [false, true].map(|clear| {
+                pipeline(
+                    spv!("figure.vert"),
+                    spv!("figure.frag"),
+                    Shape::Figure { clear },
+                )
+            });
+            let figure = [worn?, clear?];
             let sheet = [false, true].map(|solid| {
                 pipeline(
                     spv!("sheet.vert"),
@@ -261,8 +283,18 @@ impl Pipelines {
             let sheet = [glow?, solid?];
             let real = pipeline(spv!("sheet.vert"), spv!("sheet.frag"), Shape::Real)?;
             let resolve = pipeline(spv!("eye.vert"), spv!("resolve.frag"), Shape::Resolve)?;
+            let skins = d.create_sampler(
+                &vk::SamplerCreateInfo::default()
+                    .mag_filter(vk::Filter::LINEAR)
+                    .min_filter(vk::Filter::LINEAR)
+                    .mipmap_mode(vk::SamplerMipmapMode::LINEAR)
+                    .max_lod(vk::LOD_CLAMP_NONE),
+                None,
+            )?;
             ScopeGuard::into_inner(made);
             Ok(Self {
+                figure,
+                skins,
                 sky,
                 iris,
                 model,
@@ -318,7 +350,12 @@ impl Pipelines {
             } else {
                 size_of::<Vertex>()
             };
-            let buffers = [vk::VertexInputBindingDescription::default().stride(stride as u32)];
+            let buffer = |binding, stride: usize| {
+                vk::VertexInputBindingDescription::default()
+                    .binding(binding)
+                    .stride(stride as u32)
+            };
+            let buffers = [buffer(0, stride)];
             let attribute = |location, format, offset| {
                 vk::VertexInputAttributeDescription::default()
                     .location(location)
@@ -342,7 +379,22 @@ impl Pipelines {
                     attribute(2, vk::Format::R32G32_SFLOAT, 24),
                 ]
             };
+            let [corner, rest] = figure::STRIDES;
+            let worn = [buffer(0, corner), buffer(1, rest)];
+            let uv = attribute(2, vk::Format::R32G32_SFLOAT, 0).binding(1);
+            let dressed = [
+                attribute(0, vk::Format::R32G32B32_SFLOAT, 0),
+                attribute(1, vk::Format::R32G32B32_SFLOAT, 12),
+                uv,
+                attribute(3, vk::Format::R8G8B8A8_UINT, 8).binding(1),
+                attribute(4, vk::Format::R8G8B8A8_UNORM, 12).binding(1),
+            ];
             let mut input = vk::PipelineVertexInputStateCreateInfo::default();
+            if matches!(shape, Shape::Figure { .. }) {
+                input = input
+                    .vertex_binding_descriptions(&worn)
+                    .vertex_attribute_descriptions(&dressed)
+            }
             if room || matches!(shape, Shape::Mesh | Shape::Lake) {
                 input = input
                     .vertex_binding_descriptions(&buffers)
@@ -352,7 +404,7 @@ impl Pipelines {
             let behind = matches!(shape, Shape::Sky | Shape::Iris);
             // Pictures are premultiplied.
             let blend = [vk::PipelineColorBlendAttachmentState::default()
-                .blend_enable(sheet || behind)
+                .blend_enable(sheet || behind || shape == Shape::Figure { clear: true })
                 .src_color_blend_factor(vk::BlendFactor::ONE)
                 .dst_color_blend_factor(vk::BlendFactor::ONE_MINUS_SRC_ALPHA)
                 .color_blend_op(vk::BlendOp::ADD)
@@ -377,6 +429,7 @@ impl Pipelines {
             // The rooms' meshes have what is seen from behind twice.
             let raster = vk::PipelineRasterizationStateCreateInfo::default()
                 .polygon_mode(vk::PolygonMode::FILL)
+                // As a model winds its own, with y down. figure.frag asks.
                 .front_face(vk::FrontFace::COUNTER_CLOCKWISE)
                 .cull_mode(if room {
                     vk::CullModeFlags::BACK
@@ -398,6 +451,7 @@ impl Pipelines {
                     Shape::Room(_)
                         | Shape::Lake
                         | Shape::Mesh
+                        | Shape::Figure { clear: false }
                         | Shape::Sheet { solid: true }
                         | Shape::Real
                 ))
@@ -636,12 +690,14 @@ pub struct Picture<'a> {
     /// nothing of what is drawn after them.
     pub fixed: &'a [Sheet],
     /// Meshes that stand among the world's own things.
-    pub people: &'a [Draw],
+    pub people: &'a [Figure],
     pub meshes: &'a [Draw],
     pub sheets: &'a [Sheet],
     /// Keeps all but `iris` and `Fill::Real` from being taken for the real world: how far
     /// green may be above red and blue, in linear light, or 0 for no limit.
     pub guard: f32,
+    /// See-through where nothing is drawn, for a picture to put on a panel.
+    pub cut: bool,
 }
 
 /// The multisampled color and depth that views of one size are drawn in.
@@ -685,6 +741,7 @@ pub struct Viewport {
     framebuffer: vk::Framebuffer,
     /// Meshes of the last drawing, kept until it has run.
     drawn: Vec<Arc<Mesh>>,
+    people: Vec<Arc<Worn>>,
     world: Option<Arc<Geometry>>,
 }
 impl Drop for Viewport {
@@ -722,6 +779,7 @@ impl Viewport {
             raster: raster.clone(),
             framebuffer,
             drawn: vec![],
+            people: vec![],
             world: None,
         })
     }
@@ -736,6 +794,7 @@ impl Viewport {
             meshes,
             sheets,
             guard,
+            cut,
         } = picture;
         let sky = sky
             .as_ref()
@@ -757,14 +816,14 @@ impl Viewport {
                     .iter()
                     .flat_map(|w| w.views.iter().map(|v| &v.image).chain([w.film]))
                     .chain(sky.iter().map(|s| s.1))
-                    .chain(people.iter().chain(*meshes).map(|v| &v.mesh.skin))
+                    .chain(meshes.iter().map(|v| &v.mesh.skin))
                     .chain(pictures)
                     .chain([&blank]),
             )?;
             let clear = [
                 vk::ClearValue {
                     color: vk::ClearColorValue {
-                        float32: [0., 0., 0., 1.],
+                        float32: [0., 0., 0., if *cut { 0. } else { 1. }],
                     },
                 },
                 vk::ClearValue::default(),
@@ -881,7 +940,14 @@ impl Viewport {
                     Ok(())
                 };
                 paint(fixed)?;
-                solid(people)?;
+                let painter = figure::Painter {
+                    gpu: &g,
+                    cmd,
+                    layout: p.layout,
+                    sampler: p.skins,
+                    pipelines: p.figure,
+                };
+                painter.paint(people, STAGES)?;
                 if world.is_some() {
                     let depth = vk::ClearAttachment::default()
                         .aspect_mask(vk::ImageAspectFlags::DEPTH)
@@ -906,7 +972,8 @@ impl Viewport {
                         .descriptor_type(vk::DescriptorType::INPUT_ATTACHMENT)
                         .image_info(&samples)],
                 );
-                d.cmd_push_constants(cmd, p.layout, STAGES, 0, &constants(&bits(&[*guard]))?);
+                let resolved = [*guard, *cut as u8 as f32];
+                d.cmd_push_constants(cmd, p.layout, STAGES, 0, &constants(&bits(&resolved))?);
                 d.cmd_draw(cmd, 3, 1, 0, 0);
                 d.cmd_end_render_pass(cmd);
             }
@@ -914,9 +981,8 @@ impl Viewport {
             Ok(())
         })?;
         self.world = world.as_ref().map(|w| w.geometry.clone());
-        self.drawn = (people.iter().chain(*meshes))
-            .map(|v| v.mesh.clone())
-            .collect();
+        self.drawn = meshes.iter().map(|v| v.mesh.clone()).collect();
+        self.people = people.iter().map(|v| v.worn.clone()).collect();
         Ok(())
     }
 }

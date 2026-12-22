@@ -1,3 +1,4 @@
+mod figure;
 mod raster;
 use crate::{geom::SCALE, registry::Layer, vr::Session};
 use anyhow::{Context, Result};
@@ -5,6 +6,7 @@ use ash::{
     Device, Entry, Instance,
     vk::{self, Handle},
 };
+pub use figure::{Figure, Shape, Skin, Wear, Worn};
 pub use raster::{
     Draw, Fill, Geometry, Mesh, Picture, Raster, Sheet, Sky, Vertex, View, Viewport, WorldDraw,
 };
@@ -455,6 +457,7 @@ struct Kind<'a> {
     opaque: bool,
     usage: Usage,
     samples: vk::SampleCountFlags,
+    /// Smaller and smaller sizes of it.
     levels: u32,
     /// Several pictures of one size, or one.
     layers: Option<u32>,

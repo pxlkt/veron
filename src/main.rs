@@ -1,3 +1,4 @@
+mod avatar;
 mod backend;
 mod capture;
 mod chrome;
@@ -112,6 +113,12 @@ fn main() -> Result<()> {
     if let Some(path) = files::config("lobby.json") {
         lobby.load(path)
     }
+    let dressing = &mut app.server.registry.desktop.shell.dressing;
+    if let Some(path) = files::config("avatar.json") {
+        dressing.closet.load(path, files::user("avatars"))
+    }
+    dressing.album.dir = Some(files::cache("avatars"));
+    app.server.registry.desktop.shell.gpu = Some(app.backend.gpu.clone());
     app.server.registry.desktop.shell.dictation.spawn = Some(dictation::worker::spawn);
     if let Some(h) = &app.backend.headset {
         let controllers = h.controllers.pad();

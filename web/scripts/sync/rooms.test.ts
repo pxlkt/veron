@@ -10,26 +10,29 @@ const GENERATED = resolve(dirname(import.meta.path), "../../generated");
 const ROOMS = resolve(dirname(import.meta.path), "../../../rooms");
 
 describe("sync/rooms", () => {
-  test("worlds.json contains all five rooms with plans and screens", () => {
+  test("worlds.json contains every room with its plan and screens", () => {
     const raw = readFileSync(join(GENERATED, "worlds.json"), "utf8");
     const worlds = JSON.parse(raw);
-    expect(Object.keys(worlds)).toEqual(["Cinema", "Deck", "Living", "Bedroom", "Lake"]);
-    for (const key of ["Cinema", "Deck", "Living", "Bedroom", "Lake"] as const) {
+    expect(Object.keys(worlds)).toEqual(["Cinema", "Penthouse", "Lake"]);
+    for (const key of ["Cinema", "Penthouse", "Lake"] as const) {
       const w = worlds[key];
       expect(typeof w.name).toBe("string");
-      expect(typeof w.inPenthouse).toBe("boolean");
       expect(typeof w.hasDaylight).toBe("boolean");
-      expect(w.plan.screen).toHaveLength(2);
-      expect(typeof w.level).toBe("boolean");
       expect(w.plan.outline.length).toBeGreaterThanOrEqual(4);
-      expect(w.plan.stage.length).toBeGreaterThanOrEqual(4);
       expect(w.plan.seats.length).toBeGreaterThanOrEqual(3);
       expect(w.plan.home).toBeGreaterThanOrEqual(0);
       expect(w.plan.home).toBeLessThan(w.plan.seats.length);
-      expect(w.screen.center).toHaveLength(3);
-      expect(w.screen.half).toHaveLength(2);
-      expect(w.screen.angles).toHaveLength(3);
+      expect(w.plan.ground.floors.length).toBeGreaterThanOrEqual(1);
+      for (const p of w.plan.parts) {
+        expect(typeof p.level).toBe("boolean");
+        expect(p.stage.length).toBeGreaterThanOrEqual(4);
+        expect(p.across).toHaveLength(2);
+        expect(p.screen.center).toHaveLength(3);
+        expect(p.screen.half).toHaveLength(2);
+        expect(p.screen.angles).toHaveLength(3);
+      }
       for (const s of w.plan.seats) {
+        expect(w.plan.parts[s.part]).toBeDefined();
         expect(typeof s.row).toBe("string");
         expect(typeof s.number).toBe("number");
         expect(s.eye).toHaveLength(3);
@@ -39,7 +42,7 @@ describe("sync/rooms", () => {
   });
 
   test("the rooms' meshes are read to their ends", () => {
-    for (const room of ["cinema", "deck", "living", "bedroom"]) {
+    for (const room of ["cinema", "penthouse"]) {
       const file = Bun.gunzipSync(readFileSync(join(ROOMS, room, "mesh.gz")));
       const mesh = readMesh(file.buffer as ArrayBuffer);
       const vertices = mesh.streams[0]!.byteLength / 12;

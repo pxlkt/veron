@@ -2,15 +2,26 @@
 import type { World } from "../contract.ts";
 import worldsData from "../../generated/worlds.json";
 
-export interface WorldInfo {
+type Three = readonly [number, number, number];
+interface WorldInfo {
   readonly name: string;
-  readonly inPenthouse: boolean;
   readonly hasDaylight: boolean;
-  readonly level: boolean;
-  readonly screen: {
-    readonly center: readonly [number, number, number];
-    readonly half: readonly [number, number];
-    readonly angles: readonly [number, number, number];
+  readonly plan: {
+    readonly parts: readonly {
+      readonly level: boolean;
+      readonly screen: {
+        readonly center: Three;
+        readonly half: readonly [number, number];
+        readonly angles: Three;
+      };
+    }[];
+    readonly seats: readonly {
+      readonly part: number;
+      readonly row: string;
+      readonly number: number;
+      readonly eye: Three;
+    }[];
+    readonly home: number;
   };
 }
 

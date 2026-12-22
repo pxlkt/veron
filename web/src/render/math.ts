@@ -188,31 +188,6 @@ export function distToOrigin(pose: Matrix, ex: number, ey: number, ez: number): 
   return Math.sqrt(dx * dx + dy * dy + dz * dz);
 }
 
-/**
- * Sets a column-major 4x4 projection matrix (for Three.js cameras) matching
- * `fov = [l, r, t, b]` and `reversedZ`.
- */
-export function setThreeProjection(
-  fov: Fov,
-  reversedZ: boolean,
-  outElements: number[] | Float32Array,
-): void {
-  const l = fov[0];
-  const r = fov[1];
-  const t = fov[2];
-  const b = fov[3];
-  const x = 1 / (r - l);
-  const y = 1 / (t - b);
-  outElements[0] = 2 * x; outElements[4] = 0;     outElements[8] = (r + l) * x;  outElements[12] = 0;
-  outElements[1] = 0;     outElements[5] = 2 * y; outElements[9] = (t + b) * y;  outElements[13] = 0;
-  if (reversedZ) {
-    outElements[2] = 0; outElements[6] = 0; outElements[10] = 0;  outElements[14] = NEAR;
-  } else {
-    outElements[2] = 0; outElements[6] = 0; outElements[10] = -1; outElements[14] = -2 * NEAR;
-  }
-  outElements[3] = 0;     outElements[7] = 0;     outElements[11] = -1;          outElements[15] = 0;
-}
-
 export function matrixEquals(a: Matrix, b: Matrix): boolean {
   for (let i = 0; i < 3; i++) {
     const ra = a[i]!;

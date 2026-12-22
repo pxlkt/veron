@@ -29,6 +29,9 @@ pub struct Sample {
     /// The one pushed farther, and the hand it is in.
     pub scroll: [f32; 2],
     pub stick: Option<usize>,
+    /// How far each hand's fingers are curled, from the thumb on, where the
+    /// controller can tell.
+    pub curls: [Option<[f32; 5]>; 2],
     pub grips: [bool; 2],
     /// Each hand's trigger.
     pub clicks: [bool; 2],
@@ -105,6 +108,8 @@ pub struct Actions {
     playing: bool,
     hands: [u64; 2],
     haptic: u64,
+    /// What tells of each hand's fingers.
+    fingers: [u64; 2],
 }
 fn check(code: EVRInputError, op: &str) -> Result<()> {
     ensure!(code == 0, "SteamVR Input {op} failed ({code})");
@@ -191,6 +196,10 @@ impl Actions {
             playing: false,
             hands,
             haptic: action("/actions/desktop/out/haptic")?,
+            fingers: [
+                action("/actions/desktop/in/left_fingers")?,
+                action("/actions/desktop/in/right_fingers")?,
+            ],
         })
     }
     fn pulse(&self, hand: usize, [delay, duration, hz, amp]: [f32; 4]) -> Result<()> {
@@ -244,6 +253,36 @@ impl Actions {
             "analog",
         )?;
         Ok(if a.bActive { [a.x, a.y] } else { [0.; 2] })
+    }
+    /// How far a hand's fingers are curled, from what its controller feels.
+    fn curls(&self, hand: usize) -> Result<Option<[f32; 5]>> {
+        let api = self.api;
+        let mut on: InputSkeletalActionData_t = unsafe { std::mem::zeroed() };
+        let mut bones: VRSkeletalSummaryData_t = unsafe { std::mem::zeroed() };
+        unsafe {
+            sample_status(
+                api.GetSkeletalActionData
+                    .context("missing GetSkeletalActionData")?(
+                    self.fingers[hand],
+                    &mut on,
+                    size_of_val(&on) as _,
+                ),
+                "fingers",
+            )?;
+            if !on.bActive {
+                return Ok(None);
+            }
+            sample_status(
+                api.GetSkeletalSummaryData
+                    .context("missing GetSkeletalSummaryData")?(
+                    self.fingers[hand],
+                    EVRSummaryType_VRSummaryType_FromDevice,
+                    &mut bones,
+                ),
+                "fingers",
+            )?
+        }
+        Ok(Some(bones.flFingerCurl.map(|v| v.clamp(0., 1.))))
     }
     /// The pose actions of the left and right hand.
     pub fn aims(&self) -> [u64; 2] {
@@ -313,7 +352,9 @@ impl Actions {
         }
         for hand in 0..2 {
             let [x, y] = self.analog(self.handles[2], Some(hand))?;
-            sample.sticks[hand] = [x, -y]
+            sample.sticks[hand] = [x, -y];
+            // Hands work without them, whatever SteamVR has against it.
+            sample.curls[hand] = self.curls(hand).unwrap_or_default()
         }
         sample.scrolls();
         let (click, grab, radial) = (
@@ -526,7 +567,7 @@ impl Pointer {
                 self.grip_hits[hand] = hits[hand].clone()
             }
         }
-        let consumed = self.router.deliver(
+        let routed = self.router.deliver(
             &mut s.registry,
             &sample,
             time,
@@ -537,9 +578,16 @@ impl Pointer {
                 })
             }),
         );
-        let tapped = self.router.tapped.take();
+        // An open panel keeps the pointer, its scrolling and its clicks from
+        // the apps behind, also where a laser misses it.
+        let held = s.registry.desktop.shell.holds();
+        let consumed = routed || held;
+        let tapped = self.router.tapped.take().filter(|_| !held);
         if consumed {
             hits = [None, None]
+        }
+        if held {
+            self.press = None
         }
         let click = Action::Click as usize;
         let hand = self.router.hand();

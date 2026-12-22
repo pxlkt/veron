@@ -20,6 +20,9 @@ const SLOT_RADIUS: f32 = 16.;
 const ICONS: f32 = 82.;
 pub const PITCH: f32 = 56.;
 pub const ICON: f32 = 38.;
+/// Without any, this is said there instead.
+const HINT: &str = "Open apps or drag them here to pin them";
+const HINT_WIDE: f32 = 262.;
 const TOOLS_GAP: f32 = 50.;
 const TOOLS: f32 = 296.;
 /// A carried icon counts as over the bar within this many bar heights.
@@ -86,6 +89,15 @@ pub fn pose(d: &Desktop) -> Matrix {
 fn slot_rect(x: f32) -> Rect {
     [x, SLOT[1], SLOT[2], SLOT[3]]
 }
+/// How wide the strip is with this many icons. It has room for what is said on
+/// an empty one until something has been put there.
+pub fn strip(count: usize, empty: bool) -> f32 {
+    if empty {
+        HINT_WIDE
+    } else {
+        count as f32 * PITCH
+    }
+}
 /// The bar's size around an icon strip of `span` pixels.
 fn size(s: &Shell, now: f32, span: f32) -> [f32; 2] {
     let theater = PITCH * s.bar.theater.value(now);
@@ -104,7 +116,7 @@ pub fn slot(d: &Desktop, key: &str) -> Option<Matrix> {
 /// shift while the bar grows to make room.
 pub fn over(d: &Desktop, ray: Matrix, count: usize) -> Option<(usize, Matrix)> {
     let (s, pose) = (&d.shell, pose(d));
-    let size = size(s, d.now, count as f32 * PITCH);
+    let size = size(s, d.now, strip(count, count <= 1));
     let [x, y] = point(pose, size, ray)?;
     let reach = HEIGHT * DROP_REACH;
     let inside =
@@ -115,7 +127,7 @@ pub fn over(d: &Desktop, ray: Matrix, count: usize) -> Option<(usize, Matrix)> {
 /// A ray at the `slot`th of `count` icons, for tests.
 #[cfg(test)]
 pub fn aim(d: &Desktop, count: usize, slot: f32) -> Matrix {
-    let size = size(&d.shell, d.now, count as f32 * PITCH);
+    let size = size(&d.shell, d.now, strip(count, count <= 1));
     let at = [ICONS + (slot + 0.5) * PITCH, HEIGHT / 2.];
     Pose(place(pose(d), size, at)).translate_local(0., 0., 0.3)
 }
@@ -152,6 +164,11 @@ pub fn draw(r: &Registry) -> Spec {
                 c.fill([x + 19., 56., 14., 3.], 1.5, [1., 1., 1., a as f64])
             }
         }
+    }
+    let bare = pins.bare.value(d.now);
+    if bare > 0. {
+        let r = [ICONS + 6., 0., HINT_WIDE, HEIGHT];
+        c.line(r, HINT, 13., Ink::Alpha(f64::from(bare) * 0.58))
     }
     let mut x = ICONS + span + TOOLS_GAP;
     // The button appears once there is room for it.

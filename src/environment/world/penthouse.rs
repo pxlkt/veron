@@ -40,6 +40,12 @@ fn deck_seats() -> impl Iterator<Item = Seat> {
             row: 'A',
             number: (i + 2) as u8,
             eye: [x, 0., 0.],
+            rest: Rest {
+                cushion: 0.48,
+                hips: 0.4,
+                feet: 0.48,
+                lying: true,
+            },
             shape: [
                 [x - w, -FOOT],
                 [x + w, -FOOT],

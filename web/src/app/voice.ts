@@ -3,17 +3,15 @@
 //! out as Opus while someone speaks. What comes in is played from where
 //! whoever says it is, in a place that sounds as it looks.
 import { type Matrix, Pose } from "../ui/geom.ts";
-import { ACOUSTICS } from "./wire.ts";
+import { ACOUSTICS, type Said, TIMES } from "./wire.ts";
+import type { Said as Heard } from "./worklet.ts";
 
 const RATE = 48000;
 /** Every packet is this many samples: 20 ms. */
 const PACKET = 960;
 const BITRATE = 32000;
-/** So much of what someone says is there before it is played, in seconds, or
- *  this long after its beginning came, so that what comes late is still on
- *  time. More than `FULL` never waits. */
-const READY = 0.1;
-const FULL = 0.5;
+/** What the times of `Said` count, in microseconds. */
+const TIME = 10_000;
 /** They are shown to speak this long after their last sound. */
 const AFTER = 0.18;
 /** The place before goes on for as long as any does. */
@@ -47,20 +45,6 @@ export class Gate {
     return [];
   }
 }
-/** Hands on what the microphone hears, a packet at a time. */
-const WORKLET = `registerProcessor("mic", class extends AudioWorkletProcessor {
-  part = new Float32Array(${PACKET});
-  at = 0;
-  process([[heard]]) {
-    for (const v of heard ?? []) {
-      this.part[this.at++] = v;
-      if (this.at < ${PACKET}) continue;
-      this.port.postMessage(this.part);
-      [this.part, this.at] = [new Float32Array(${PACKET}), 0];
-    }
-    return true;
-  }
-});`;
 const ENCODER: AudioEncoderConfig = {
   codec: "opus",
   sampleRate: RATE,
@@ -71,45 +55,65 @@ const ENCODER: AudioEncoderConfig = {
 /** Our own microphone. */
 class Mic {
   private gate = new Gate();
+  /** How many packets it heard and how many went out, and when each of those
+   *  that are not yet encoded was heard. */
+  private packets = 0;
   private sent = 0;
+  private times: Omit<Said, "opus">[] = [];
   /** How loud we are, and until when that is so. */
   level: [number, number] = [0, 0];
+  private encoder: AudioEncoder;
   private constructor(
     private context: AudioContext,
     private stream: MediaStream,
     private node: AudioWorkletNode,
-    private encoder: AudioEncoder,
+    say: (said: Said) => void,
   ) {
+    this.encoder = new AudioEncoder({
+      output: (chunk) => {
+        const opus = new Uint8Array(chunk.byteLength);
+        chunk.copyTo(opus);
+        const time = this.times.shift();
+        if (time) say({ ...time, opus });
+      },
+      error: (error) => console.warn(error),
+    });
+    this.encoder.configure(ENCODER);
     const source = context.createMediaStreamSource(stream);
     source.connect(node);
     // Without somewhere to go, it would not run. It is silent.
     node.connect(context.destination);
     node.port.onmessage = ({ data }) => this.hear(data);
   }
-  static async open(context: AudioContext, say: (opus: EncodedAudioChunk) => void): Promise<Mic> {
+  static async open(
+    context: AudioContext,
+    ready: Promise<void>,
+    say: (said: Said) => void,
+  ): Promise<Mic> {
     if (typeof AudioEncoder === "undefined" || !(await AudioEncoder.isConfigSupported(ENCODER)).supported)
       throw new Error("this browser does not encode voices");
     const stream = await navigator.mediaDevices.getUserMedia({
       audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 },
     });
     try {
-      const at = URL.createObjectURL(new Blob([WORKLET], { type: "text/javascript" }));
-      await context.audioWorklet.addModule(at).finally(() => URL.revokeObjectURL(at));
-      const node = new AudioWorkletNode(context, "mic", {
+      await ready;
+      const node = new AudioWorkletNode(context, "microphone", {
         channelCount: 1,
         channelCountMode: "explicit",
       });
-      const encoder = new AudioEncoder({ output: say, error: (error) => console.warn(error) });
-      encoder.configure(ENCODER);
-      return new Mic(context, stream, node, encoder);
+      return new Mic(context, stream, node, say);
     } catch (error) {
       for (const track of stream.getTracks()) track.stop();
       throw error;
     }
   }
   private hear(packet: Float32Array<ArrayBuffer>): void {
+    this.packets++;
     if (this.encoder.state !== "configured") return;
-    for (const data of this.gate.pass(packet)) {
+    const says = this.gate.pass(packet);
+    for (const [i, data] of says.entries()) {
+      const held = says.length - 1 - i;
+      this.times.push({ time: (this.packets - 1 - held) * 2, held });
       const sound = new AudioData({
         format: "f32-planar",
         sampleRate: RATE,
@@ -133,20 +137,22 @@ class Mic {
 /** Someone else's voice. */
 class Speaker {
   private decoder: AudioDecoder | null = null;
+  /** What was said and is not yet decoded. */
+  private coming: Said[] = [];
   private count = 0;
-  /** When what follows the last begins, and how loud each part is. */
-  private next = 0;
-  private parts: [number, number][] = [];
-  /** They begin, and this is not played yet. */
-  private waiting: AudioBuffer[] = [];
-  private patience = 0;
-  private level = 0;
+  /** How loud they are, and until when that is so. */
+  private level: [number, number] = [0, 0];
+  private node: AudioWorkletNode | null = null;
+  private gone = false;
   /** Duller the further they turn away. */
   private muffle: BiquadFilterNode;
   private panner: PannerNode;
   private room: GainNode;
+  /** How loud they are to be here. */
+  private volume: GainNode;
   constructor(
     private context: AudioContext,
+    ready: Promise<void>,
     walls: AudioNode,
   ) {
     this.muffle = new BiquadFilterNode(context, { type: "lowpass", frequency: 20000, Q: 0 });
@@ -160,10 +166,26 @@ class Speaker {
       coneOuterGain: 0.7,
     });
     this.room = context.createGain();
+    this.volume = context.createGain();
+    this.volume.connect(this.muffle);
+    this.volume.connect(this.room);
     this.muffle.connect(this.panner).connect(context.destination);
     this.room.connect(walls);
+    void ready.then(() => {
+      if (this.gone || context.state === "closed") return;
+      this.node = new AudioWorkletNode(context, "speaker", {
+        numberOfInputs: 0,
+        outputChannelCount: [1],
+      });
+      this.node.connect(this.volume);
+      this.node.port.onmessage = ({ data }: { data: number }) => {
+        const [level] = this.level;
+        this.level = [Math.max(shown(data), level * 0.9), context.currentTime + AFTER];
+      };
+    }, console.warn);
   }
-  hear(data: Uint8Array<ArrayBuffer>): void {
+  hear(said: Said): void {
+    if (!this.node) return;
     if (this.decoder?.state !== "configured") {
       const decoder = new AudioDecoder({
         output: (sound) => this.play(sound),
@@ -171,37 +193,28 @@ class Speaker {
       });
       decoder.configure({ codec: "opus", sampleRate: RATE, numberOfChannels: 1 });
       this.decoder = decoder;
+      this.coming = [];
     }
+    this.coming.push(said);
     const timestamp = this.count++ * 20_000;
-    this.decoder.decode(new EncodedAudioChunk({ type: "key", timestamp, data }));
+    this.decoder.decode(new EncodedAudioChunk({ type: "key", timestamp, data: said.opus }));
   }
   private play(sound: AudioData): void {
-    const buffer = this.context.createBuffer(1, sound.numberOfFrames, sound.sampleRate);
-    const samples = buffer.getChannelData(0);
+    const samples = new Float32Array(sound.numberOfFrames);
     sound.copyTo(samples, { planeIndex: 0, format: "f32-planar" });
     sound.close();
-    if (this.context.state !== "running") return;
-    const now = this.context.currentTime;
-    if (this.next > now + FULL) return;
-    if (this.next >= now) return this.follow(buffer);
-    // They begin, or what they say came too late.
-    if (!this.waiting.length) this.patience = window.setTimeout(() => this.begin(), READY * 1000);
-    this.waiting.push(buffer);
-    if (this.waiting.reduce((sum, v) => sum + v.duration, 0) >= READY) this.begin();
+    const said = this.coming.shift();
+    if (this.context.state !== "running" || !said) return;
+    const heard: Heard = {
+      time: said.time * TIME,
+      all: TIMES * TIME,
+      held: said.held * 2 * TIME,
+      samples,
+    };
+    this.node?.port.postMessage(heard, [samples.buffer]);
   }
-  private begin(): void {
-    clearTimeout(this.patience);
-    this.next = this.context.currentTime;
-    for (const buffer of this.waiting.splice(0)) this.follow(buffer);
-  }
-  /** Play this after what came before it. */
-  private follow(buffer: AudioBuffer): void {
-    const source = new AudioBufferSourceNode(this.context, { buffer });
-    source.connect(this.muffle);
-    source.connect(this.room);
-    source.start(this.next);
-    this.parts.push([this.next, shown(loud(buffer.getChannelData(0)))]);
-    this.next += buffer.duration;
+  turn(volume: number): void {
+    this.volume.gain.setTargetAtTime(volume, this.context.currentTime, 0.03);
   }
   /** They are at `head`, and we at `ears`. */
   stand(head: Matrix, ears: Matrix): void {
@@ -228,19 +241,15 @@ class Speaker {
   }
   /** How loud they are now, while they speak. */
   now(): number | null {
-    const now = this.context.currentTime;
-    while (this.parts.length > 1 && this.parts[1]![0] <= now) this.parts.shift();
-    const [first] = this.parts;
-    if (!first || first[0] > now) return null;
-    if (now > this.next + AFTER) {
-      [this.parts, this.level] = [[], 0];
-      return null;
-    }
-    this.level = Math.max(now < this.next ? first[1] : 0, this.level * 0.9);
-    return this.level;
+    const [level, until] = this.level;
+    if (this.context.currentTime < until) return level;
+    this.level = [0, 0];
+    return null;
   }
   close(): void {
-    clearTimeout(this.patience);
+    this.gone = true;
+    this.node?.port.postMessage(null);
+    this.node?.disconnect();
     if (this.decoder && this.decoder.state !== "closed") this.decoder.close();
     this.panner.disconnect();
     this.room.disconnect();
@@ -257,11 +266,13 @@ export class Voice {
   private walls: GainNode;
   private place: string | null = null;
   private room: ConvolverNode | null = null;
-  /** `context` was made by a press, or it makes no sound. `say` sends what we
-   *  say, and `silent` hears that there is no microphone. */
+  /** `context` was made by a press, or it makes no sound, and `ready` once it
+   *  has worklet.ts. `say` sends what we say, and `silent` hears that there is
+   *  no microphone. */
   constructor(
     private context: AudioContext,
-    private say: (opus: EncodedAudioChunk) => void,
+    private ready: Promise<void>,
+    private say: (said: Said) => void,
     private silent: () => void,
   ) {
     this.walls = context.createGain();
@@ -277,8 +288,8 @@ export class Voice {
   private async open(): Promise<void> {
     this.opening = true;
     try {
-      const mic = await Mic.open(this.context, (opus) => {
-        if (!this.muted) this.say(opus);
+      const mic = await Mic.open(this.context, this.ready, (said) => {
+        if (!this.muted) this.say(said);
       });
       // They may have thought better of it, or left.
       if (this.muted || this.closed) mic.close();
@@ -290,14 +301,20 @@ export class Voice {
       this.opening = false;
     }
   }
-  hear(id: number, opus: Uint8Array<ArrayBuffer>): void {
+  hear(id: number, said: Said): void {
     if (typeof AudioDecoder === "undefined") return;
     let speaker = this.speakers.get(id);
-    if (!speaker) this.speakers.set(id, (speaker = new Speaker(this.context, this.walls)));
-    speaker.hear(opus);
+    if (!speaker) this.speakers.set(id, (speaker = new Speaker(this.context, this.ready, this.walls)));
+    speaker.hear(said);
   }
-  /** We are at `ears` in `place`, and everyone else here. */
-  stand(ears: Matrix, heads: Map<number, Matrix>, place: string | null): void {
+  /** We are at `ears` in `place`, and everyone else here, as loud as `gain`
+   *  says. */
+  stand(
+    ears: Matrix,
+    heads: Map<number, Matrix>,
+    place: string | null,
+    gain: (id: number) => number,
+  ): void {
     const { listener, currentTime: now } = this.context;
     const at = Pose(ears);
     const [o, back, up] = [at.origin(), at.axis(2), at.axis(1)];
@@ -318,6 +335,7 @@ export class Voice {
       listener.setOrientation(-back[0], -back[1], -back[2], ...up);
     }
     for (const [id, speaker] of this.speakers) {
+      speaker.turn(gain(id));
       const head = heads.get(id);
       if (head) speaker.stand(head, ears);
     }

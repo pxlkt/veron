@@ -2,6 +2,7 @@
 //! snap turns and Face me carry it round and lean it. Its static geometry is
 //! built once on the compositor, shared by both eyes and by screenshot
 //! cameras.
+use crate::avatar::figure::Rest;
 use crate::vulkan::{Geometry, Gpu, Vertex};
 use anyhow::Result;
 use std::{
@@ -144,6 +145,15 @@ impl Plan {
             .position(|p| within(p, 0.))
             .unwrap_or(was)
     }
+    /// Whether one of the walls inside stands between two places.
+    pub fn between(&self, a: [f32; 2], b: [f32; 2]) -> bool {
+        // Which side of the line from `p` to `q` a place is on.
+        let side = |p: [f32; 2], q: [f32; 2], r: [f32; 2]| {
+            (q[0] - p[0]) * (r[1] - p[1]) > (q[1] - p[1]) * (r[0] - p[0])
+        };
+        (self.inside.iter())
+            .any(|&[c, d]| side(a, b, c) != side(a, b, d) && side(c, d, a) != side(c, d, b))
+    }
 }
 /// A room, or a place in one, with a screen of its own.
 #[cfg_attr(test, derive(serde::Serialize))]
@@ -175,8 +185,27 @@ pub struct Seat {
     pub number: u8,
     /// Where the eyes of someone in it are.
     pub eye: Point,
+    /// What holds the rest of them.
+    pub rest: Rest,
     /// The chair from above, in x and z.
     pub shape: Vec<[f32; 2]>,
+}
+impl Seat {
+    /// The middle of the chair and its size, in x and z.
+    pub fn middle(&self) -> ([f32; 2], [f32; 2]) {
+        let end = |i: usize, pick: fn(f32, f32) -> f32| {
+            let all = self.shape.iter().map(|p| p[i]);
+            all.reduce(pick).unwrap_or_default()
+        };
+        let (low, high) = (
+            [0, 1].map(|i| end(i, f32::min)),
+            [0, 1].map(|i| end(i, f32::max)),
+        );
+        (
+            [0, 1].map(|i| (low[i] + high[i]) / 2.),
+            [0, 1].map(|i| high[i] - low[i]),
+        )
+    }
 }
 /// Surfaces, which lake.glsl and world/finish.rs know. The second attribute is
 /// the light that reaches a vertex, for shadows at seams and under cushions,

@@ -1,6 +1,7 @@
 //! What the microphone hears, on its way out: without the noise, about as loud
 //! for everyone, and only while someone speaks.
 use super::{PACKET, RATE, Third, loud, shown};
+use crate::lobby::wire::{Said as Packet, VOICE};
 use anyhow::Result;
 use bytes::Bytes;
 use nnnoiseless::DenoiseState;
@@ -33,6 +34,8 @@ pub struct Mic {
     lead: VecDeque<Vec<f32>>,
     /// Speech, not yet enough for a packet.
     speech: Vec<f32>,
+    /// How many frames there were.
+    time: u64,
     onset: usize,
     hold: usize,
     gain: f32,
@@ -41,6 +44,7 @@ pub struct Mic {
 /// What there is to send.
 #[derive(Default)]
 pub struct Said {
+    /// As `wire::Said` has it.
     pub packets: Vec<Bytes>,
     /// The same for whoever writes along, 16000 samples a second.
     pub text: Vec<f32>,
@@ -58,6 +62,7 @@ impl Mic {
             coming: vec![],
             lead: VecDeque::new(),
             speech: vec![],
+            time: 0,
             onset: 0,
             hold: 0,
             gain: 1.,
@@ -77,28 +82,31 @@ impl Mic {
         let whole = self.coming.len() / FRAME * FRAME;
         let coming: Vec<f32> = self.coming.drain(..whole).collect();
         for frame in coming.as_chunks::<FRAME>().0 {
-            self.frame(frame, &mut said)
-        }
-        while self.speech.len() >= PACKET {
-            let packet: Vec<f32> = self.speech.drain(..PACKET).collect();
-            self.send(&packet, &mut said)
-        }
-        if self.hold == 0 && !self.speech.is_empty() {
-            let mut rest = std::mem::take(&mut self.speech);
-            rest.resize(PACKET, 0.);
-            self.send(&rest, &mut said)
+            self.frame(frame, &mut said);
+            while self.speech.len() >= PACKET {
+                let packet: Vec<f32> = self.speech.drain(..PACKET).collect();
+                self.send(&packet, &mut said)
+            }
+            if self.hold == 0 {
+                // Half a packet of silence.
+                self.speech.clear()
+            }
         }
         said
     }
     fn send(&mut self, packet: &[f32], said: &mut Said) {
         said.level = Some(shown(loud(packet)));
         said.text.extend(self.third.pass(packet));
-        match self.encoder.encode_vec_float(packet, 400) {
-            Ok(bytes) => said.packets.push(bytes.into()),
+        // What was heard after it is what is left of the speech.
+        let since = self.speech.len() / FRAME;
+        let time = self.time - (since + PACKET / FRAME) as u64;
+        match self.encoder.encode_vec_float(packet, VOICE) {
+            Ok(bytes) => (said.packets).push(Packet::write(time, since / 2, &bytes).into()),
             Err(e) => eprintln!("lobby: the microphone: {e}"),
         }
     }
     fn frame(&mut self, frame: &[f32], said: &mut Said) {
+        self.time += 1;
         let input: Vec<f32> = frame.iter().map(|v| v * FULL).collect();
         let mut clean = vec![0.; FRAME];
         let sure = self.filter.process_frame(&mut clean, &input);

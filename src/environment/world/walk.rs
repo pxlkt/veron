@@ -42,7 +42,7 @@ impl Ground {
     }
     /// The nearest place to `at` that is clear of what stands near it, if
     /// there is one a few steps away.
-    fn clear(&self, mut at: [f32; 2]) -> Option<[f32; 2]> {
+    pub fn clear(&self, mut at: [f32; 2]) -> Option<[f32; 2]> {
         for _ in 0..12 {
             let was = at;
             for &wall in &self.walls {
@@ -71,7 +71,10 @@ impl Ground {
                 let (s, c) = (turn as f32 * std::f32::consts::TAU / 16.).sin_cos();
                 let far = r * (1.5 - 0.5 * (s * ahead[0] + c * ahead[1]));
                 let at = [x + r * s, z + r * c];
-                if far < best.1 && self.clear(at) == Some(at) {
+                // Rounding, which the browser has another of, decides neither
+                // which of two is nearer nor whether one touches a wall.
+                let free = |to: [f32; 2]| (to[0] - at[0]).hypot(to[1] - at[1]) < 1e-4;
+                if far < best.1 - 1e-4 && self.clear(at).is_some_and(free) {
                     best = (at, far)
                 }
             }

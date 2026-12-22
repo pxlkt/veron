@@ -11,6 +11,20 @@ struct WorldJson {
     has_daylight: bool,
     plan: &'static Plan,
 }
+/// By name, in the order that theater's panel has them.
+struct Worlds;
+impl Serialize for Worlds {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.collect_map(World::ALL.iter().map(|w| {
+            let world = WorldJson {
+                name: w.name(),
+                has_daylight: w.has_daylight(),
+                plan: w.plan(),
+            };
+            (format!("{w:?}"), world)
+        }))
+    }
+}
 
 /// The lake is drawn by the same shaders there as here, so it goes as it is:
 /// positions, then normals, then materials with their shade, each stream by
@@ -52,17 +66,7 @@ fn encode_plain(mesh: &Builder) -> (Vec<u8>, [usize; 4]) {
 #[test]
 #[ignore = "exports room plans and meshes for the web client"]
 fn export_web_rooms() -> Result<()> {
-    let worlds: serde_json::Map<_, _> = (World::ALL.iter())
-        .map(|w| {
-            let world = WorldJson {
-                name: w.name(),
-                has_daylight: w.has_daylight(),
-                plan: w.plan(),
-            };
-            Ok((format!("{w:?}"), serde_json::to_value(world)?))
-        })
-        .collect::<Result<_>>()?;
-    let json = serde_json::to_string_pretty(&worlds)?;
+    let json = serde_json::to_string_pretty(&Worlds)?;
     let dir = std::env::var_os("VERON_WEB_EXPORT_DIR");
     if let Some(dir) = &dir {
         let dir = Path::new(dir);

@@ -1,8 +1,12 @@
 //! Who is in a lobby and what it shows. The compositor's thread, the encoders
 //! and every guest's connection share one, and none holds it for long.
 use super::wire::{self, Body, Caption, HOST, Kind, Member, Refusal, Room, ToGuest};
-use crate::environment::World;
+use crate::{
+    avatar::{self, Avatar, Look, folder::LARGEST},
+    environment::World,
+};
 use std::{
+    collections::{HashMap, HashSet},
     sync::{
         Arc, Mutex, MutexGuard, PoisonError,
         atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -24,6 +28,8 @@ pub struct Media {
     pub fresh: bool,
     /// Follows from the picture before it.
     pub picture: bool,
+    /// When it was shown or heard, on the host's clock.
+    pub stamp: u64,
     pub bytes: bytes::Bytes,
 }
 /// What someone says, as sound for everyone else or in writing.
@@ -44,21 +50,53 @@ struct State {
     film: u64,
     /// Why guests see or hear nothing, if something is wrong.
     trouble: Option<String>,
-    /// What a guest who comes now needs to show the next picture: how they
-    /// are encoded, and those since the last that stands on its own.
+    /// How the pictures are encoded, for whoever comes now.
     config: Option<Media>,
-    recent: Vec<Media>,
+    /// The files of avatars that are worn or were sent, by their sums.
+    wardrobe: HashMap<String, bytes::Bytes>,
+    /// Those the host has sent, which stay, and who has yet to be told.
+    lent: HashSet<String>,
+    gifts: Vec<(u16, Look)>,
 }
+/// The most that everyone's avatars take, all in all.
+const HOLDS: usize = 512 << 20;
 pub struct Hall {
     state: Mutex<State>,
     password: String,
-    /// Told whenever `room` or `members` is another.
+    /// Told whenever `room`, `members` or `gifts` is another.
     changed: watch::Sender<()>,
     media: broadcast::Sender<Media>,
     talk: broadcast::Sender<Talk>,
     guests: AtomicUsize,
     closed: AtomicBool,
+    /// Someone needs a picture that stands on its own.
+    whole: AtomicBool,
     epoch: Instant,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Wants {
+    HasIt,
+    Wanted,
+    Unknown,
+}
+impl State {
+    fn worn(&self, sum: &str) -> bool {
+        (self.members.iter()).any(|p| p.look.parts.values().any(|s| s == sum))
+    }
+    /// Have all files of an avatar that is here.
+    fn keep(&mut self, avatar: &Avatar) {
+        for (name, sum) in &*avatar.parts {
+            if let (false, Ok(bytes)) = (self.wardrobe.contains_key(sum), avatar.get(name)) {
+                self.wardrobe.insert(sum.clone(), bytes);
+            }
+        }
+    }
+    /// What nobody wears any more is gone, unless it was sent to someone.
+    fn tidy(&mut self) {
+        let mut wardrobe = std::mem::take(&mut self.wardrobe);
+        wardrobe.retain(|sum, _| self.lent.contains(sum) || self.worn(sum));
+        self.wardrobe = wardrobe
+    }
 }
 /// A seat nobody has, as near to `wanted` as there is.
 fn free(world: Option<World>, taken: &[Member], wanted: usize) -> usize {
@@ -86,6 +124,7 @@ impl Hall {
             name: wire::name(name),
             seat,
             muted: false,
+            look: Look::default(),
         };
         Arc::new(Self {
             state: Mutex::new(State {
@@ -96,7 +135,9 @@ impl Hall {
                 film: 0,
                 trouble: None,
                 config: None,
-                recent: vec![],
+                wardrobe: HashMap::new(),
+                lent: HashSet::new(),
+                gifts: vec![],
             }),
             password: password.into(),
             changed: watch::channel(()).0,
@@ -104,6 +145,7 @@ impl Hall {
             talk: broadcast::channel(SPOKEN).0,
             guests: AtomicUsize::new(0),
             closed: AtomicBool::new(false),
+            whole: AtomicBool::new(false),
             epoch: Instant::now(),
         })
     }
@@ -194,6 +236,7 @@ impl Hall {
             name,
             seat,
             muted: false,
+            look: Look::default(),
         });
         self.guests.fetch_add(1, Ordering::Relaxed);
         drop(state);
@@ -204,6 +247,8 @@ impl Hall {
         let mut state = self.state();
         state.members.retain(|p| p.id != id);
         state.bodies.retain(|b| b.0 != id);
+        state.gifts.retain(|g| g.0 != id);
+        state.tidy();
         self.guests.fetch_sub(1, Ordering::Relaxed);
         drop(state);
         self.changed.send_replace(());
@@ -234,10 +279,78 @@ impl Hall {
             self.changed.send_replace(());
         }
     }
-    /// They say this, 20 ms of Opus.
-    pub fn say(&self, id: u16, opus: &[u8]) {
-        if (1..=wire::VOICE).contains(&opus.len()) {
-            let message = wire::voice(id, opus).into();
+    /// They look like this from now on.
+    pub fn dress(&self, id: u16, look: Look) {
+        let mut state = self.state();
+        let Some(member) = state.members.iter_mut().find(|p| p.id == id) else {
+            return;
+        };
+        if member.look == look || !look.sound() {
+            return;
+        }
+        member.look = look;
+        state.tidy();
+        drop(state);
+        self.changed.send_replace(());
+    }
+    /// The host's own avatar, whose files are here already.
+    pub fn show_off(&self, avatar: &Avatar, look: Look) {
+        self.dress(HOST, look);
+        self.state().keep(avatar)
+    }
+    /// The host sends one of theirs to a guest.
+    pub fn give(&self, id: u16, avatar: &Avatar, look: Look) {
+        let mut state = self.state();
+        if !state.members.iter().any(|p| p.id == id) {
+            return;
+        }
+        state.lent.extend(avatar.parts.values().cloned());
+        state.keep(avatar);
+        state.gifts.push((id, look));
+        drop(state);
+        self.changed.send_replace(());
+    }
+    /// What they have been sent since they were last told.
+    pub fn gifts(&self, id: u16) -> Vec<Look> {
+        let mut state = self.state();
+        let (theirs, others) = std::mem::take(&mut state.gifts)
+            .into_iter()
+            .partition(|g| g.0 == id);
+        state.gifts = others;
+        let theirs: Vec<(u16, Look)> = theirs;
+        theirs.into_iter().map(|g| g.1).collect()
+    }
+    /// Whether a file with this sum is worn by anyone and yet to come.
+    pub fn wants(&self, sum: &str) -> Wants {
+        let state = self.state();
+        if state.wardrobe.contains_key(sum) {
+            Wants::HasIt
+        } else if state.worn(sum) {
+            Wants::Wanted
+        } else {
+            Wants::Unknown
+        }
+    }
+    /// Take a file that somebody wears. Whether it was what it should be.
+    pub fn hang(&self, sum: &str, bytes: bytes::Bytes) -> bool {
+        if bytes.len() as u64 > LARGEST || avatar::sum(&bytes) != sum {
+            return false;
+        }
+        let mut state = self.state();
+        let held: usize = state.wardrobe.values().map(|b| b.len()).sum();
+        let fits = state.worn(sum) && held + bytes.len() <= HOLDS;
+        if fits {
+            state.wardrobe.insert(sum.into(), bytes);
+        }
+        fits
+    }
+    pub fn worn(&self, sum: &str) -> Option<bytes::Bytes> {
+        self.state().wardrobe.get(sum).cloned()
+    }
+    /// They say this, a `Said`.
+    pub fn say(&self, id: u16, said: &[u8]) {
+        if wire::Said::read(said).is_some_and(|said| said.opus.len() <= wire::VOICE) {
+            let message = wire::voice(id, said).into();
             let _ = self.talk.send(Talk::Voice(id, message));
         }
     }
@@ -268,17 +381,27 @@ impl Hall {
         }
         out
     }
-    /// What shows the picture there is now, and all that comes after it.
-    pub fn watch(&self) -> (Vec<Media>, broadcast::Receiver<Media>) {
+    /// How the pictures are encoded, if there are any yet, and all that comes
+    /// from now on. The first to show is one that stands on its own, which is
+    /// asked for.
+    pub fn watch(&self) -> (Option<Media>, broadcast::Receiver<Media>) {
         let state = self.state();
-        let catch_up = state.config.iter().chain(&state.recent).cloned();
-        (catch_up.collect(), self.media.subscribe())
+        let media = self.media.subscribe();
+        self.ask();
+        (state.config.clone(), media)
+    }
+    /// Someone cannot show the next picture unless it stands on its own.
+    pub fn ask(&self) {
+        self.whole.store(true, Ordering::Release)
+    }
+    /// Whether the next picture has to, for the one who sees to it.
+    pub fn asked(&self) -> bool {
+        self.whole.swap(false, Ordering::AcqRel)
     }
     /// Another film begins. Only what comes with its number is shown.
     pub fn film(&self) -> u64 {
         let mut state = self.state();
         state.film += 1;
-        state.recent.clear();
         state.config = None;
         state.trouble = None;
         state.film
@@ -297,13 +420,13 @@ impl Hall {
         let config = Media {
             fresh: true,
             picture: false,
+            stamp: 0,
             bytes: bytes.into(),
         };
         let mut state = self.state();
         if film != state.film {
             return;
         }
-        state.recent.clear();
         state.config = Some(config.clone());
         let _ = self.media.send(config);
     }
@@ -311,24 +434,19 @@ impl Hall {
         let media = Media {
             fresh: key,
             picture: true,
+            stamp,
             bytes: wire::picture(key, stamp, data).into(),
         };
-        let mut state = self.state();
-        if film != state.film {
-            return;
+        let state = self.state();
+        if film == state.film {
+            let _ = self.media.send(media);
         }
-        if key {
-            state.recent.clear()
-        }
-        if key || !state.recent.is_empty() {
-            state.recent.push(media.clone())
-        }
-        let _ = self.media.send(media);
     }
     pub fn sound(&self, stamp: u64, data: &[u8]) {
         let _ = self.media.send(Media {
             fresh: true,
             picture: false,
+            stamp,
             bytes: wire::sound(stamp, data).into(),
         });
     }
@@ -401,7 +519,8 @@ pub mod tests {
         hall.say(id, &[7; 40]);
         // What cannot be 20 ms of a voice is not passed on.
         hall.say(id, &[]);
-        hall.say(id, &[7; wire::VOICE + 1]);
+        hall.say(id, &[7; 2]);
+        hall.say(id, &[7; wire::VOICE + 3]);
         let text = "Hello".to_string();
         hall.caption(Caption { id, text });
         let Ok(Talk::Voice(from, bytes)) = talk.try_recv() else {
@@ -418,21 +537,72 @@ pub mod tests {
         assert_eq!(hall.members().iter().filter(|p| p.muted).count(), 1)
     }
     #[test]
-    fn who_comes_late_starts_at_a_whole_picture() {
+    fn only_what_someone_wears_is_kept_and_only_as_long() {
+        let hall = Hall::new("Pxl", "", room(None), 0);
+        let id = hall.join("a", "").unwrap();
+        let body = bytes::Bytes::from_static(b"a body");
+        let sum = avatar::sum(&body);
+        assert_eq!(hall.wants(&sum), Wants::Unknown);
+        assert!(!hall.hang(&sum, body.clone()));
+        let parts = Arc::new([("body.glb".to_string(), sum.clone())].into());
+        let look = |worn: &str| Look {
+            parts: Arc::clone(&parts),
+            worn: vec![worn.into()],
+            expression: None,
+        };
+        // What could not be a wardrobe's is not worn.
+        hall.dress(id, look("../hat"));
+        assert_eq!(hall.wants(&sum), Wants::Unknown);
+        hall.dress(id, look("hat"));
+        assert_eq!(hall.wants(&sum), Wants::Wanted);
+        assert!(!hall.hang(&sum, bytes::Bytes::from_static(b"another")));
+        assert!(hall.hang(&sum, body.clone()));
+        assert_eq!(
+            (hall.wants(&sum), hall.worn(&sum)),
+            (Wants::HasIt, Some(body))
+        );
+        hall.leave(id);
+        assert_eq!(hall.worn(&sum), None)
+    }
+    #[test]
+    fn what_the_host_sends_reaches_who_it_is_for_and_stays() {
+        let hall = Hall::new("Pxl", "", room(None), 0);
+        let ids = [(); 2].map(|_| hall.join("a", "").unwrap());
+        let avatar = avatar::tests::fox();
+        let look = Look {
+            parts: avatar.parts.clone(),
+            ..Look::default()
+        };
+        let mut changes = hall.changes();
+        changes.mark_unchanged();
+        hall.give(99, &avatar, look.clone());
+        assert!(!changes.has_changed().unwrap());
+        hall.give(ids[0], &avatar, look.clone());
+        assert!(changes.has_changed().unwrap());
+        assert!(hall.gifts(ids[1]).is_empty());
+        assert_eq!(hall.gifts(ids[0]), [look]);
+        assert!(hall.gifts(ids[0]).is_empty());
+        // Nobody wears it yet, and it is there for whoever comes to.
+        hall.leave(ids[1]);
+        assert!(avatar.parts.values().all(|sum| hall.worn(sum).is_some()))
+    }
+    #[test]
+    fn who_comes_late_gets_a_whole_picture() {
         let hall = Hall::new("Pxl", "", room(None), 0);
         let film = hall.film();
         hall.configure(film, [2, 2], &[9]);
-        for (i, key) in [true, false, true, false, false].into_iter().enumerate() {
-            hall.show(film, key, i as u64, &[i as u8])
-        }
-        let (seen, mut next) = hall.watch();
+        hall.show(film, true, 1, &[1]);
+        assert!(!hall.asked());
+        let (config, mut next) = hall.watch();
         let last = |m: &Media| *m.bytes.last().unwrap();
-        assert_eq!(seen.iter().map(last).collect::<Vec<_>>(), [9, 2, 3, 4]);
+        assert_eq!(last(&config.unwrap()), 9);
+        // It is asked for once.
+        assert!(hall.asked() && !hall.asked());
         hall.sound(7, &[5]);
         assert_eq!(last(&next.try_recv().unwrap()), 5);
         // The one before it has nothing more to show.
         hall.film();
         hall.show(film, true, 8, &[6]);
-        assert!(hall.watch().0.is_empty())
+        assert!(hall.watch().0.is_none() && next.try_recv().is_err())
     }
 }

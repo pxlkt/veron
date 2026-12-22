@@ -2,6 +2,7 @@
 //! browser's side of it is web/src/app/lobby.ts. Text messages are JSON.
 //! Binary ones start with their `Kind`.
 use crate::{
+    avatar::{Look, figure::RELAXED},
     environment::{Environment, World},
     geom::{Matrix, Pose},
 };
@@ -12,6 +13,9 @@ pub const PATH: &str = "/lobby";
 pub const ABOUT: &str = "/lobby/about";
 /// How a room sounds is there, by its name and as a WAV file.
 pub const ACOUSTICS: &str = "/lobby/acoustics/";
+/// The files of avatars are there, each by the SHA-256 of what is in it. Those
+/// who wear one put it there, and everyone else gets it.
+pub const AVATAR: &str = "/lobby/avatar/";
 /// The host is always this one of the members.
 pub const HOST: u16 = 0;
 
@@ -37,6 +41,9 @@ pub struct Member {
     /// Their microphone is off.
     #[serde(default)]
     pub muted: bool,
+    /// Their avatar and what they have on.
+    #[serde(default)]
+    pub look: Look,
 }
 /// What someone has said since they last paused. More of it comes as they go
 /// on, and may put right what was there.
@@ -62,6 +69,9 @@ pub enum ToGuest {
         members: Vec<Member>,
     },
     Caption(Caption),
+    /// The host has sent them an avatar, with this on. It is theirs to wear
+    /// for as long as the lobby lasts.
+    Gift(Look),
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -73,6 +83,12 @@ pub enum FromGuest {
     },
     Seat(usize),
     Muted(bool),
+    Look(Look),
+    /// The last picture that has reached them, by its stamp. The host hears it
+    /// a few times a second, and sees how much is still on its way.
+    Seen(u64),
+    /// They cannot show the next picture unless it stands on its own.
+    Lost,
 }
 /// The first byte of a binary message.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -84,13 +100,12 @@ pub enum Kind {
     /// Whether it stands on its own (one byte), when it was shown (`STAMP`),
     /// and an H.264 picture, each of its parts after its length.
     Picture = 2,
-    /// When it was heard (`STAMP`), and 20 ms of Opus.
+    /// When it was heard (`STAMP`), and 10 ms of Opus.
     Sound = 3,
     /// From the host, everyone else's id (two bytes) and `Body`, one after
     /// another. From a guest, their own `Body`.
     Bodies = 4,
-    /// 20 ms of what someone says, as Opus. From the host, whose it is comes
-    /// before it (two bytes).
+    /// `Said`. From the host, whose it is comes before it (two bytes).
     Voice = 5,
 }
 impl Kind {
@@ -121,18 +136,48 @@ pub fn sound(stamp: u64, data: &[u8]) -> Vec<u8> {
     out.extend(data);
     out
 }
-/// The most bytes 20 ms of a voice take.
+/// The most bytes 20 ms of a voice take, as Opus.
 pub const VOICE: usize = 400;
-pub fn voice(id: u16, opus: &[u8]) -> Vec<u8> {
+/// 20 ms of what someone says.
+pub struct Said<'a> {
+    /// The lowest 12 bits say when: 10 ms each, by a clock of their own. The
+    /// others say how much of it was held back, 20 ms each.
+    time: u16,
+    pub opus: &'a [u8],
+}
+impl<'a> Said<'a> {
+    const TIMES: i64 = 1 << 12;
+    const TIME: i64 = 10_000;
+    pub fn write(time: u64, held: usize, opus: &[u8]) -> Vec<u8> {
+        let time = (time as i64 % Self::TIMES) | ((held.min(15) as i64) << 12);
+        [&(time as u16).to_le_bytes(), opus].concat()
+    }
+    pub fn read(bytes: &'a [u8]) -> Option<Self> {
+        let (time, opus) = bytes.split_first_chunk()?;
+        let time = u16::from_le_bytes(*time);
+        (!opus.is_empty()).then_some(Self { time, opus })
+    }
+    /// How long after this it was, in microseconds, or before. That is told
+    /// for 20 seconds each way.
+    pub fn after(&self, about: i64) -> i64 {
+        let all = Self::TIMES * Self::TIME;
+        let time = i64::from(self.time) % Self::TIMES * Self::TIME;
+        (time - about + all / 2).rem_euclid(all) - all / 2
+    }
+    pub fn held(&self) -> i64 {
+        i64::from(self.time >> 12) * 2 * Self::TIME
+    }
+}
+pub fn voice(id: u16, said: &[u8]) -> Vec<u8> {
     let mut out = vec![Kind::Voice as u8];
     out.extend(id.to_le_bytes());
-    out.extend(opus);
+    out.extend(said);
     out
 }
-/// Whose voice it is, and what they say.
+/// Whose voice it is, and what they said.
 pub fn spoken(bytes: &[u8]) -> Option<(u16, &[u8])> {
-    let (id, opus) = bytes.split_first_chunk::<2>()?;
-    Some((u16::from_le_bytes(*id), opus))
+    let (id, said) = bytes.split_first_chunk::<2>()?;
+    Some((u16::from_le_bytes(*id), said))
 }
 /// The stamp at the start of these bytes, and what follows it.
 pub fn stamp(bytes: &[u8]) -> Option<(u64, &[u8])> {
@@ -141,26 +186,48 @@ pub fn stamp(bytes: &[u8]) -> Option<(u64, &[u8])> {
 }
 /// Where someone's head and hands are, from where their seat's eyes are. A
 /// hand that is not tracked is not there.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Body {
     pub head: Option<Matrix>,
     pub hands: [Option<Matrix>; 2],
+    /// How far each hand's fingers are curled, 0 to 1, from the thumb on.
+    pub curls: [[f32; FINGERS]; 2],
+    /// They have stood up from their seat.
+    pub stands: bool,
+}
+const FINGERS: usize = 5;
+impl Default for Body {
+    fn default() -> Self {
+        Self {
+            head: None,
+            hands: [None; 2],
+            curls: [RELAXED; 2],
+            stands: false,
+        }
+    }
 }
 /// Nobody gets this far from their seat, in meters.
 const FARTHEST: f32 = 50.;
+/// The bit that says they stand, after those of the parts.
+const STANDS: u8 = 1 << 3;
 /// Up, back and where it is: the third axis follows from these.
 const PART: usize = 9 * 4;
 impl Body {
-    /// A byte that says which of head, left and right hand follow, then each.
+    /// A byte that says which of head, left and right hand follow and whether
+    /// they stand, then each, a hand with a byte for each finger.
     pub fn write(&self, out: &mut Vec<u8>) {
         let parts = [self.head, self.hands[0], self.hands[1]];
-        let bits = (0..3).map(|i| (parts[i].is_some() as u8) << i).sum();
-        out.push(bits);
-        for part in parts.into_iter().flatten() {
+        let bits: u8 = (0..3).map(|i| (parts[i].is_some() as u8) << i).sum();
+        out.push(bits | if self.stands { STANDS } else { 0 });
+        for (i, part) in parts.into_iter().enumerate() {
+            let Some(part) = part else { continue };
             for axis in 1..4 {
                 for v in Pose(part).axis(axis) {
                     out.extend(v.to_le_bytes())
                 }
+            }
+            if i > 0 {
+                out.extend(self.curls[i - 1].map(|v| (v * 255.).round() as u8))
             }
         }
     }
@@ -168,20 +235,27 @@ impl Body {
     /// from strangers.
     pub fn read(from: &mut &[u8]) -> Option<Self> {
         let (bits, mut rest) = from.split_first()?;
-        let mut parts = [None; 3];
+        let (mut parts, mut curls) = ([None; 3], [RELAXED; 2]);
         for (i, part) in parts.iter_mut().enumerate() {
             if bits >> i & 1 == 0 {
                 continue;
             }
             let (bytes, after) = rest.split_first_chunk::<PART>()?;
             rest = after;
-            *part = Some(placed(bytes)?)
+            *part = Some(placed(bytes)?);
+            if i > 0 {
+                let (fingers, after) = rest.split_first_chunk::<FINGERS>()?;
+                rest = after;
+                curls[i - 1] = fingers.map(|v| f32::from(v) / 255.)
+            }
         }
         *from = rest;
         let [head, left, right] = parts;
         Some(Self {
             head,
             hands: [left, right],
+            curls,
+            stands: bits & STANDS != 0,
         })
     }
 }
@@ -222,6 +296,8 @@ mod tests {
         let body = Body {
             head: Some(head),
             hands: [None, Some(hand)],
+            curls: [RELAXED, [0., 0.2, 0.4, 0.6, 1.]],
+            stands: true,
         };
         let mut bytes = vec![];
         body.write(&mut bytes);
@@ -232,7 +308,8 @@ mod tests {
             (a.as_flattened().iter().zip(b.as_flattened())).all(|(a, b)| (a - b).abs() < 1e-5)
         };
         assert!(near(read.head.unwrap(), head) && near(read.hands[1].unwrap(), hand));
-        assert_eq!(read.hands[0], None);
+        assert_eq!((read.hands[0], read.curls), (None, body.curls));
+        assert!(read.stands);
         assert_eq!(Body::read(&mut rest), Some(Body::default()));
         assert!(rest.is_empty() && Body::read(&mut rest).is_none());
         // Cut short, flat, not a number, or a world away.
@@ -245,6 +322,17 @@ mod tests {
         let mut flat = vec![1];
         flat.extend([0; PART]);
         assert!(Body::read(&mut &flat[..]).is_none())
+    }
+    #[test]
+    fn it_is_known_when_something_was_said() {
+        // 100 s after their clock began, held back for 60 ms.
+        let bytes = Said::write(10_000, 3, &[1, 2]);
+        let said = Said::read(&bytes).unwrap();
+        assert_eq!((said.held(), said.opus), (60_000, &[1, 2][..]));
+        for off in [-19_000_000, -30, 0, 7, 19_000_000] {
+            assert_eq!(said.after(100_000_000 + off), -off)
+        }
+        assert!(Said::read(&[1]).is_none() && Said::read(&[1, 2]).is_none())
     }
     #[test]
     fn names_are_one_line() {

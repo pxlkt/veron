@@ -6,6 +6,8 @@ import { join } from "node:path";
 export interface Browser {
   /** What a script in the page comes to. */
   run<T>(script: string): Promise<T>;
+  /** Choose this folder in one of the page's inputs. */
+  choose(input: string, folder: string): Promise<void>;
   /** A picture of the page. */
   shot(): Promise<Buffer>;
   close(): Promise<void>;
@@ -85,6 +87,11 @@ export async function browse(url: string, flags: string[] = []): Promise<Browser
         });
         if (wrong) throw new Error(wrong.exception?.description ?? wrong.text);
         return result.value;
+      },
+      async choose(input, folder) {
+        const { root } = await call("DOM.getDocument");
+        const { nodeId } = await call("DOM.querySelector", { nodeId: root.nodeId, selector: input });
+        await call("DOM.setFileInputFiles", { nodeId, files: [folder] });
       },
       async shot() {
         const { data } = await call("Page.captureScreenshot", { format: "png" });

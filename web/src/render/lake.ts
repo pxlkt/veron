@@ -331,7 +331,7 @@ export class LakeRenderer {
     if (!targets) return;
     clipMatrix(viewPose, fov, room.frame, this.reversedZ, clip, seen);
     within(viewPose, room.frame, seen);
-    const { center, half, angles } = WORLDS.Lake.screen;
+    const { center, half, angles } = WORLDS.Lake.plan.parts[0]!.screen;
     const day = Math.max(0, 1 - room.time);
     const dusk = 1 - Math.abs(room.time - 1);
     const night = Math.max(0, room.time - 1);

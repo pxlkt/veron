@@ -2,6 +2,7 @@
 //! everything else steps away and the room goes dark. Its panel picks the
 //! environment and the screen's size, curve, lights and glow, and has the
 //! lobby's card.
+import type { Stance } from "../../avatar/figure.ts";
 import type { Glow } from "../../contract.ts";
 import { PANEL as PANEL_TIME, Tween } from "../anim.ts";
 import * as chrome from "../chrome.ts";
@@ -11,13 +12,14 @@ import {
   type Room,
   WORLDS,
   type World,
+  between,
   hasDaylight,
-  level,
   nameOf,
+  partAt,
   plan as planOf,
-  screen as screenOf,
   screenPose,
   seatFrame,
+  type Seat,
 } from "../environment.ts";
 import {
   M,
@@ -28,15 +30,19 @@ import {
   type Point,
   Pose,
   TAU,
+  aimed,
   clamp,
+  dot,
+  hit,
   single,
   sum,
   tenths,
 } from "../geom.ts";
 import type { Glyph } from "../glyph.ts";
 import type { Facing } from "../layout.ts";
-import type { Desktop, Spec } from "../mod.ts";
-import type { Registry } from "../registry.ts";
+import { type Desktop, type Sample, type Spec, scrolls, touch } from "../mod.ts";
+import { type Registry, placement } from "../registry.ts";
+import { Walk, floorAt, push, pushed } from "../walk.ts";
 import {
   BUTTON_RADIUS,
   Canvas,
@@ -45,12 +51,15 @@ import {
   HI,
   type Rect,
   type Seg,
+  UNIT,
   WHITE,
 } from "./canvas.ts";
 import * as control from "./control.ts";
+import * as dressing from "./dressing.ts";
 import * as lobby from "./lobby.ts";
 import { type Btn, aside, stance } from "./mod.ts";
 import type { Cinema } from "./services.ts";
+import * as tags from "./tags.ts";
 import * as taskbar from "./taskbar.ts";
 
 /** The screen hangs this far away and this far above the center point. */
@@ -66,6 +75,11 @@ const ENTER = 2;
 const EXIT = 1.3;
 const ASK_IN = 0.35;
 const ASK_OUT = 0.2;
+/** The pill on a chair a hand points at, how far below the eyes of whoever sits
+ *  there it is, and from how far away it is there. */
+const SIT: Pair = [84, 36];
+const CHEST = 0.3;
+const FARTHEST = 9.5;
 const CURVE_TIME = 0.8;
 const GLOW_TIME = 0.6;
 /** The other windows sink down and back as they fade. */
@@ -92,16 +106,27 @@ const PULL = 0.6;
  *  the room is swapped. */
 const BLINK = 0.36;
 const SHUT = 0.4;
-/** The panel: the picker, the ticket and the lobby's card side by side. A
- *  guest has no picker. */
+/** Who walks into another part of a room has the film follow them there: it
+ *  goes dark on one screen and comes on on the other. */
+const CARRY = 0.6;
+/** The panel: the picker, the lobby's card and who we are, side by side. The
+ *  seats of a room are behind the picker's button. A guest has nothing to pick
+ *  but a seat, so they have those in its place. */
 const HEIGHT = lobby.HEIGHT;
-const PICKER = 206;
-const TICKET = 236;
+const PICKER = 236;
+/** What the picker has room for between its edges. */
+const INSET = 12;
+const INNER = PICKER - 2 * INSET;
 const GAP = 10;
 const TILT = 10;
 /** A seat someone else has, in the color of the screen on the plan. */
 const TAKEN: Color = [1, 0.85, 0.6, 0.6];
+/** One's own, for as long as one walks about. */
+const LEFT: Color = [1, 1, 1, 0.55];
 
+/** What the picker shows: the rooms, or their seats, which without a room are
+ *  the screen's size and curve. A browser hosts nothing. */
+export type Side = "Scenes" | "Seats";
 export type Tab = "Rooms" | "Ambient";
 export type Scene = { Ambient: Environment } | { Room: World };
 export type { Glow } from "../../contract.ts";
@@ -125,10 +150,12 @@ interface Trade {
   along: Tween;
 }
 /** A seat, and where the head of whoever took it was from the center point.
- *  The room stands so that the seat's eyes are theirs. */
+ *  The room stands so that the seat's eyes are theirs. Once they have got up it
+ *  stands so for wherever they have walked, and the seat is still theirs. */
 interface Seated {
   seat: number;
   head: Point;
+  walk: Walk | null;
 }
 export interface Mini {
   id: number;
@@ -151,15 +178,26 @@ export class Theater {
   /** The seat taken in the room, the one before it, and the blink between
    *  them, 0 to 1. */
   seat: [Seated, Seated] = [
-    { seat: planOf("Cinema").home, head: [0, 0, 0] },
-    { seat: planOf("Cinema").home, head: [0, 0, 0] },
+    { seat: planOf("Cinema").home, head: [0, 0, 0], walk: null },
+    { seat: planOf("Cinema").home, head: [0, 0, 0], walk: null },
   ];
   blink = Tween.at(1);
+  /** The part of the room the film is on in and the one it was on in before,
+   *  and how far it has got from there, 0 to 1. */
+  parts: Pair = [0, 0];
+  carried = Tween.at(1);
   /** How much of the way from the center point to their head whoever is seated
    *  still has. */
   aside = Tween.at(1);
+  /** Where the left stick pushes, right and forward, and whether it is for
+   *  walking until it rests again. */
+  push: Pair = [0, 0];
+  strides: boolean | null = null;
+  /** Where their hands point. */
+  points: Sample["poses"] = [null, null];
   immersion = Tween.at(1);
   tab: Tab = "Rooms";
+  side: Side = "Scenes";
   /** The taskbar has been called back with X. */
   menu = false;
   size = 0;
@@ -184,22 +222,40 @@ export class Theater {
   active(): boolean {
     return this.transition.target() > 0;
   }
+  /** How whoever has this seat holds themselves with their head at `head` from
+   *  its eyes, or null without a room. They stand if `stands`. */
+  stance(seat: number, head: Matrix | null, stands: boolean): Stance | null {
+    const taken = this.immersion.target() > 0 && planOf(this.room).seats[seat];
+    if (!taken) return null;
+    if (!stands || !head) return { Seated: taken.rest };
+    const [x, , z] = Pose(seatFrame(this.room, seat)).apply(Pose(head).origin());
+    return { Standing: { floor: taken.eye[1] - floorAt(planOf(this.room).ground, [x, z]) } };
+  }
   /** Only watching: in theater with the taskbar away. */
   watching(): boolean {
     return this.active() && !this.menu;
   }
   /** The room round the viewer, for a desktop that `stands` round them. It
-   *  leans back with the desktop, or stays level. */
+   *  leans back with the desktop, or stays level, as it does for whoever
+   *  walks. */
   world(now: number, stands: Facing): Room | null {
-    if (level(this.room)) stands.lean = { azimuth: 0, tilt: 0 };
     const amount = this.amount(now) * this.immersion.value(now);
     const [seat, blink] = this.seated(now);
-    const viewer = seatFrame(this.room, seat.seat);
+    const { seats, parts } = planOf(this.room);
+    if (parts[seats[seat.seat]!.part]!.level) stands.lean = { azimuth: 0, tilt: 0 };
+    let viewer = seatFrame(this.room, seat.seat);
+    if (seat.walk) {
+      const { at } = seat.walk;
+      const { azimuth, tilt } = stands.lean;
+      stands.lean = { azimuth, tilt: tilt * (1 - seat.walk.risen()) };
+      viewer = viewer.map(([a, b, c], i) => [a, b, c, at[i]!]) as Matrix;
+    }
     const aside = this.aside.value(now);
     stands.center = stands.center.map((v, i) => v + seat.head[i]! * aside) as Point;
     if (amount <= 0) return null;
     return {
       world: this.room,
+      part: this.film(now)[0],
       time: hasDaylight(this.room) ? this.daylight.value(now) : 0,
       amount,
       frame: Pose(stands.frame()).then(Pose(viewer).inverse()),
@@ -219,9 +275,48 @@ export class Theater {
     const was = before.head.map((v) => v * aside) as Point;
     this.aside = Tween.at(1);
     this.seat = [
-      { seat, head },
-      { seat: before.seat, head: was },
+      { seat, head, walk: null },
+      { ...before, head: was },
     ];
+  }
+  /** Whether they have got up from their seat. */
+  stood(): boolean {
+    return this.seat[0].walk !== null;
+  }
+  /** The part of the room the film is on in, and how much of it is gone from
+   *  the screen there, on its way from another. */
+  film(now: number): [number, number] {
+    const k = this.carried.value(now);
+    return [this.parts[k < 0.5 ? 1 : 0], 1 - Math.abs(1 - 2 * k)];
+  }
+  /** The part of the room they are in. */
+  part(now: number): number {
+    const plan = planOf(this.room);
+    const [{ seat, walk }] = this.seated(now);
+    return walk ? partAt(plan, walk.at, this.parts[0]) : plan.seats[seat]!.part;
+  }
+  /** Go where the stick pushes for `since` seconds, and have the film follow. */
+  stroll(now: number, since: number, head: Matrix | null, stands: () => Facing): void {
+    const { ground } = planOf(this.room);
+    const shown = this.active() && this.immersion.target() > 0;
+    const there = shown && this.amount(now) * this.immersion.value(now) === 1;
+    const [own] = this.seat;
+    const still = this.blink.value(now) === 1;
+    if (!own.walk && there && still && pushed(this.push))
+      own.walk = Walk.begin(ground, seatFrame(this.room, own.seat));
+    const room = shown && head && own.walk && this.world(now, stands());
+    if (room && own.walk) {
+      const within = Pose(head).within(room.frame);
+      const [x, , z] = Pose(within).origin();
+      const aside: Pair = [x - own.walk.at[0], z - own.walk.at[2]];
+      own.walk.update(ground, push(this.push, within), aside, since);
+    }
+    const part = this.part(now);
+    if (part === this.parts[0]) return;
+    this.parts = [part, this.film(now)[0]];
+    // While a seat is changed the room is dark anyway.
+    this.carried = Tween.at(still ? 0 : 1);
+    if (still) this.carried.set(now, 1, CARRY, "InOut");
   }
   /** The world comes round to the user, and its center point to their head. */
   face(now: number): void {
@@ -273,6 +368,7 @@ export class Theater {
       this.glow = !this.glow;
       this.spill.toggle(now, this.glow, GLOW_TIME, "Out");
     } else if (typeof b !== "object") return;
+    else if ("Side" in b) this.side = b.Side;
     else if ("Tab" in b) this.tab = b.Tab;
     else if ("Scene" in b) {
       if ("Ambient" in b.Scene) {
@@ -281,7 +377,10 @@ export class Theater {
       } else {
         const room = b.Scene.Room;
         if (this.room !== room) {
-          for (const seated of this.seat) seated.seat = planOf(room).home;
+          const { home, seats } = planOf(room);
+          for (const seated of this.seat) [seated.seat, seated.walk] = [home, null];
+          this.parts = [seats[home]!.part, seats[home]!.part];
+          this.carried = Tween.at(1);
         }
         this.room = room;
         this.immersion.toggle(now, true, CURVE_TIME, "InOut");
@@ -289,7 +388,8 @@ export class Theater {
     } else if ("TimeOfDay" in b) this.daylight.set(now, phase(b.TimeOfDay), 1.5, "InOut");
     else if ("Seat" in b) {
       const seat = b.Seat;
-      if (seat < planOf(this.room).seats.length && seat !== this.seat[0].seat) {
+      const elsewhere = seat !== this.seat[0].seat || this.stood();
+      if (seat < planOf(this.room).seats.length && elsewhere) {
         this.sit(now, seat, head);
         this.blink = Tween.at();
         this.blink.set(now, 1, BLINK, "InOut");
@@ -299,6 +399,27 @@ export class Theater {
       this.zoom.set(now, this.size, PANEL_TIME, "Spring");
     }
   }
+}
+/** The left stick walks through the room, as long as nothing else wants it: a
+ *  panel that it scrolls, or the window which its laser is `over`. Whatever has
+ *  it keeps it until it rests. This is what is left for everything else. Where
+ *  the hands point is kept, for the chairs. */
+export function stride(d: Desktop, sample: Sample, over: boolean): Sample {
+  const { theater: t, open } = d.shell;
+  t.points = sample.poses;
+  // An open panel keeps the laser from what is behind it.
+  const busy = open === "Activity" || open === "Dressing" || (over && !d.shell.holds());
+  const [left, right] = sample.sticks;
+  t.push = [0, 0];
+  if (!pushed(left)) {
+    t.strides = null;
+    return sample;
+  }
+  const room = t.active() && t.immersion.target() > 0;
+  t.strides ??= room && !busy;
+  if (!t.strides || !room) return sample;
+  t.push = left;
+  return scrolls({ ...sample, sticks: [[0, 0], right] });
 }
 /** A client asks to be fullscreen or no longer. */
 export function request(r: Registry, id: number, on: boolean): void {
@@ -439,12 +560,13 @@ export function unmapped(r: Registry, id: number): void {
   if (t.prompt === id) t.asking.toggle(now, false, ASK_OUT, "Out");
   if (t.screen === id) exit(r);
 }
-/** Finish transitions that have run out. */
-export function update(r: Registry): void {
+/** Finish transitions that have run out, and walk on. */
+export function update(r: Registry, since: number): void {
   const d = r.desktop;
   const t = d.shell.theater;
   if (t.asking.target() === 0 && t.asking.value(d.now) === 0) t.prompt = null;
   if (t.trade && t.trade.along.value(d.now) >= 1) t.trade = null;
+  t.stroll(d.now, since, d.shell.head, () => d.layout.stands());
   if (t.screen !== null && !t.active() && t.amount(d.now) === 0) {
     t.screen = null;
     // Windows opened in theater take their place on the desktop, and those
@@ -461,6 +583,8 @@ interface Hang {
   /** How much it belongs to a room, and how dark that is. */
   immersion: number;
   blink: number;
+  /** How much of the film is, on its way to another screen. */
+  gone: number;
 }
 /** For a picture this many times as wide as it is tall. */
 function hang(d: Desktop, aspect: number): Hang {
@@ -468,10 +592,13 @@ function hang(d: Desktop, aspect: number): Hang {
   // The screen belongs to the room. Moving the desktop moves only the shelf
   // and controls. Ambient mode retains the layout's screen.
   const immersion = t.immersion.value(now);
-  const screen = screenOf(t.room);
+  const [part, gone] = t.film(now);
+  const { screen } = planOf(t.room).parts[part]!;
   const [halfWidth, halfHeight] = screen.half;
   const room = t.world(now, l.stands());
-  const [hall, blink] = room ? [room.frame, room.blink * room.amount] : [l.frame(), 0];
+  const [hall, blink] = room
+    ? [room.frame, 1 - (1 - room.blink * room.amount) * (1 - gone)]
+    : [l.frame(), 0];
   const ambient = l.room(stance(0, RISE, DEPTH, 0));
   // Fit the picture inside the proscenium, including 4:3 films.
   const fit = 2 * Math.min(halfWidth, halfHeight * aspect);
@@ -480,6 +607,7 @@ function hang(d: Desktop, aspect: number): Hang {
     width: t.width(now) + (fit - t.width(now)) * immersion,
     immersion,
     blink,
+    gone: gone * immersion,
   };
 }
 /** Lay theater over the stage's arrangement: the screen flies out, the rest
@@ -508,7 +636,7 @@ export function apply(r: Registry): void {
       w.curve = (t.bend.value(now) * a * (1 - immersion) * ARC) / 360;
       w.opacity *= 1 - hung.blink;
       if (a * immersion > 0.5) w.order = "Room";
-      const amount = GLOW * a * t.spill.value(now);
+      const amount = GLOW * a * t.spill.value(now) * (1 - hung.gone);
       if (amount > 0) {
         // The environment and its halo stand in the world's frame.
         const v = Pose(Pose(w.transform).within(l.frame())).origin();
@@ -613,43 +741,149 @@ export function extras(r: Registry, out: Spec[]): void {
     pill.owner = id;
     out.push(pill);
   }
+  chairs(r, out);
+}
+/** The chairs that hands point at can be sat in, once they have stood up or the
+ *  taskbar is out: while they watch, nothing comes up over the picture, and a
+ *  panel has the pointer to itself. What stands in front of the room is what is
+ *  meant, though a chair may be nearer. */
+function chairs(r: Registry, out: Spec[]): void {
+  const d = r.desktop;
+  const { theater: t, lobby: m } = d.shell;
+  const place = lobby.place(d);
+  if (!place || d.shell.holds() || !(t.stood() || !t.watching())) return;
+  const [world, frame] = place;
+  const viewer = Pose(d.shell.head ?? lobby.own(d)).origin();
+  const plan = planOf(world);
+  const { seats } = plan;
+  let found: number | null = null;
+  for (const ray of t.points) {
+    const first = ray && met(seats, Pose(ray).within(frame));
+    if (!first) continue;
+    const [i, distance] = first;
+    const beside = t.mini.flatMap(({ id }) => (r.reachable(id) ? (r.windows.get(id) ?? []) : []));
+    const other = touch(out, ray) || beside.some((w) => hit(placement(w), ray));
+    const mine = i === t.seat[0].seat && !t.stood();
+    // Not one in the next room.
+    const [ax, , az] = Pose(Pose(ray).within(frame)).origin();
+    const hidden = between(plan, [ax, az], middle(seats[i]!)[0]);
+    if (other || mine || hidden || found === i || distance > FARTHEST || m.taken(i)) continue;
+    found = i;
+    // It stands before the back of the chair, toward whoever looks.
+    const seat = seats[i]!;
+    const [[x, z], [wide]] = middle(seat);
+    const up = Pose(frame).axis(1);
+    const at = Pose(frame).apply([x, seat.eye[1] - CHEST, z]);
+    const to = viewer.map((v, i) => v - at[i]!) as Point;
+    const away = Math.sqrt(dot(to, to));
+    const near = Math.min(wide / 2, away / 2) / away;
+    const spot = at.map((v, i) => v + to[i]! * near) as Point;
+    const pose = Pose(aimed(spot, 0, 0)).facing(viewer, up);
+    const [w, h] = SIT;
+    const c = new Canvas(w, h);
+    c.fill([0, 0, w, h], h / 2, GLASS);
+    c.glyph("Seat", [14, 0, 20, h], 20, "Bright");
+    c.line([42, 0, w - 50, h], "Sit", 15, "Bright");
+    // The first of them lights up. The second is wherever the laser meets the
+    // chair, which need not be on the pill.
+    c.hit([0, 0, w, h], h / 2, { Seat: i });
+    const size = tags.sizeAt(away);
+    const on = Pose(ray).rayPlane(pose);
+    if (on) {
+      const [a, b] = on[1].map((v, i) => v / (UNIT * size) + SIT[i]! / 2) as Pair;
+      c.hit([a - h, b - h, 2 * h, 2 * h], h, { Seat: i });
+    }
+    const pill = c.finish(`chair.${i}`, pose, 1);
+    pill.scale = size;
+    pill.solid = false;
+    pill.order = "Raised";
+    out.push(pill);
+  }
+}
+/** The middle of a chair and its size, in x and z. */
+function middle({ shape }: Seat): [Pair, Pair] {
+  const end = (i: number, pick: (...v: number[]) => number) => pick(...shape.map((p) => p[i]!));
+  const [low, high] = [Math.min, Math.max].map((pick) => [end(0, pick), end(1, pick)]) as [Pair, Pair];
+  return [
+    [(low[0] + high[0]) / 2, (low[1] + high[1]) / 2],
+    [high[0] - low[0], high[1] - low[1]],
+  ];
+}
+/** The first chair that a ray in the room meets, from outside of it, and how
+ *  far along it is. */
+function met(seats: Seat[], ray: Matrix): [number, number] | null {
+  const [from, back] = [Pose(ray).origin(), Pose(ray).axis(2)];
+  let first: [number, number] | null = null;
+  for (const [n, seat] of seats.entries()) {
+    const [at, size] = middle(seat);
+    const reach = (i: 0 | 1): Pair => [at[i] - size[i] / 2, at[i] + size[i] / 2];
+    let [enter, leave] = [0, Infinity];
+    for (const [i, side] of [reach(0), [seat.eye[1] - seat.rest.feet, seat.eye[1]], reach(1)].entries()) {
+      const to = side.map((v) => (v - from[i]!) / -back[i]!);
+      enter = Math.max(enter, Math.min(...to));
+      leave = Math.min(leave, Math.max(...to));
+    }
+    if (enter > 0 && enter < leave && (!first || enter < first[1])) first = [n, enter];
+  }
+  return first;
+}
+/** Where the lobby's card begins, and where our own does. */
+function columns(d: Desktop): { lobby: number; own: number } {
+  const { theater: t, lobby: m } = d.shell;
+  // Without a room, a guest has nothing to choose.
+  const at = m.guest() && t.immersion.target() === 0 ? 0 : PICKER + GAP;
+  return { lobby: at, own: at + lobby.CARD + GAP };
+}
+/** The panel's place and size, and where on it our own card begins. */
+export function own(d: Desktop): { pose: Matrix; size: Pair; left: number } {
+  const { own } = columns(d);
+  const pose = d.shell.above(d, "Theater", HEIGHT, TILT);
+  return { pose, size: [own + dressing.CARD[0], HEIGHT], left: own };
 }
 export function draw(r: Registry, a: number): Spec {
   const d = r.desktop;
   const s = d.shell;
   const [t, m] = [s.theater, s.lobby];
-  const guest = m.guest();
   const room = t.immersion.target() > 0;
-  const ticketAt = guest ? 0 : PICKER + GAP;
-  // Without a room, a guest has nothing to choose.
-  const cardAt = guest && !room ? 0 : ticketAt + TICKET + GAP;
-  const c = new Canvas(cardAt + lobby.width(m, d.now), HEIGHT);
-  if (!guest) picker(c, t, d.now);
-  if (cardAt > 0) {
-    c.fill([ticketAt, 0, TICKET, HEIGHT], 22, GLASS);
-    if (room) ticket(c, t, m, ticketAt);
-    else screen(c, t, ticketAt + 14, d.now);
+  const at = columns(d).lobby;
+  const { pose, size, left } = own(d);
+  const c = new Canvas(...size);
+  if (at > 0) {
+    c.fill([0, 0, PICKER, HEIGHT], 22, GLASS);
+    if (!m.guest() && t.side === "Scenes") picker(c, t, room, d.now);
+    else if (room) ticket(c, t, m);
+    else screen(c, t, d.now);
   }
-  lobby.draw(c, m, cardAt, d.now);
-  return c.finish("theater", s.above(d, "Theater", HEIGHT, TILT), a);
+  lobby.draw(c, m, at);
+  dressing.card(c, s.dressing, left);
+  return c.finish("theater", pose, a);
+}
+/** What the picker has given way to, and the way back to it. */
+function heading(c: Canvas, title: string): void {
+  const back: Rect = [8, 6, 26, 26];
+  c.glyph("Left", back, 21, "Bright");
+  c.hit(back, 9, { Side: "Scenes" });
+  c.line([40, 6, INNER - 28, 26], title, 13, "Bright");
 }
 /** Without a room: the screen's size and curve. */
-function screen(c: Canvas, t: Theater, left: number, now: number): void {
-  const wide = TICKET - 28;
-  c.line([left, 11, wide, 16], "Screen", 11.5, "Dim");
+function screen(c: Canvas, t: Theater, now: number): void {
+  const [left, wide] = [INSET, INNER];
+  heading(c, "Screen");
   const size = `${tenths(sum(WIDTH, single(t.size * single(STEP))))} m`;
   control.step(c, [left, 40], wide, "Size", size, (n) => ({ Size: n }));
   const [curve, on] = [t.curve ? "Curved" : "Flat", clamp(t.bend.value(now), 0, 1)];
   control.tile(c, [left, 130], wide, "Curve", curve, on, "Curve");
 }
-/** Left: theater environments, as Rooms and Ambient tabs, and the light in
- *  them. */
-function picker(c: Canvas, t: Theater, now: number): void {
-  c.fill([0, 0, PICKER, HEIGHT], 22, GLASS);
-  // Below the rooms there is the time of day.
-  const [step, height] = t.tab === "Rooms" ? [62, 42] : [74, 52];
-  const card = (i: number): Rect => [12 + (i % 2) * 94, 38 + Math.floor(i / 2) * step, 88, height];
-  const name = ([x, y, w, h]: Rect): Rect => [x, y + h, w, 20];
+/** The `i`th of so many side by side, together as wide as the picker has room
+ *  for. */
+function row(i: number, count: number, y: number, h: number): Rect {
+  const wide = (INNER - (count - 1) * 8) / count;
+  return [INSET + i * (wide + 8), y, wide, h];
+}
+/** Theater environments, as Rooms and Ambient tabs, the way to the seats, and
+ *  the light. `there` if we are in a room. */
+function picker(c: Canvas, t: Theater, there: boolean, now: number): void {
+  const name = ([x, y, w, h]: Rect): Rect => [x - 4, y + h, w + 8, 20];
   for (const [i, [tab, label]] of (
     [
       ["Rooms", "Rooms"],
@@ -663,93 +897,108 @@ function picker(c: Canvas, t: Theater, now: number): void {
   }
   if (t.tab === "Ambient") {
     for (const [i, e] of ENVIRONMENTS.entries()) {
-      c.preview(card(i), e);
-      if (t.immersion.target() === 0 && t.environment === e) c.ring(card(i));
-      c.text(name(card(i)), nameOf(e), 11);
-      c.hit(card(i), BUTTON_RADIUS, { Scene: { Ambient: e } });
+      const card = row(i % 3, 3, 38 + Math.floor(i / 3) * 68, 46);
+      c.preview(card, e);
+      if (!there && t.environment === e) c.ring(card);
+      c.text(name(card), nameOf(e), 11);
+      c.hit(card, BUTTON_RADIUS, { Scene: { Ambient: e } });
     }
   } else {
     for (const [i, room] of WORLDS.entries()) {
-      const [x, y, w, h] = card(i);
-      c.roomPreview(card(i), room);
+      const card = row(i % 2, 2, 38 + Math.floor(i / 2) * 74, 52);
+      const [x, y, w] = card;
+      c.roomPreview(card, room);
       c.fill([x + w - 30, y + 6, 24, 15], 5, GLASS);
       c.text([x + w - 30, y + 6, 24, 15], "3D", 9.5);
-      if (t.immersion.target() > 0 && t.room === room) c.ring(card(i));
-      c.text(name([x, y, w, h]), nameOf(room), 11);
-      c.hit(card(i), BUTTON_RADIUS, { Scene: { Room: room } });
+      if (there && t.room === room) c.ring(card);
+      c.text(name(card), nameOf(room), 11);
+      c.hit(card, BUTTON_RADIUS, { Scene: { Room: room } });
     }
-    if (t.immersion.target() > 0 && hasDaylight(t.room)) daylight(c, t);
+    if (there && hasDaylight(t.room)) daylight(c, t);
   }
+  const label = there ? "Change Seat" : "Change Screen";
+  const way = row(0, 1, 190, 34);
+  c.fill(way, BUTTON_RADIUS, HI);
+  c.label(way, label, 12.5, "Bright");
+  c.hit(way, BUTTON_RADIUS, { Side: "Seats" });
   for (const [i, [label, on, b]] of (
     [
       ["Lights", t.house, "Lights"],
       ["Glow", t.spill, "Glow"],
     ] as [string, Tween, Btn][]
   ).entries()) {
-    const [x, y, w, h] = [12 + i * 94, HEIGHT - 44, 88, 32];
+    const [x, y, w, h] = row(i, 2, HEIGHT - 44, 32);
     c.fill([x, y, w, h], BUTTON_RADIUS, HI);
-    c.line([x + 9, y, 44, h], label, 11.5, "Bright");
-    c.switch(x + 51, y + 7, clamp(on.value(now), 0, 1));
+    c.line([x + 10, y, 50, h], label, 12, "Bright");
+    c.switch(x + w - 38, y + 7, clamp(on.value(now), 0, 1));
     c.hit([x, y, w, h], BUTTON_RADIUS, b);
   }
 }
 /** The time of day, in a room that has windows. */
 function daylight(c: Canvas, t: Theater): void {
   for (const [i, time] of (["Day", "Sunset", "Night"] as TimeOfDay[]).entries()) {
-    const r: Rect = [12 + i * 62, HEIGHT - 80, 58, 28];
+    const r = row(i, 3, HEIGHT - 82, 30);
     const selected = t.daylight.target() === phase(time);
     c.fill(r, 10, selected ? WHITE : HI);
     c.label(r, time, 11.5, selected ? "Dark" : "Bright");
     c.hit(r, 10, { TimeOfDay: time });
   }
 }
-/** In a room: its own plan, with its screen up, on which a seat is taken by
- *  pressing it. Seats that others in the lobby have are not there to be
- *  taken. */
-function ticket(c: Canvas, t: Theater, m: lobby.State, at: number): void {
-  const area: Rect = [at + 27, 40, 194, HEIGHT - 54];
+/** In a room: its own plan, on which a seat is taken by pressing it. Seats that
+ *  others in the lobby have are not there to be taken. Whoever walks is a
+ *  dot. */
+function ticket(c: Canvas, t: Theater, m: lobby.State): void {
+  const area: Rect = [27, 40, 194, HEIGHT - 54];
   const plan = planOf(t.room);
-  const left = at + 14;
-  const title = `${nameOf(t.room)} · Pick a seat`;
-  c.line([left, 11, 210, 16], title, 11.5, "Dim");
-  // Rotate the plan to put the screen at the top, even on a side wall.
-  const [yaw] = screenOf(t.room).angles;
-  const [sin, cos] = [Math.sin(yaw), Math.cos(yaw)];
-  const rotate = ([x, z]: Pair): Pair => [cos * x + sin * z, cos * z - sin * x];
-  const axis = (i: number) => plan.outline.map((p) => rotate(p)[i]!);
+  if (m.guest()) c.line([14, 11, 210, 16], `${nameOf(t.room)} · Pick a seat`, 11.5, "Dim");
+  else heading(c, "Change Seat");
+  const axis = (i: number) => plan.outline.map((p) => p[i]!);
   const low: Pair = [Math.min(...axis(0)), Math.min(...axis(1))];
   const high: Pair = [Math.max(...axis(0)), Math.max(...axis(1))];
   const scale = Math.min(area[2] / (high[0] - low[0]), area[3] / (high[1] - low[1]));
-  const spot = (point: Pair): Pair => {
-    const [x, z] = rotate(point);
-    return [
-      area[0] + area[2] / 2 + (x - (low[0] + high[0]) / 2) * scale,
-      area[1] + (z - low[1]) * scale,
-    ];
-  };
+  const spot = ([x, z]: Pair): Pair => [
+    area[0] + area[2] / 2 + (x - (low[0] + high[0]) / 2) * scale,
+    area[1] + (z - low[1]) * scale,
+  ];
   const on = (line: Pair[]) => line.map(spot);
   const walls = on(plan.outline);
   c.shape(walls, [1, 1, 1, 0.04]);
   const path: Seg[] = walls.map((to) => ({ Line: to }));
   path.push("Close");
   c.stroke(path, 1.5, [1, 1, 1, 0.3]);
-  c.shape(on(plan.stage), HI);
-  const screen = plan.screen.map((end): Seg => ({ Line: spot(end) }));
-  c.stroke(screen, 2.5, [1, 0.85, 0.6, 0.9]);
+  const line = (ends: Pair[]): Seg[] => on(ends).map((to) => ({ Line: to }));
+  for (const wall of plan.inside) c.stroke(line(wall), 1.5, [1, 1, 1, 0.3]);
+  for (const [i, { stage, across, label }] of plan.parts.entries()) {
+    c.shape(on(stage), HI);
+    // The film is on one of them.
+    c.stroke(line(across), 2.5, [1, 0.85, 0.6, i === t.parts[0] ? 0.9 : 0.3]);
+    if (label) {
+      const [x, y] = spot(label[1]);
+      c.label([x - 50, y - 8, 100, 16], label[0], 11.5, "Bright");
+    }
+  }
   let row: string | null = null;
   for (const [i, seat] of plan.seats.entries()) {
     const shape = on(seat.shape);
     const of = (i: number, pick: (...v: number[]) => number) => pick(...shape.map((p) => p[i]!));
     const [x, y] = [of(0, Math.min), of(1, Math.min)];
     const size: Pair = [of(0, Math.max) - x, of(1, Math.max) - y];
-    if (row !== seat.row) {
+    if (row !== seat.row && !plan.parts[seat.part]!.label) {
       const at: Rect = [area[0] - 16, y, 12, size[1]];
       c.label(at, seat.row, 9.5, "Dim");
     }
     row = seat.row;
     const taken = m.taken(i);
-    const color: Color = t.seat[0].seat === i ? WHITE : taken ? TAKEN : [1, 1, 1, 0.24];
+    // Theirs, though they have got up.
+    const own = t.seat[0].seat === i && (t.stood() ? LEFT : WHITE);
+    const color: Color = own || (taken ? TAKEN : [1, 1, 1, 0.24]);
     c.shape(shape, color);
     if (!taken) c.hit([x, y, size[0], size[1]], 3, { Seat: i });
+  }
+  const { walk } = t.seat[0];
+  if (walk) {
+    const [x, y] = spot([walk.at[0], walk.at[2]]);
+    c.fill([x - 6, y - 6, 12, 12], 6, [1, 1, 1, 0.3]);
+    c.fill([x - 3.5, y - 3.5, 7, 7], 3.5, WHITE);
   }
 }

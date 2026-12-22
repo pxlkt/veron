@@ -33,6 +33,8 @@ export class Pins {
   slots: Slot[] = [];
   /** Width of the icon strip. */
   span = Tween.at();
+  /** 1 while there is nothing on it. */
+  bare = Tween.at();
   /** Give every icon its slot and ease towards it. */
   refresh(now: number, windows: [number, string][]): void {
     this.entries = resolve(windows);
@@ -47,6 +49,8 @@ export class Pins {
       slot.show.toggle(now, live, QUICK, "Out");
     }
     this.slots = this.slots.filter((s) => s.show.target() > 0 || s.show.value(now) > 0);
-    this.span.set(now, this.entries.length * taskbar.PITCH, QUICK, "Out");
+    const count = this.entries.length;
+    this.span.set(now, taskbar.strip(count), QUICK, "Out");
+    this.bare.toggle(now, count === 0, QUICK, "Out");
   }
 }

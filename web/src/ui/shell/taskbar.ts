@@ -27,6 +27,9 @@ const SLOT_RADIUS = 16;
 const ICONS = 82;
 export const PITCH = 56;
 const ICON = 38;
+/** Without any, this is said there instead. */
+const HINT = "Open apps or drag them here to pin them";
+const HINT_WIDE = 262;
 const TOOLS_GAP = 50;
 const TOOLS = 296;
 export class State {
@@ -57,6 +60,9 @@ export function pose(d: Desktop): Matrix {
 function slotRect(x: number): Rect {
   return [x, SLOT[1], SLOT[2], SLOT[3]];
 }
+/** How wide the strip is with this many icons. It has room for what is said on
+ *  an empty one. */
+export const strip = (count: number): number => (count === 0 ? HINT_WIDE : count * PITCH);
 /** The bar's size around an icon strip of `span` pixels. */
 function size(s: Shell, now: number, span: number): Pair {
   const theater = PITCH * s.bar.theater.value(now);
@@ -90,6 +96,8 @@ export function draw(r: Registry): Spec {
       if (pins.entries[i]!.windows.length) c.fill([x + 19, 56, 14, 3], 1.5, [1, 1, 1, a]);
     }
   }
+  const bare = pins.bare.value(d.now);
+  if (bare > 0) c.line([ICONS + 6, 0, HINT_WIDE, HEIGHT], HINT, 13, { Alpha: bare * 0.58 });
   let x = ICONS + span + TOOLS_GAP;
   // The button appears once there is room for it.
   if (extra > SLOT[2]) {

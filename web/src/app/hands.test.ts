@@ -47,20 +47,16 @@ test("keys turn the head while they are held", () => {
   expect(x).toBeGreaterThan(0.1);
   expect(ahead(at.read(0, 1).head!)[0]).toBe(x!);
 });
-test("they walk the way they look, and sit down again", () => {
+test("keys are the left stick, as far any way", () => {
   const { at, key } = page([1600, 800]);
-  key("keydown", "ArrowRight");
-  at.read(0, Math.PI / 2 / 1.6);
-  key("keyup", "ArrowRight");
   key("keydown", "KeyW");
-  expect(Pose(at.read(0, 1).head!).origin()).toEqual(CENTER);
-  at.walks = true;
-  const [x, y, z] = Pose(at.read(0, 1).head!).origin();
-  expect(x).toBeCloseTo(CENTER[0] + 2);
-  expect(y).toBeCloseTo(CENTER[1]);
-  expect(z).toBeCloseTo(CENTER[2]);
-  at.sit();
-  expect(Pose(at.read(0, 0).head!).origin()).toEqual(CENTER);
+  expect(at.read(0, 1).sample.sticks).toEqual([[0, 1], [0, 0]]);
+  key("keydown", "KeyD");
+  const [[x, y]] = at.read(0, 1).sample.sticks;
+  expect([x, y]).toEqual([Math.SQRT1_2, Math.SQRT1_2].map((v) => expect.closeTo(v)));
+  key("keydown", "KeyA");
+  key("keyup", "KeyW");
+  expect(at.read(0, 1).sample.sticks[0]).toEqual([0, 0]);
 });
 test("a drag turns the head, and a press does not", () => {
   const { at, drag } = page([1600, 800]);

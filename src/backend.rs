@@ -6,14 +6,14 @@ use crate::{
     environment::{Clock, Film, Hall, Lighting, Room, Sky, World},
     lobby,
     registry::{Id, Registry},
-    scene::{Beam, Prop, Quad, Scene, cast},
+    scene::{self, Beam, Quad, Scene, cast},
     share::{Stream, Told},
     ui::{
         Backdrop, Renderer, Surface, isolate,
         shell::{self, share::What},
     },
     vr::headset::Headset,
-    vulkan::{Gpu, Texture},
+    vulkan::{Gpu, Raster, Texture, Viewport},
 };
 use anyhow::Result;
 use std::{
@@ -85,8 +85,8 @@ pub struct Backend {
     streams: BTreeMap<u32, (Arc<Mutex<Stream>>, u64)>,
     /// What the lobby is shown, and which picture of the screen it had last.
     lobby: Option<(lobby::film::Film, Arc<lobby::hall::Hall>, Shown)>,
-    /// What everyone in it looks like, once anyone is seen.
-    looks: Option<lobby::avatar::Meshes>,
+    /// We ourselves, while a panel shows us.
+    mirror: Option<Viewport>,
 }
 impl Backend {
     #[cfg(test)]
@@ -120,7 +120,7 @@ impl Backend {
             spoiled: vec![],
             streams: Default::default(),
             lobby: None,
-            looks: None,
+            mirror: None,
             gpu,
         })
     }
@@ -325,24 +325,32 @@ impl Backend {
             }
         }
     }
-    /// Everyone else in the lobby, part by part.
-    fn people(&mut self, r: &Registry) -> Result<Vec<Prop>> {
-        let people = shell::lobby::people(r);
-        if people.is_empty() {
+    /// Who we are ourselves, to be looked at on the panels that show it.
+    fn mirror(&mut self, r: &Registry) -> Result<Vec<Quad>> {
+        let places = shell::dressing::mirrors(&r.desktop);
+        let subject = shell::dressing::subject(&r.desktop);
+        let Some((view, person)) = subject.filter(|_| !places.is_empty()) else {
+            self.mirror = None;
             return Ok(vec![]);
-        }
-        let looks = match self.looks.take() {
-            Some(looks) => looks,
-            None => lobby::avatar::Meshes::new(&self.gpu)?,
         };
-        let meshes = &self.looks.insert(looks).0;
-        let parts = people.iter().flat_map(|poses| poses.iter().zip(meshes));
-        Ok(parts
-            .map(|(&pose, mesh)| Prop {
-                mesh: mesh.clone(),
-                pose,
+        let mut mirror = match self.mirror.take() {
+            Some(mirror) => mirror,
+            None => Viewport::new(&Raster::new(&self.gpu, shell::dressing::MIRROR)?)?,
+        };
+        // While the last one is still being drawn, it is shown once more.
+        if mirror.texture.ready()? {
+            scene::portrait(&mut mirror, &view, &person)?
+        }
+        let image = self.mirror.insert(mirror).texture.image();
+        let quad = |(place, alpha)| {
+            Some(Quad {
+                image: image.clone()?,
+                place,
+                alpha,
+                order: crate::geom::ZOrder::Shell,
             })
-            .collect())
+        };
+        Ok(places.into_iter().filter_map(quad).collect())
     }
     /// What the streams have told of themselves since last time.
     pub fn told(&mut self) -> Vec<(u32, [u32; 2], Told)> {
@@ -381,12 +389,13 @@ impl Backend {
                 })
             }),
         );
+        quads.extend(self.mirror(r)?);
         Ok(Scene {
             room: self.room.as_ref().and_then(|(_, hall)| hall.standing()),
             sky,
             film: self.film.image(),
             quads,
-            people: self.people(r)?,
+            people: shell::lobby::people(r),
             porthole: d.shell.porthole.seen(d.now),
             beams: d.beams.map(|b| b.map(|(ray, length)| Beam { ray, length })),
             aims: d.aims,

@@ -20,11 +20,13 @@ import { WORLDS } from "./worlds.ts";
 export type HallWorld = Exclude<World, "Lake">;
 
 /** As World counts them in src/environment/world.rs. */
-const ROOMS: Record<HallWorld, number> = { Cinema: 0, Deck: 1, Living: 2, Bedroom: 3 };
-/** Kinds of light: day, dusk, night and lamps. The cinema has no sky. */
+const ROOMS: Record<HallWorld, number> = { Cinema: 0, Penthouse: 1 };
+/** Kinds of light: day, dusk, night and lamps, and then the film's from the
+ *  screen of each part of the room. The cinema has no sky. */
 const KINDS = 4;
 const KINDS_OF = (world: HallWorld): number[] => (world === "Cinema" ? [2, 3] : [0, 1, 2, 3]);
-/** Pixels across the light, where it comes from, and the room all round. */
+/** Pixels across the light, where it comes from, and each part of the room all
+ *  round. */
 const LIGHT = 1024;
 const WAY = 512;
 const ROUND = 256;
@@ -274,6 +276,7 @@ class Materials {
 /** Adds up the kinds of light, as src/room-*.comp do. */
 interface Sum {
   program: WebGLProgram;
+  size: WebGLUniformLocation | null;
   room: WebGLUniformLocation | null;
   time: WebGLUniformLocation | null;
   house: WebGLUniformLocation | null;
@@ -294,15 +297,17 @@ interface Hall {
   small: Look | null;
   /** Of what is outside, where there is an outside. */
   far: Look | null;
-  /** By kind, with nothing where the room has none of it; then the film's. */
+  /** By kind, with nothing where the room has none of it; then the film's from
+   *  each screen. */
   light: WebGLTexture[];
   way: WebGLTexture[];
   round: WebGLTexture[];
   heavens: WebGLTexture;
   /** What those come to now. */
   now: { light: RenderTarget2D; way: RenderTarget2D; round: RenderTarget2D };
-  /** The time and the house lights that is for, and when it was. */
-  last: { time: number; house: number; ms: number } | null;
+  /** The time, the house lights and the part with the film that is for, and
+   *  when it was. */
+  last: { time: number; house: number; part: number; ms: number } | null;
   /** Whether its materials are there. */
   dressed: boolean;
 }
@@ -396,6 +401,7 @@ export class HallRenderer {
   private async load(world: HallWorld): Promise<void> {
     const room = world.toLowerCase();
     const kinds = KINDS_OF(world);
+    const films = WORLDS[world].plan.parts.map((_, i) => KINDS + i);
     const every = (name: string, of: number[]) =>
       Promise.all(of.map((k) => picture(roomUrl(room, `${name}-${k}`))));
     const mesh = meshFile(meshUrl(room)).then(readMesh);
@@ -404,7 +410,7 @@ export class HallRenderer {
     const dressed = mesh.then((m) => materials.load(m.layers));
     // Whichever fails first is told of below.
     dressed.catch(() => {});
-    const pictures = Promise.all([every("light", [...kinds, KINDS]), every("way", kinds), every("around", kinds)]);
+    const pictures = Promise.all([every("light", [...kinds, ...films]), every("way", kinds), every("around", kinds)]);
     // While they are on their way: this takes a while as well.
     const near = this.look(world, "NEAR");
     const far = WORLDS[world].hasDaylight ? this.look(world, "FAR") : null;
@@ -449,10 +455,14 @@ export class HallRenderer {
         const program = linkProgram(gl, FULLSCREEN_VERT, code, label);
         gl.useProgram(program);
         samplers.forEach((name, unit) => gl.uniform1i(gl.getUniformLocation(program, name), unit));
-        const size = label === "round" ? ROUND : label === "way" ? WAY : LIGHT;
-        gl.uniform2i(gl.getUniformLocation(program, "uTargetSize"), size, size);
         const at = (name: string) => gl.getUniformLocation(program, name);
-        return { program, room: at("p.room"), time: at("p.time"), house: at("p.house") };
+        return {
+          program,
+          size: at("uTargetSize"),
+          room: at("p.room"),
+          time: at("p.time"),
+          house: at("p.house"),
+        };
       };
       const lights = ["day", "dusk", "night", "lamps"];
       this.sums = {
@@ -482,7 +492,7 @@ export class HallRenderer {
     const kinds = KINDS_OF(world);
     const byKind = (from: ImageBitmap[]) => {
       const all: WebGLTexture[] = new Array(KINDS).fill(this.none);
-      from.forEach((p, i) => (all[kinds[i] ?? KINDS] = upload(p)));
+      from.forEach((p, i) => (all[kinds[i] ?? KINDS + i - kinds.length] = upload(p)));
       return all;
     };
     const vao = gl.createVertexArray()!;
@@ -509,7 +519,7 @@ export class HallRenderer {
     mesh = { ...mesh, streams: [], indices: new Uint32Array() };
 
     if (WORLDS[world].hasDaylight) this.heavens ??= drawHeavens(gl, this.emptyVao, WEST);
-    const round = createRenderTarget2D(gl, ROUND, ROUND);
+    const round = createRenderTarget2D(gl, ROUND * WORLDS[world].plan.parts.length, ROUND);
     gl.bindTexture(gl.TEXTURE_2D, round.texture);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
     return {
@@ -543,20 +553,31 @@ export class HallRenderer {
       this.pace.tick(nowMs);
       if (this.pace.light) hall.small ??= this.look(world, "LIGHT");
     }
-    const { time } = sky.room!;
+    const { time, part } = sky.room!;
     const house = sky.shade;
     if (hall.last) {
-      const same = Math.abs(hall.last.time - time) < 1e-3 && Math.abs(hall.last.house - house) < 1e-3;
-      if (same || (!force && nowMs - hall.last.ms < FRAME)) return;
+      const { last } = hall;
+      // The film comes on in another part at once: it is dark until then.
+      if (last.part === part) {
+        const same = Math.abs(last.time - time) < 1e-3 && Math.abs(last.house - house) < 1e-3;
+        if (same || (!force && nowMs - last.ms < FRAME)) return;
+      }
     }
     for (const kind of ["light", "way", "round"] as const) {
       const sum = sums[kind];
-      fill(gl, this.emptyVao, hall.now[kind]);
+      const target = hall.now[kind];
+      fill(gl, this.emptyVao, target);
       gl.useProgram(sum.program);
+      gl.uniform2i(sum.size, target.width, target.height);
       gl.uniform1i(sum.room, ROOMS[world]);
       gl.uniform1f(sum.time, time);
       gl.uniform1f(sum.house, house);
-      const from = kind === "way" ? [...hall.light.slice(0, KINDS), ...hall.way] : hall[kind];
+      const kinds = hall.light.slice(0, KINDS);
+      const from = {
+        light: () => [...kinds, hall.light[KINDS + part]!],
+        way: () => [...kinds, ...hall.way],
+        round: () => hall.round,
+      }[kind]();
       from.forEach((texture, unit) => this.bind(unit, texture));
       gl.drawArrays(gl.TRIANGLES, 0, 3);
     }
@@ -564,7 +585,7 @@ export class HallRenderer {
     gl.generateMipmap(gl.TEXTURE_2D);
     gl.bindVertexArray(null);
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-    hall.last = { time, house, ms: nowMs };
+    hall.last = { time, house, part, ms: nowMs };
   }
 
   draw(sky: Sky, room: Room, viewPose: Matrix, fov: Fov, film: WebGLTexture): void {
@@ -573,7 +594,7 @@ export class HallRenderer {
     if (!hall) return;
     clipMatrix(viewPose, fov, room.frame, this.reversedZ, clip, seen);
     within(viewPose, room.frame, seen);
-    const { center, half, angles } = WORLDS[room.world].screen;
+    const { center, half, angles } = WORLDS[room.world].plan.parts[room.part]!.screen;
     const [colors, reliefs] = hall.dressed ? this.materials!.full : this.materials!.bare;
     this.bind(0, film);
     this.bind(1, hall.now.light.texture);

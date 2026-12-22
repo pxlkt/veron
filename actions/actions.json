@@ -56,6 +56,18 @@
       "requirement": "optional"
     },
     {
+      "name": "/actions/desktop/in/left_fingers",
+      "type": "skeleton",
+      "skeleton": "/skeleton/hand/left",
+      "requirement": "optional"
+    },
+    {
+      "name": "/actions/desktop/in/right_fingers",
+      "type": "skeleton",
+      "skeleton": "/skeleton/hand/right",
+      "requirement": "optional"
+    },
+    {
       "name": "/actions/game/in/left_stick",
       "type": "vector2",
       "requirement": "optional"

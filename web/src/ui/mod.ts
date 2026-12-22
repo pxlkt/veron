@@ -9,6 +9,7 @@ import { type Registry, placement } from "./registry.ts";
 import type { Context, Item } from "./shell/canvas.ts";
 import * as shell from "./shell/mod.ts";
 import type { Cue } from "./shell/services.ts";
+import * as theater from "./shell/theater.ts";
 
 export class Desktop {
   /** Seconds on the frame clock. Every animation reads this. */
@@ -62,13 +63,16 @@ export interface Spec {
   revision: string;
   draw(c: Context): void;
 }
+/** How large it is where it stands, in meters. */
+const sizeOf = ({ size, scale }: Spec): Pair => [size[0] * scale, size[1] * scale];
 /** What a ray meets on the surface's regions. */
 function hit(spec: Spec, ray: Matrix): [number, shell.Btn] | null {
   const met = Pose(ray).rayPlane(spec.pose);
   if (!met) return null;
   const [distance, at] = met;
-  const uv: Pair = [at[0] / spec.size[0] + 0.5, at[1] / spec.size[1] + 0.5];
-  const region = spec.regions.findLast((region) => contains(region, uv, spec.size));
+  const size = sizeOf(spec);
+  const uv: Pair = [at[0] / size[0] + 0.5, at[1] / size[1] + 0.5];
+  const region = spec.regions.findLast((region) => contains(region, uv, size));
   return region ? [distance, region.action] : null;
 }
 /** The first surface a laser meets: how far along it, what pressing there
@@ -85,7 +89,7 @@ export function touch(frame: Spec[], ray: Matrix): Touch | null {
     const found = hit(spec, ray);
     if (found) met = { distance: found[0], action: found[1], spec };
     else if (spec.solid && spec.alpha > 0) {
-      const at = meet({ pose: spec.pose, size: spec.size, curve: 0 }, ray);
+      const at = meet({ pose: spec.pose, size: sizeOf(spec), curve: 0 }, ray);
       if (at) met = { distance: at[0], action: null, spec };
     }
     if (met && (!first || met.distance < first.distance)) first = met;
@@ -104,6 +108,8 @@ export interface Sample {
   /** Right and up, and the hand whose stick that is. */
   scroll: Pair;
   stick: number | null;
+  /** Both of them. */
+  sticks: [Pair, Pair];
   /** X, which calls the taskbar, and Y, which held brings the world round. */
   taskbar: boolean;
   face: boolean;
@@ -113,9 +119,17 @@ export const IDLE: Sample = {
   clicks: [false, false],
   scroll: [0, 0],
   stick: null,
+  sticks: [[0, 0], [0, 0]],
   taskbar: false,
   face: false,
 };
+/** Has it scroll by whichever of its sticks is farther from rest. */
+export function scrolls(sample: Sample): Sample {
+  const [left, right] = sample.sticks;
+  const stick = Math.hypot(...left) >= Math.hypot(...right) ? 0 : 1;
+  const scroll = sample.sticks[stick];
+  return { ...sample, scroll, stick: Math.hypot(...scroll) > 0 ? stick : null };
+}
 /** How far each hand's laser reaches before it meets a window. */
 type Clients = [number, number];
 export class Router {
@@ -127,8 +141,14 @@ export class Router {
     return this.left ? 0 : 1;
   }
   /** Take in the hands, on the frame as it was last drawn. */
-  deliver(r: Registry, s: Sample): void {
+  deliver(r: Registry, sample: Sample): void {
     const d = r.desktop;
+    const clients = sample.poses.map((ray) => {
+      const windows = [...r.windows.values()].filter((w) => r.reachable(w.id));
+      const met = windows.map((w) => (ray && meet(placement(w), ray)?.[0]) ?? Infinity);
+      return Math.min(Infinity, ...met);
+    }) as Clients;
+    const s = theater.stride(d, sample, clients[0] < Infinity);
     const h = d.highlights;
     [h.hover, h.held] = [null, null];
     h.near = [];
@@ -144,11 +164,6 @@ export class Router {
       y > Math.max(SCROLL_REST, x)
     )
       this.left = s.stick === 0;
-    const clients = s.poses.map((ray) => {
-      const windows = [...r.windows.values()].filter((w) => r.reachable(w.id));
-      const met = windows.map((w) => (ray && meet(placement(w), ray)?.[0]) ?? Infinity);
-      return Math.min(Infinity, ...met);
-    }) as Clients;
     shell.shortcuts(this, r, s);
     shell.route(this, r, s, clients);
     d.beams = s.poses.map((ray, i) => {

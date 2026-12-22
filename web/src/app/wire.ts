@@ -1,5 +1,7 @@
 //! src/lobby/wire.rs: what a lobby's host and guests say to each other.
 //! Text messages are JSON. Binary ones start with their kind.
+import { type Curls, RELAXED } from "../avatar/figure.ts";
+import type { Look } from "../avatar/mod.ts";
 import { type Matrix, type Point, Pose, cross } from "../ui/geom.ts";
 import type { Caption, Member } from "../ui/shell/lobby.ts";
 import type { Body } from "../ui/shell/tags.ts";
@@ -10,6 +12,8 @@ export const PATH = "/lobby";
 export const ABOUT = "/lobby/about";
 /** How a room sounds is there, by its name and as a WAV file. */
 export const ACOUSTICS = "/lobby/acoustics/";
+/** The files of avatars are there, each by the SHA-256 of what is in it. */
+export const AVATAR = "/lobby/avatar/";
 
 export interface About {
   host: string;
@@ -19,13 +23,25 @@ export type ToGuest =
   | { welcome: number }
   | { refused: "password" | "full" }
   | { lobby: { room: Hosted; members: Member[] } }
-  | { caption: Caption };
+  | { caption: Caption }
+  /** The host has sent us an avatar, with this on. */
+  | { gift: Look };
 export type FromGuest =
   | { join: { name: string; password: string } }
   | { seat: number }
-  | { muted: boolean };
+  | { muted: boolean }
+  | { look: Look }
+  /** The last picture they are done with, by its stamp. The host hears it a
+   *  few times a second, and sees how far behind they are. */
+  | { seen: number }
+  /** They cannot show the next picture unless it stands on its own. */
+  | "lost";
 
 const [CONFIG, PICTURE, SOUND, BODIES, VOICE] = [1, 2, 3, 4, 5];
+/** 20 ms of what someone says, as Opus: when, 10 ms each by a clock of theirs
+ *  that has only `TIMES`, and how much of it was held back, 20 ms each. */
+export type Said = { time: number; held: number; opus: Uint8Array<ArrayBuffer> };
+export const TIMES = 1 << 12;
 export type Media =
   /** How the pictures that follow are encoded: an avcC box's contents. */
   | { config: Uint8Array<ArrayBuffer>; size: [number, number] }
@@ -33,10 +49,13 @@ export type Media =
   | { picture: Uint8Array<ArrayBuffer>; whole: boolean; stamp: number }
   | { sound: Uint8Array<ArrayBuffer>; stamp: number }
   | { bodies: Map<number, Body> }
-  /** 20 ms of what they say, as Opus. */
-  | { voice: Uint8Array<ArrayBuffer>; id: number };
+  | { voice: Said; id: number };
 /** Up, back and where it is, in singles: the third axis follows. */
 const PART = 9 * 4;
+/** A hand has a byte for each finger after that. */
+const FINGERS = 5;
+/** The bit that says they stand, after those of the parts. */
+const STANDS = 1 << 3;
 
 export function read(message: ArrayBuffer): Media | null {
   const view = new DataView(message);
@@ -52,8 +71,11 @@ export function read(message: ArrayBuffer): Media | null {
       return { sound: rest(9), stamp: stamp(1) };
     case BODIES:
       return { bodies: bodies(view) };
-    case VOICE:
-      return { voice: rest(3), id: view.getUint16(1, true) };
+    case VOICE: {
+      const time = view.getUint16(3, true);
+      const voice = { time: time % TIMES, held: Math.floor(time / TIMES), opus: rest(5) };
+      return { voice, id: view.getUint16(1, true) };
+    }
   }
   return null;
 }
@@ -64,38 +86,46 @@ function bodies(view: DataView): Map<number, Body> {
     const id = view.getUint16(at, true);
     const bits = view.getUint8(at + 2);
     at += 3;
+    const curls: Curls = [RELAXED, RELAXED];
     const [head, left, right] = [0, 1, 2].map((i) => {
       if (!((bits >> i) & 1)) return null;
       const v = Array.from({ length: 9 }, (_, k) => view.getFloat32(at + k * 4, true));
       at += PART;
+      if (i > 0) {
+        curls[i - 1] = Array.from({ length: FINGERS }, (_, k) => view.getUint8(at + k) / 255);
+        at += FINGERS;
+      }
       const [up, back, origin] = [v.slice(0, 3), v.slice(3, 6), v.slice(6)] as [Point, Point, Point];
       const out = cross(up, back);
       return [0, 1, 2].map((k) => [out[k], up[k], back[k], origin[k]]) as Matrix;
     });
-    all.set(id, { head: head!, hands: [left!, right!] });
+    all.set(id, { head: head!, hands: [left!, right!], curls, stands: !!(bits & STANDS) });
   }
   return all;
 }
-export function body({ head, hands }: Body): Uint8Array<ArrayBuffer> {
+export function body({ head, hands, curls, stands }: Body): Uint8Array<ArrayBuffer> {
   const parts = [head, ...hands];
-  const there = parts.filter((p) => p !== null);
-  const view = new DataView(new ArrayBuffer(2 + there.length * PART));
+  const sizes = parts.map((p, i) => (p ? PART + (i > 0 ? FINGERS : 0) : 0));
+  const view = new DataView(new ArrayBuffer(2 + sizes.reduce((a, b) => a + b, 0)));
   view.setUint8(0, BODIES!);
-  view.setUint8(1, parts.reduce((bits, p, i) => bits | (p ? 1 << i : 0), 0));
+  view.setUint8(1, parts.reduce((bits, p, i) => bits | (p ? 1 << i : 0), stands ? STANDS : 0));
   let at = 2;
-  for (const part of there) {
+  for (const [i, part] of parts.entries()) {
+    if (!part) continue;
     for (const v of [1, 2, 3].flatMap((axis) => Pose(part).axis(axis))) {
       view.setFloat32(at, v, true);
       at += 4;
     }
+    for (const v of i > 0 ? curls[i - 1]! : []) view.setUint8(at++, Math.round(v * 255));
   }
   return new Uint8Array(view.buffer);
 }
 /** What we say, on its way to the host. */
-export function voice(opus: EncodedAudioChunk): Uint8Array<ArrayBuffer> {
-  const out = new Uint8Array(1 + opus.byteLength);
+export function voice({ time, held, opus }: Said): Uint8Array<ArrayBuffer> {
+  const out = new Uint8Array(3 + opus.length);
   out[0] = VOICE!;
-  opus.copyTo(out.subarray(1));
+  new DataView(out.buffer).setUint16(1, (time % TIMES) + Math.min(held, 15) * TIMES, true);
+  out.set(opus, 3);
   return out;
 }
 /** What a tunnel is named with: this many words, with dashes between. */

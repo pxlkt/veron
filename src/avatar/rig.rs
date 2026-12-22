@@ -1,0 +1,418 @@
+//! An avatar as it is dressed now: the bones of its body and of all that is
+//! worn, as one skeleton, and what avatar.json says of them by their number.
+use super::{
+    folder::{Change, Cover, Folder, Item, Limbs, Look, Spring, Thick},
+    model::{Bone, Model},
+    turn::{Point, Turn, about, add, frame, length, nearest, sub, then, unit},
+};
+use crate::geom::cross;
+use anyhow::{Context, Result, ensure};
+use std::{
+    collections::{BTreeMap, HashMap},
+    sync::Arc,
+};
+
+pub struct Rig {
+    pub bones: Vec<Bone>,
+    /// The body, then what is worn.
+    pub models: Vec<Worn>,
+    pub eyes: Point,
+    /// How far the body goes on over its eyes.
+    pub top: f32,
+    pub head: usize,
+    /// From the hips up to the neck, those of them there are.
+    pub trunk: Vec<usize>,
+    pub hips: Option<usize>,
+    pub chest: usize,
+    pub sight: Vec<usize>,
+    pub arms: [Option<Arm>; 2],
+    pub legs: [Option<Leg>; 2],
+    pub tail: Vec<usize>,
+    pub chains: Vec<Chain>,
+    pub capsules: Vec<Round>,
+    pub face: Face,
+    /// How thick they are to sit on.
+    pub seat: f32,
+    /// How the fingers of each hand hold something they have on.
+    pub grips: [Option<[f32; 5]>; 2],
+}
+pub struct Worn {
+    pub model: Arc<Model>,
+    /// Its bones' places in the rig.
+    pub bones: Vec<usize>,
+    /// How each of its parts looks.
+    pub looks: Vec<Look>,
+    /// What its morphs are while nothing else happens.
+    pub morphs: Vec<f32>,
+}
+pub struct Arm {
+    pub shoulder: Option<usize>,
+    pub upper: usize,
+    pub lower: usize,
+    pub hand: usize,
+    /// Bones from the root to the tip, and what each curls round.
+    pub fingers: [Vec<(usize, Point)>; 5],
+    /// The hand at rest: y along it, x out of the palm.
+    pub palm: Turn,
+}
+pub struct Leg {
+    pub upper: usize,
+    pub lower: usize,
+    pub foot: usize,
+}
+pub struct Chain {
+    pub links: Vec<Link>,
+    pub stiffness: f32,
+    pub drag: f32,
+    pub gravity: f32,
+    pub limit: f32,
+}
+pub struct Link {
+    pub bone: usize,
+    /// From the bone to the next, at rest.
+    pub reach: Point,
+    /// How near to each capsule its end comes: no nearer than it is at rest,
+    /// so that nothing is pushed away from where it was made to be, unless the
+    /// capsule is firm.
+    pub clear: Vec<f32>,
+}
+pub struct Round {
+    pub bone: usize,
+    pub from: Point,
+    pub to: Point,
+    pub radius: f32,
+    /// It pushes away what is in it at rest too.
+    pub firm: bool,
+}
+#[derive(Clone, Default)]
+pub struct Shift {
+    /// By model and morph.
+    pub morphs: Vec<(usize, usize, f32)>,
+    pub turns: Vec<(usize, Turn)>,
+}
+#[derive(Default)]
+pub struct Face {
+    /// Open, wide and round.
+    pub mouth: [Shift; 3],
+    pub blink: [Shift; 2],
+    /// By id, with whether each leaves the mouth and the blinking alone.
+    pub expressions: BTreeMap<String, (Shift, [bool; 2])>,
+}
+struct Names(HashMap<String, usize>);
+impl Names {
+    fn get(&self, name: &str) -> Result<usize> {
+        let bone = self.0.get(name).copied();
+        bone.with_context(|| format!("there is no bone {name:?}"))
+    }
+    fn maybe(&self, name: &Option<String>) -> Result<Option<usize>> {
+        name.as_ref().map(|n| self.get(n)).transpose()
+    }
+    fn all(&self, names: &[String]) -> Result<Vec<usize>> {
+        names.iter().map(|n| self.get(n)).collect()
+    }
+}
+/// How wide a body is to sit on that does not say.
+const SEAT: f32 = 0.09;
+
+impl Rig {
+    /// `models` has the body's and that of each thing worn.
+    pub fn new(
+        folder: &Folder,
+        models: &HashMap<String, Arc<Model>>,
+        worn: &[String],
+    ) -> Result<Self> {
+        let get = |name: &str| {
+            let model = models.get(name).cloned();
+            model.with_context(|| format!("{name} is not there"))
+        };
+        let items: Vec<&Item> = folder.seen(worn);
+        let mut rig: Vec<Bone> = vec![];
+        let mut names = Names(HashMap::new());
+        let mut bodies = vec![];
+        // What is worn can change how the body's own materials look.
+        let changed: BTreeMap<_, _> = items.iter().flat_map(|i| &i.looks).collect();
+        let files = [(&folder.model, &folder.looks)].into_iter().chain(
+            items
+                .iter()
+                .filter_map(|i| Some((i.model.as_ref()?, &i.looks))),
+        );
+        for (file, looks) in files {
+            let model = get(file)?;
+            let mut bones = vec![];
+            for b in &model.bones {
+                let there = names.0.get(&b.name).copied();
+                bones.push(there.unwrap_or_else(|| {
+                    names.0.insert(b.name.clone(), rig.len());
+                    rig.push(Bone {
+                        above: b.above.map(|a| bones[a]),
+                        ..b.clone()
+                    });
+                    rig.len() - 1
+                }))
+            }
+            let look = |material: &String| {
+                let own = looks.get(material).or(folder.looks.get(material));
+                let look = changed.get(material).copied().or(own);
+                look.cloned()
+                    .with_context(|| format!("looks says nothing of {material:?} in {file}"))
+            };
+            let looks = model.parts.iter().map(|p| look(&p.material));
+            bodies.push(Worn {
+                looks: looks.collect::<Result<_>>().context("looks")?,
+                morphs: vec![0.; model.morphs.len()],
+                bones,
+                model,
+            })
+        }
+        ensure!(
+            rig.len() <= super::model::BONES,
+            "too many bones, dressed like this"
+        );
+        for (name, by) in items.iter().flat_map(|i| &i.morphs) {
+            for b in &mut bodies {
+                for (i, _) in b.model.morphs.iter().enumerate().filter(|v| v.1 == name) {
+                    b.morphs[i] = *by
+                }
+            }
+        }
+
+        let s = &folder.skeleton;
+        let head = names.get(&s.head).context("skeleton")?;
+        let hips = names.maybe(&s.hips)?;
+        let mut trunk: Vec<_> = hips.into_iter().collect();
+        trunk.extend(names.all(&s.spine)?);
+        let chest = names.maybe(&s.chest)?;
+        trunk.extend(chest);
+        let chest = chest.or(trunk.last().copied()).unwrap_or(head);
+        trunk.extend(names.maybe(&s.neck)?);
+        // The body's are only near to what it is. Those of what is worn are
+        // there to be firm.
+        let own = folder.shape.iter().map(|c| (c, false));
+        let others = items.iter().flat_map(|i| &i.shape).map(|c| (c, true));
+        let capsules: Vec<_> = (own.chain(others))
+            .map(|(c, firm)| {
+                Ok(Round {
+                    bone: names.get(&c.bone)?,
+                    from: c.from,
+                    to: c.to,
+                    radius: c.radius,
+                    firm,
+                })
+            })
+            .collect::<Result<_>>()
+            .context("shape")?;
+        let round = |b: usize| capsules.iter().find(|c| c.bone == b);
+        let seat = hips.and_then(round).map_or(SEAT, |c| {
+            // Its underside, below where the bone is.
+            rig[c.bone].at[1] - (c.from[1].min(c.to[1]) - c.radius)
+        });
+        let springs = folder
+            .springs
+            .iter()
+            .chain(items.iter().flat_map(|i| &i.springs));
+        let chains = springs
+            .map(|s| {
+                chain(s, &rig, &names, &capsules).with_context(|| format!("spring {:?}", s.name))
+            })
+            .collect::<Result<_>>()?;
+        let shift = |c: &Change| shift(&c.morphs, &c.turns, &bodies, &names).context("face");
+        let f = &folder.face;
+        let expressions = f.expressions.iter().map(|e| {
+            let what = shift(&Change {
+                morphs: e.morphs.clone(),
+                turns: e.turns.clone(),
+            });
+            let free = [Cover::Mouth, Cover::Blink].map(|c| !e.covers.contains(&c));
+            Ok((e.id.clone(), (what?, free)))
+        });
+        let face = Face {
+            mouth: [
+                shift(&f.mouth.open)?,
+                shift(&f.mouth.wide)?,
+                shift(&f.mouth.round)?,
+            ],
+            blink: [shift(&f.blink.left)?, shift(&f.blink.right)?],
+            expressions: expressions.collect::<Result<_>>()?,
+        };
+        let sides = [&s.left, &s.right];
+        let [left, right] = sides.map(|l| arm(l, &rig, &names));
+        let arms = [left?, right?];
+        let [left, right] = sides.map(|l| leg(l, &names));
+        let corners = bodies[0].model.parts.iter().flat_map(|p| &p.corners);
+        let top = corners.fold(folder.eyes[1], |top, c| top.max(c[1])) - folder.eyes[1];
+        Ok(Self {
+            eyes: folder.eyes,
+            top,
+            legs: [left?, right?],
+            tail: names.all(&s.tail)?,
+            sight: names.all(&s.eyes)?,
+            bones: rig,
+            models: bodies,
+            head,
+            trunk,
+            hips,
+            chest,
+            arms,
+            chains,
+            capsules,
+            face,
+            seat,
+            grips: [
+                items.iter().rev().find_map(|i| i.grip.left),
+                items.iter().rev().find_map(|i| i.grip.right),
+            ],
+        })
+    }
+    pub fn at(&self, bone: usize) -> Point {
+        self.bones[bone].at
+    }
+    /// From one bone to another, at rest.
+    pub fn way(&self, from: usize, to: usize) -> Point {
+        sub(self.at(to), self.at(from))
+    }
+}
+fn leg(l: &Limbs, names: &Names) -> Result<Option<Leg>> {
+    let bones = [&l.upper_leg, &l.lower_leg, &l.foot].map(|n| names.maybe(n));
+    let [upper, lower, foot] = bones;
+    Ok(match (upper?, lower?, foot?) {
+        (Some(upper), Some(lower), Some(foot)) => Some(Leg { upper, lower, foot }),
+        _ => None,
+    })
+}
+fn arm(l: &Limbs, rig: &[Bone], names: &Names) -> Result<Option<Arm>> {
+    let bones = [&l.upper_arm, &l.lower_arm, &l.hand].map(|n| names.maybe(n));
+    let [upper, lower, hand] = bones;
+    let (Some(upper), Some(lower), Some(hand)) = (upper?, lower?, hand?) else {
+        return Ok(None);
+    };
+    let at = |b: usize| rig[b].at;
+    let mut fingers: [Vec<usize>; 5] = Default::default();
+    for (to, from) in fingers.iter_mut().zip(l.fingers.each()) {
+        *to = names.all(from)?
+    }
+    let root = |i: usize| fingers[i].first().map(|&b| at(b));
+    let long = (1..5).filter_map(root).collect::<Vec<_>>();
+    let along = match long.len() {
+        0 => sub(at(hand), at(lower)),
+        n => {
+            let middle = long.iter().fold([0.; 3], |a, b| add(a, *b, 1. / n as f32));
+            sub(middle, at(hand))
+        }
+    };
+    let along = unit(along);
+    // The palm faces down, unless a thumb or the row of fingers says more.
+    // Arms at rest are to the sides, so x says which hand it is.
+    let side = if along[0] >= 0. { 1. } else { -1. };
+    let across = match (long.first(), long.last()) {
+        (Some(a), Some(b)) if long.len() > 1 => sub(*a, *b),
+        _ => [0., 0., 1.],
+    };
+    let palm = unit(cross(along, across).map(|v| v * side));
+    let curled = |i: usize, bones: &[usize]| -> Vec<(usize, Point)> {
+        let way = |k: usize| match bones.get(k + 1) {
+            Some(&next) => unit(sub(at(next), at(bones[k]))),
+            None if k > 0 => unit(sub(at(bones[k]), at(bones[k - 1]))),
+            None => along,
+        };
+        // A thumb goes across the palm.
+        let toward = if i == 0 {
+            unit(add(palm, across, -6.))
+        } else {
+            palm
+        };
+        let axis = |k| unit(cross(way(k), toward));
+        (0..bones.len()).map(|k| (bones[k], axis(k))).collect()
+    };
+    let mut i = 0..;
+    Ok(Some(Arm {
+        shoulder: names.maybe(&l.shoulder)?,
+        upper,
+        lower,
+        hand,
+        fingers: fingers.map(|bones| curled(i.next().unwrap(), &bones)),
+        palm: frame(along, palm),
+    }))
+}
+fn chain(s: &Spring, rig: &[Bone], names: &Names, capsules: &[Round]) -> Result<Chain> {
+    let bones = names.all(&s.bones)?;
+    for pair in bones.windows(2) {
+        let mut above = rig[pair[1]].above;
+        while above.is_some_and(|a| a != pair[0]) {
+            above = rig[above.unwrap()].above
+        }
+        ensure!(
+            above.is_some(),
+            "{:?} is not above {:?}",
+            rig[pair[0]].name,
+            rig[pair[1]].name
+        )
+    }
+    ensure!(rig[bones[0]].above.is_some(), "it hangs from nothing");
+    let last = bones.len() - 1;
+    let reach = |i: usize| -> Point {
+        if i < last {
+            return sub(rig[bones[i + 1]].at, rig[bones[i]].at);
+        }
+        let above = if i > 0 {
+            bones[i - 1]
+        } else {
+            rig[bones[0]].above.unwrap()
+        };
+        unit(sub(rig[bones[i]].at, rig[above].at)).map(|v| v * s.end)
+    };
+    let thick = |i: usize| match s.radius {
+        Thick::Even(r) => r,
+        t => t.at((i + 1) as f32 / bones.len() as f32),
+    };
+    let links = (0..bones.len()).map(|i| {
+        let tip = add(rig[bones[i]].at, reach(i), 1.);
+        let clear = capsules.iter().map(|c| {
+            let apart = length(sub(tip, nearest(tip, c.from, c.to)));
+            let whole = c.radius + thick(i);
+            if c.firm {
+                whole
+            } else {
+                whole.min(apart * 0.98)
+            }
+        });
+        ensure!(length(reach(i)) > 1e-4, "two of its bones are in one place");
+        Ok(Link {
+            bone: bones[i],
+            reach: reach(i),
+            clear: clear.collect(),
+        })
+    });
+    Ok(Chain {
+        links: links.collect::<Result<_>>()?,
+        stiffness: s.stiffness,
+        drag: s.drag,
+        gravity: s.gravity,
+        limit: s.limit.to_radians(),
+    })
+}
+fn shift(
+    morphs: &BTreeMap<String, f32>,
+    turns: &BTreeMap<String, Point>,
+    bodies: &[Worn],
+    names: &Names,
+) -> Result<Shift> {
+    let mut out = Shift::default();
+    for (name, &by) in morphs {
+        let before = out.morphs.len();
+        for (m, body) in bodies.iter().enumerate() {
+            let all = body.model.morphs.iter().enumerate();
+            out.morphs
+                .extend(all.filter(|v| v.1 == name).map(|v| (m, v.0, by)))
+        }
+        ensure!(out.morphs.len() > before, "there is no morph {name:?}")
+    }
+    for (name, by) in turns {
+        let [x, y, z] = by.map(f32::to_radians);
+        let turn = then(
+            about([0., 0., 1.], z),
+            then(about([0., 1., 0.], y), about([1., 0., 0.], x)),
+        );
+        out.turns.push((names.get(name)?, turn))
+    }
+    Ok(out)
+}

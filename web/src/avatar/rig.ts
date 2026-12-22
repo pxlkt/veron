@@ -1,0 +1,303 @@
+//! src/avatar/rig.rs: an avatar as it is dressed now, the bones of its body
+//! and of all that is worn as one skeleton.
+import { type Point, cross, toRadians } from "../ui/geom.ts";
+import {
+  type Capsule,
+  type Change,
+  FINGERS,
+  type Folder,
+  type Limbs,
+  type Look,
+  type Spring,
+  seen,
+} from "./folder.ts";
+import { BONES, type Bone, CORNER, type Model } from "./model.ts";
+import {
+  ACROSS,
+  type Turn,
+  UP,
+  about,
+  add,
+  frame,
+  length,
+  nearest,
+  scale,
+  sub,
+  then,
+  unit,
+} from "./turn.ts";
+
+export interface Rig {
+  bones: Bone[];
+  /** The body, then what is worn. */
+  models: Worn[];
+  eyes: Point;
+  /** How far the body goes on over its eyes. */
+  top: number;
+  head: number;
+  /** From the hips up to the neck, those of them there are. */
+  trunk: number[];
+  hips: number | null;
+  chest: number;
+  sight: number[];
+  arms: [Arm | null, Arm | null];
+  legs: [Leg | null, Leg | null];
+  tail: number[];
+  chains: Chain[];
+  capsules: Round[];
+  face: Face;
+  /** How thick they are to sit on. */
+  seat: number;
+  /** How the fingers of each hand hold something they have on. */
+  grips: [number[] | null, number[] | null];
+}
+export interface Worn {
+  model: Model;
+  /** Its bones' places in the rig. */
+  bones: number[];
+  /** How each of its parts looks. */
+  looks: Look[];
+  /** What its morphs are while nothing else happens. */
+  morphs: number[];
+}
+export interface Arm {
+  shoulder: number | null;
+  upper: number;
+  lower: number;
+  hand: number;
+  /** Bones from the root to the tip, and what each curls round. */
+  fingers: [number, Point][][];
+  /** The hand at rest: y along it, x out of the palm. */
+  palm: Turn;
+}
+export interface Leg {
+  upper: number;
+  lower: number;
+  foot: number;
+}
+export interface Chain {
+  links: Link[];
+  stiffness: number;
+  drag: number;
+  gravity: number;
+  limit: number;
+}
+interface Link {
+  bone: number;
+  /** From the bone to the next, at rest. */
+  reach: Point;
+  /** How near to each capsule its end comes. */
+  clear: number[];
+}
+export interface Round {
+  bone: number;
+  from: Point;
+  to: Point;
+  radius: number;
+  /** It pushes away what is in it at rest too. */
+  firm: boolean;
+}
+export interface Shift {
+  /** By model and morph. */
+  morphs: [number, number, number][];
+  turns: [number, Turn][];
+}
+export interface Face {
+  /** Open, wide and round. */
+  mouth: Shift[];
+  blink: Shift[];
+  /** By id, with whether each leaves the mouth and the blinking alone. */
+  expressions: Map<string, { shift: Shift; leaves: [boolean, boolean] }>;
+}
+/** How wide a body is to sit on that does not say. */
+const SEAT = 0.09;
+
+/** `models` has the body's and that of each thing worn. */
+export function rigOf(folder: Folder, models: Map<string, Model>, worn: string[]): Rig {
+  const items = seen(folder, worn);
+  const bones: Bone[] = [];
+  const names = new Map<string, number>();
+  const bodies: Worn[] = [];
+  // What is worn can change how the body's own materials look.
+  const changed: Record<string, Look> = Object.assign({}, ...items.map((i) => i.looks));
+  const files = [
+    { file: folder.model, looks: folder.looks },
+    ...items.flatMap((i) => (i.model ? [{ file: i.model, looks: i.looks }] : [])),
+  ];
+  for (const { file, looks } of files) {
+    const model = models.get(file);
+    if (!model) throw new Error(`${file} is not there`);
+    const own: number[] = [];
+    for (const b of model.bones) {
+      let at = names.get(b.name);
+      if (at === undefined) {
+        at = bones.length;
+        names.set(b.name, at);
+        bones.push({ ...b, above: b.above === null ? null : own[b.above]! });
+      }
+      own.push(at);
+    }
+    bodies.push({
+      model,
+      bones: own,
+      looks: model.parts.map(({ material }) => {
+        const look = changed[material] ?? looks[material] ?? folder.looks[material];
+        if (!look) throw new Error(`looks says nothing of ${material} in ${file}`);
+        return look;
+      }),
+      morphs: model.morphs.map(() => 0),
+    });
+  }
+  if (bones.length > BONES) throw new Error("too many bones, dressed like this");
+  for (const [name, by] of items.flatMap((i) => Object.entries(i.morphs)))
+    for (const b of bodies)
+      b.model.morphs.forEach((m, i) => {
+        if (m === name) b.morphs[i] = by;
+      });
+
+  const get = (name: string): number => {
+    const bone = names.get(name);
+    if (bone === undefined) throw new Error(`there is no bone ${name}`);
+    return bone;
+  };
+  const maybe = (name?: string | null) => (name == null ? null : get(name));
+  const s = folder.skeleton;
+  const [head, hips, own, neck] = [get(s.head), maybe(s.hips), maybe(s.chest), maybe(s.neck)];
+  const trunk = [hips, ...s.spine.map(get), own].filter((b) => b !== null);
+  const chest = own ?? trunk.at(-1) ?? head;
+  if (neck !== null) trunk.push(neck);
+  // The body's are only near to what it is. Those of what is worn are there to
+  // be firm.
+  const round = (firm: boolean) => (c: Capsule) => ({ ...c, bone: get(c.bone), firm });
+  const capsules: Round[] = [
+    ...folder.shape.map(round(false)),
+    ...items.flatMap((i) => i.shape).map(round(true)),
+  ];
+  const under = capsules.find((c) => c.bone === hips);
+  const seat = under
+    ? bones[under.bone]!.at[1] - (Math.min(under.from[1], under.to[1]) - under.radius)
+    : SEAT;
+  const shift = (c: Change): Shift => shiftOf(c, bodies, get);
+  const { mouth, blink, expressions } = folder.face;
+  const springs = [...folder.springs, ...items.flatMap((i) => i.springs)];
+  const arm = (l: Limbs) => armOf(l, bones, maybe);
+  const leg = (l: Limbs): Leg | null => {
+    const [upper, lower, foot] = [maybe(l.upper_leg), maybe(l.lower_leg), maybe(l.foot)];
+    return upper === null || lower === null || foot === null ? null : { upper, lower, foot };
+  };
+  let top = folder.eyes[1];
+  for (const { corners } of bodies[0]!.model.parts)
+    for (let i = 1; i < corners.length; i += CORNER) top = Math.max(top, corners[i]!);
+  return {
+    bones,
+    models: bodies,
+    eyes: folder.eyes,
+    top: top - folder.eyes[1],
+    head,
+    trunk,
+    hips,
+    chest,
+    sight: s.eyes.map(get),
+    arms: [arm(s.left), arm(s.right)],
+    legs: [leg(s.left), leg(s.right)],
+    tail: s.tail.map(get),
+    chains: springs.map((s) => chainOf(s, bones, get, capsules)),
+    capsules,
+    face: {
+      mouth: [mouth.open, mouth.wide, mouth.round].map(shift),
+      blink: [blink.left, blink.right].map(shift),
+      expressions: new Map(
+        expressions.map((e) => {
+          const leaves: [boolean, boolean] = [!e.covers.includes("mouth"), !e.covers.includes("blink")];
+          return [e.id, { shift: shift(e), leaves }];
+        }),
+      ),
+    },
+    seat,
+    grips: [
+      items.findLast((i) => i.grip.left)?.grip.left ?? null,
+      items.findLast((i) => i.grip.right)?.grip.right ?? null,
+    ],
+  };
+}
+/** From one bone to another, at rest. */
+export const way = (rig: Rig, from: number, to: number): Point =>
+  sub(rig.bones[to]!.at, rig.bones[from]!.at);
+
+function armOf(
+  l: Limbs,
+  rig: Bone[],
+  maybe: (name?: string | null) => number | null,
+): Arm | null {
+  const [upper, lower, hand] = [maybe(l.upper_arm), maybe(l.lower_arm), maybe(l.hand)];
+  if (upper === null || lower === null || hand === null) return null;
+  const at = (b: number) => rig[b]!.at;
+  const fingers = FINGERS.map((name) => l.fingers[name].map((b) => maybe(b)!));
+  const long = fingers.slice(1).flatMap(([root]) => (root === undefined ? [] : [at(root)]));
+  const middle = long.reduce((a, b) => add(a, b, 1 / long.length), [0, 0, 0] as Point);
+  const along = unit(long.length ? sub(middle, at(hand)) : sub(at(hand), at(lower)));
+  // The palm faces down, unless a thumb or the row of fingers says more. Arms
+  // at rest are to the sides, so x says which hand it is.
+  const side = along[0] >= 0 ? 1 : -1;
+  const across: Point = long.length > 1 ? sub(long[0]!, long.at(-1)!) : [0, 0, 1];
+  const palm = unit(scale(cross(along, across), side));
+  const curled = (bones: number[], i: number) =>
+    bones.map((bone, k): [number, Point] => {
+      const next = bones[k + 1];
+      let way = along;
+      if (next !== undefined) way = unit(sub(at(next), at(bone)));
+      else if (k > 0) way = unit(sub(at(bone), at(bones[k - 1]!)));
+      // A thumb goes across the palm.
+      const toward = i === 0 ? unit(add(palm, across, -6)) : palm;
+      return [bone, unit(cross(way, toward))];
+    });
+  return {
+    shoulder: maybe(l.shoulder),
+    upper,
+    lower,
+    hand,
+    fingers: fingers.map(curled),
+    palm: frame(along, palm),
+  };
+}
+function chainOf(
+  s: Spring,
+  rig: Bone[],
+  get: (name: string) => number,
+  capsules: Round[],
+): Chain {
+  const bones = s.bones.map(get);
+  const last = bones.length - 1;
+  const hung = rig[bones[0] ?? -1]?.above;
+  if (hung == null) throw new Error(`spring ${s.name} hangs from nothing`);
+  const [root, tip] = typeof s.radius === "number" ? [s.radius, s.radius] : s.radius;
+  const links = bones.map((bone, i): Link => {
+    const at = rig[bone]!.at;
+    const reach =
+      i < last
+        ? sub(rig[bones[i + 1]!]!.at, at)
+        : scale(unit(sub(at, rig[i > 0 ? bones[i - 1]! : hung]!.at)), s.end);
+    const thick = root + (tip - root) * ((i + 1) / bones.length);
+    const end = add(at, reach, 1);
+    const clear = capsules.map((c) => {
+      const apart = length(sub(end, nearest(end, c.from, c.to)));
+      return c.firm ? c.radius + thick : Math.min(c.radius + thick, apart * 0.98);
+    });
+    return { bone, reach, clear };
+  });
+  const { stiffness, drag, gravity } = s;
+  return { links, stiffness, drag, gravity, limit: toRadians(s.limit) };
+}
+function shiftOf(c: Change, bodies: Worn[], get: (name: string) => number): Shift {
+  const morphs = Object.entries(c.morphs).flatMap(([name, by]) =>
+    bodies.flatMap((body, m) => {
+      const i = body.model.morphs.indexOf(name);
+      return i < 0 ? [] : [[m, i, by] as [number, number, number]];
+    }),
+  );
+  const turns = Object.entries(c.turns).map(([name, by]): [number, Turn] => {
+    const [x, y, z] = by.map(toRadians) as Point;
+    return [get(name), then(about([0, 0, 1], z), then(about(UP, y), about(ACROSS, x)))];
+  });
+  return { morphs, turns };
+}

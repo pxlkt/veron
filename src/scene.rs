@@ -13,7 +13,7 @@ pub mod presenter;
 use crate::{
     environment::{Sky, Standing},
     geom::{Matrix, Placement, Pose, ZOrder, beam},
-    vulkan::{self, Draw, Fill, Image, Mesh, Picture, Sheet, Viewport},
+    vulkan::{self, Draw, Figure, Fill, Image, Mesh, Picture, Sheet, Viewport},
 };
 use anyhow::Result;
 use std::{sync::Arc, time::Instant};
@@ -45,9 +45,6 @@ pub struct View {
     pub fov: [f32; 4],
 }
 impl View {
-    /// Something at `pose` in the room, to Vulkan clip space, whose y runs
-    /// down and whose depth falls from 1 at `NEAR` toward 0 far away; and
-    /// its directions as the eye sees them. Both are rows.
     /// Where a point of the room is in this view's picture, as a share of
     /// its width and height.
     #[cfg(test)]
@@ -59,6 +56,9 @@ impl View {
         let clip = self.clip(pose).0;
         [0, 1].map(|i| 0.5 + 0.5 * clip[i][3] / clip[3][3])
     }
+    /// Something at `pose` in the room, to Vulkan clip space, whose y runs
+    /// down and whose depth falls from 1 at `NEAR` toward 0 far away; and
+    /// its directions as the eye sees them. Both are rows.
     fn clip(&self, pose: Matrix) -> ([[f32; 4]; 4], [[f32; 3]; 3]) {
         let seen = Pose(pose).within(self.pose);
         let [l, r, t, b] = self.fov;
@@ -107,7 +107,7 @@ pub struct Scene {
     pub film: Arc<Image>,
     pub quads: Vec<Quad>,
     /// Everyone else in the room, behind the desktop as its walls are.
-    pub people: Vec<Prop>,
+    pub people: Vec<Person>,
     pub porthole: Option<Porthole>,
     pub beams: [Option<Beam>; 2],
     /// Where each hand pointed when the beams were worked out.
@@ -145,10 +145,32 @@ fn follow(
         })
         .collect()
 }
+/// Someone in their avatar, who stands or sits here.
+pub struct Person {
+    pub worn: Vec<Arc<vulkan::Worn>>,
+    pub pose: Matrix,
+}
 /// A mesh somewhere in the room.
 pub struct Prop {
     pub mesh: Arc<Mesh>,
     pub pose: Matrix,
+}
+/// Someone on their own, with nothing round them.
+pub fn portrait(viewport: &mut Viewport, view: &View, person: &Person) -> Result<()> {
+    let (clip, turned) = view.clip(person.pose);
+    let people: Vec<_> = (person.worn.iter())
+        .map(|worn| Figure {
+            worn: worn.clone(),
+            clip,
+            view: turned,
+            shade: 1.,
+        })
+        .collect();
+    viewport.render(&Picture {
+        people: &people,
+        cut: true,
+        ..Default::default()
+    })
 }
 fn distance(a: [f32; 3], b: [f32; 3]) -> f32 {
     (0..3).map(|i| (a[i] - b[i]).powi(2)).sum::<f32>().sqrt()
@@ -233,7 +255,18 @@ fn paint(
         };
         props.iter().map(draw).collect()
     };
-    let (people, meshes) = (solid(&scene.people), solid(props));
+    let meshes = solid(props);
+    let people: Vec<_> = (scene.people.iter())
+        .flat_map(|p| {
+            let (clip, view) = view.clip(p.pose);
+            p.worn.iter().map(move |worn| Figure {
+                worn: worn.clone(),
+                clip,
+                view,
+                shade,
+            })
+        })
+        .collect();
     // Farthest first, so what is see-through shows what is behind it. Where
     // two are as far, and on one plane, their order says which is in front.
     let eye = Pose(view.pose).origin();
@@ -294,6 +327,7 @@ fn paint(
         meshes: &meshes,
         sheets: &sheets,
         guard,
+        cut: false,
     })
 }
 
@@ -438,7 +472,7 @@ pub mod tests {
             rgba,
         )
     }
-    fn save(path: &std::path::Path, [w, h]: [u32; 2], rgba: &[u8]) -> Result<()> {
+    pub fn save(path: &std::path::Path, [w, h]: [u32; 2], rgba: &[u8]) -> Result<()> {
         let bytes = gdk_pixbuf::glib::Bytes::from(rgba);
         let picture = gdk_pixbuf::Pixbuf::from_bytes(
             &bytes,

@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import type { Environment, Matrix, World } from "../../src/contract.ts";
-import worldsJson from "../../generated/worlds.json";
+import { WORLDS } from "../../src/render/worlds.ts";
 import {
   SCRATCH_DIR,
   assertRadeon610M,
@@ -44,23 +44,6 @@ function worstPatch(width: number, height: number, a: Uint8Array, b: Uint8Array)
   return worst;
 }
 
-interface WorldJson {
-  name: string;
-  hasDaylight: boolean;
-  level: boolean;
-  plan: {
-    seats: Array<{ row: string; number: number; eye: [number, number, number] }>;
-    home: number;
-  };
-  screen: {
-    center: [number, number, number];
-    half: [number, number];
-    angles: [number, number, number];
-  };
-}
-
-const WORLDS = worldsJson as unknown as Record<World, WorldJson>;
-
 interface ParityViewSpec {
   name: string;
   size: [number, number];
@@ -68,6 +51,7 @@ interface ParityViewSpec {
   fov: [number, number, number, number];
   room: {
     world: World;
+    part: number;
     time: number;
     amount: number;
     frame: Matrix;
@@ -143,8 +127,8 @@ function poseAbout(
   ];
 }
 
-function screenPose(world: World): Matrix {
-  const s = WORLDS[world].screen;
+function screenPose(world: World, part: number): Matrix {
+  const s = WORLDS[world].plan.parts[part]!.screen;
   const base = poseAimed(s.center, s.angles[0], s.angles[1]);
   const normal: [number, number, number] = [base[0][2], base[1][2], base[2][2]];
   return poseAbout(base, s.center, normal, s.angles[2]);
@@ -169,10 +153,10 @@ function translateLocal(m: Matrix, x: number, y: number, z: number): Matrix {
   ];
 }
 
-function roomScreenSpec(world: World, alpha = 1) {
-  const s = WORLDS[world].screen;
+function roomScreenSpec(world: World, part: number, alpha = 1) {
+  const s = WORLDS[world].plan.parts[part]!.screen;
   return {
-    pose: screenPose(world),
+    pose: screenPose(world, part),
     size: [s.half[0] * 2, s.half[1] * 2] as [number, number],
     curve: 0,
     alpha,
@@ -191,6 +175,10 @@ function buildParityViews(): ParityViewSpec[] {
     world: World,
     opts: {
       seat?: number;
+      /** Up from the seat, with their eyes here. */
+      at?: [number, number, number];
+      /** The part the film is on in, if it is not the seat's. */
+      part?: number;
       yawOffset?: number;
       pitch?: number;
       shift?: [number, number, number];
@@ -210,9 +198,12 @@ function buildParityViews(): ParityViewSpec[] {
   ) => {
     const info = WORLDS[world];
     const seatIdx = opts.seat ?? info.plan.home;
-    const seatEye = info.plan.seats[seatIdx]!.eye;
-    const baseYaw = info.screen.angles[0];
-    const basePitch = world === "Bedroom" ? info.screen.angles[1] * 0.65 : -0.045;
+    const seat = info.plan.seats[seatIdx]!;
+    const seatEye = opts.at ?? seat.eye;
+    const part = opts.part ?? seat.part;
+    const { screen, level } = info.plan.parts[seat.part]!;
+    const baseYaw = screen.angles[0];
+    const basePitch = level ? screen.angles[1] * 0.65 : -0.045;
     const yaw = baseYaw + (opts.yawOffset ?? 0);
     const pitch = opts.pitch ?? basePitch;
     const shift = opts.shift ?? [0, 0, 0];
@@ -228,7 +219,7 @@ function buildParityViews(): ParityViewSpec[] {
     const blink = opts.blink ?? 0;
     const amount = opts.amount ?? 1;
     const filmDivisor = opts.filmDivisor ?? 1;
-    const scr = filmDivisor > 0 ? roomScreenSpec(world, 1 - blink) : null;
+    const scr = filmDivisor > 0 ? roomScreenSpec(world, part, 1 - blink) : null;
 
     const glassSpec = opts.glass
       ? {
@@ -254,6 +245,7 @@ function buildParityViews(): ParityViewSpec[] {
       fov: opts.fov ?? WIDE_FOV,
       room: {
         world,
+        part,
         time: opts.time ?? (info.hasDaylight ? 1 : 0),
         amount,
         frame: LEVEL,
@@ -298,61 +290,40 @@ function buildParityViews(): ParityViewSpec[] {
     });
   }
 
-  // --- 2. Penthouse Deck ---
-  for (let i = 0; i < WORLDS.Deck.plan.seats.length; i++) {
-    addRoom(`deck-seat${i + 1}-day`, "Deck", { seat: i, time: 0 });
-    addRoom(`deck-seat${i + 1}-sunset`, "Deck", { seat: i, time: 1 });
-    addRoom(`deck-seat${i + 1}-night`, "Deck", { seat: i, time: 2 });
+  // --- 2. The penthouse, from the seats of each of its parts ---
+  const parts = ["deck", "living", "bed"];
+  for (const [i, { part }] of WORLDS.Penthouse.plan.seats.entries()) {
+    for (const [time, label] of ["day", "sunset", "night"].entries())
+      addRoom(`${parts[part]}-seat${(i % 3) + 1}-${label}`, "Penthouse", { seat: i, time });
   }
-  addRoom("deck-home-mid-day-sunset", "Deck", { time: 0.45 });
-  addRoom("deck-home-mid-sunset-night", "Deck", { time: 1.55 });
-  addRoom("deck-home-night-dark", "Deck", { time: 2, filmDivisor: 18 });
-  addRoom("deck-home-night-lights-on", "Deck", { time: 2, shade: 0.78 });
-  addRoom("deck-home-night-glow-off", "Deck", { time: 2, glow: 0 });
-  addRoom("deck-home-night-left", "Deck", { time: 2, eyeOffset: -0.032 });
-  addRoom("deck-home-night-right", "Deck", { time: 2, eyeOffset: 0.032 });
-  addRoom("deck-home-shift20cm", "Deck", { time: 1, shift: [0.18, 0.06, -0.06] });
-  addRoom("deck-home-feet", "Deck", { time: 1, pitch: -1.1 });
-  addRoom("deck-home-behind", "Deck", { time: 2, yawOffset: Math.PI, pitch: -0.06 });
-  addRoom("deck-city-night", "Deck", {
+  for (const [part, name] of parts.entries()) {
+    const seat = 3 * part + 1;
+    addRoom(`${name}-home-mid-day-sunset`, "Penthouse", { seat, time: 0.45 });
+    addRoom(`${name}-home-mid-sunset-night`, "Penthouse", { seat, time: 1.55 });
+    addRoom(`${name}-home-night-dark`, "Penthouse", { seat, time: 2, filmDivisor: 18 });
+    addRoom(`${name}-home-night-lights-on`, "Penthouse", { seat, time: 2, shade: 0.78 });
+    addRoom(`${name}-home-night-glow-off`, "Penthouse", { seat, time: 2, glow: 0 });
+    addRoom(`${name}-home-right-eye`, "Penthouse", { seat, time: 2, eyeOffset: 0.032 });
+    addRoom(`${name}-home-shift20cm`, "Penthouse", { seat, time: 1, shift: [0.16, 0.08, -0.07] });
+    addRoom(`${name}-home-feet`, "Penthouse", { seat, time: 1, pitch: name === "bed" ? -0.58 : -1.05 });
+    addRoom(`${name}-home-behind`, "Penthouse", { seat, time: 2, yawOffset: Math.PI, pitch: -0.06 });
+  }
+  addRoom("deck-city-night", "Penthouse", {
     time: 2,
     yawOffset: -0.58,
     pitch: -0.05,
     fov: [-0.72, 0.72, 0.45, -0.45],
   });
-  addRoom("deck-glass-panel", "Deck", { time: 1, glass: true });
-
-  // --- 3. Living Room ---
-  for (let i = 0; i < WORLDS.Living.plan.seats.length; i++) {
-    addRoom(`living-seat${i + 1}-day`, "Living", { seat: i, time: 0 });
-    addRoom(`living-seat${i + 1}-sunset`, "Living", { seat: i, time: 1 });
-    addRoom(`living-seat${i + 1}-night`, "Living", { seat: i, time: 2 });
+  addRoom("deck-glass-panel", "Penthouse", { time: 1, glass: true });
+  // Walking about: in from the deck and out again, and from room to room.
+  for (const [time, label] of ["day", "sunset", "night"].entries()) {
+    addRoom(`walk-deck-to-glass-${label}`, "Penthouse", { at: [-0.9, 0.6, 2.3], yawOffset: Math.PI, time });
+    addRoom(`walk-at-the-door-${label}`, "Penthouse", { at: [-2, 0.6, 4], part: 1, yawOffset: Math.PI + 0.5, time });
+    addRoom(`walk-living-to-deck-${label}`, "Penthouse", { at: [-1.2, 0.6, 7.6], part: 1, yawOffset: -0.2, time });
+    addRoom(`walk-bed-to-living-${label}`, "Penthouse", { at: [2.5, 0.6, 8.6], part: 2, yawOffset: -1.4, time });
   }
-  addRoom("living-home-mid", "Living", { time: 0.6 });
-  addRoom("living-home-night-dark", "Living", { time: 2, filmDivisor: 18 });
-  addRoom("living-home-night-lights-on", "Living", { time: 2, shade: 0.78 });
-  addRoom("living-home-night-glow-off", "Living", { time: 2, glow: 0 });
-  addRoom("living-home-shift20cm", "Living", { time: 2, shift: [0.14, 0.1, 0.1] });
-  addRoom("living-home-feet", "Living", { time: 1, pitch: -1.0 });
-  addRoom("living-home-behind", "Living", { time: 2, yawOffset: Math.PI, pitch: -0.05 });
-  addRoom("living-home-right-eye", "Living", { time: 2, eyeOffset: 0.032 });
 
-  // --- 4. Bedroom ---
-  for (let i = 0; i < WORLDS.Bedroom.plan.seats.length; i++) {
-    addRoom(`bedroom-seat${i + 1}-day`, "Bedroom", { seat: i, time: 0 });
-    addRoom(`bedroom-seat${i + 1}-sunset`, "Bedroom", { seat: i, time: 1 });
-    addRoom(`bedroom-seat${i + 1}-night`, "Bedroom", { seat: i, time: 2 });
-  }
-  addRoom("bedroom-home-mid", "Bedroom", { time: 1.4 });
-  addRoom("bedroom-home-night-dark", "Bedroom", { time: 2, filmDivisor: 18 });
-  addRoom("bedroom-home-night-lights-on", "Bedroom", { time: 2, shade: 0.78 });
-  addRoom("bedroom-home-night-glow-off", "Bedroom", { time: 2, glow: 0 });
-  addRoom("bedroom-home-shift20cm", "Bedroom", { time: 1, shift: [0.16, 0.08, -0.09] });
-  addRoom("bedroom-home-feet", "Bedroom", { time: 1, pitch: -0.58 });
-  addRoom("bedroom-home-behind", "Bedroom", { time: 1, yawOffset: Math.PI, pitch: -0.1 });
-  addRoom("bedroom-home-right-eye", "Bedroom", { time: 2, eyeOffset: 0.032 });
-
-  // --- 5. Stillwater ---
+  // --- 3. Stillwater ---
   for (let i = 0; i < WORLDS.Lake.plan.seats.length; i++) {
     addRoom(`lake-seat${i + 1}-day`, "Lake", { seat: i, time: 0 });
     addRoom(`lake-seat${i + 1}-sunset`, "Lake", { seat: i, time: 1 });
@@ -375,7 +346,7 @@ function buildParityViews(): ParityViewSpec[] {
   addRoom("lake-blink", "Lake", { time: 2, blink: 0.5 });
   addRoom("lake-glass-laser", "Lake", { time: 2, glass: true });
 
-  // --- 6. Ambient Environments, Curved Screen & Cross-fade ---
+  // --- 4. Ambient Environments, Curved Screen & Cross-fade ---
   const camOrigin = eyePose([0, 1.45, 0], 0, 0);
   const ambScreen = {
     pose: poseAimed([0, 1.79, -3.2], 0, 0),
@@ -574,7 +545,7 @@ function drawGlassInk(ctx) {
 window.__parity = {
   unmasked,
   async prepareAll() {
-    await Promise.all(["Cinema", "Deck", "Living", "Bedroom", "Lake"].map((w) => renderer.prepare(w)));
+    await Promise.all(["Cinema", "Penthouse", "Lake"].map((w) => renderer.prepare(w)));
   },
   async renderAll(views) {
     for (const v of views) {
