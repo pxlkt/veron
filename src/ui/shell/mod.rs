@@ -169,6 +169,8 @@ pub enum Btn {
     Seat(usize),
     TimeOfDay(theater::TimeOfDay),
     Size(i32),
+    /// Have what is on the screen louder or quieter.
+    Volume(i32),
     Curve,
     Lights,
     Glow,
@@ -723,6 +725,7 @@ pub(crate) fn click(r: &mut Registry, b: Btn) {
         | Btn::Seat(_)
         | Btn::Size(_)
         | Btn::Curve
+        | Btn::Volume(_)
         | Btn::Lights
         | Btn::Glow => s.theater.click(now, b, head),
         Btn::Cinema => {

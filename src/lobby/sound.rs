@@ -9,7 +9,7 @@ use pw::{
     types::ObjectType,
 };
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::{BTreeMap, HashMap, VecDeque},
     rc::Rc,
     sync::Arc,
@@ -35,11 +35,14 @@ const QUIET: u32 = 3;
 enum Order {
     /// Listen to this process and those it has started.
     Listen(Option<u32>),
+    /// The host has it this much quieter.
+    Volume(f32),
     Quit,
 }
 pub struct Sound {
     orders: pw::channel::Sender<Order>,
     pid: Option<u32>,
+    volume: f32,
     thread: Option<JoinHandle<()>>,
 }
 impl Sound {
@@ -53,12 +56,37 @@ impl Sound {
         Self {
             orders,
             pid: None,
+            volume: 1.,
             thread: Some(thread),
         }
     }
     pub fn listen(&mut self, pid: Option<u32>) {
         if std::mem::replace(&mut self.pid, pid) != pid {
             let _ = self.orders.send(Order::Listen(pid));
+        }
+    }
+}
+impl Sound {
+    /// The host has the app this loud, from 0 to 1, which is no matter to the
+    /// guests.
+    pub fn at(&mut self, volume: f32) {
+        if std::mem::replace(&mut self.volume, volume) != volume {
+            let _ = self.orders.send(Order::Volume(volume));
+        }
+    }
+}
+/// What undoes a volume, which the system takes to the third power. It is never
+/// less than services/audio.py makes it.
+fn undoes(volume: f32) -> f32 {
+    volume.max(0.01).powi(-3)
+}
+/// Samples as loud as they were before the host's volume. Those that would be too
+/// loud then have not been turned down yet.
+fn as_loud(samples: &mut [f32], gain: f32) {
+    let peak = samples.iter().fold(0f32, |a, v| a.max(v.abs()));
+    if peak * gain <= 1.1 {
+        for v in samples {
+            *v *= gain
         }
     }
 }
@@ -174,6 +202,7 @@ struct Out {
     hall: Arc<Hall>,
     encoder: opus::Encoder,
     heard: VecDeque<f32>,
+    gain: Rc<Cell<f32>>,
     /// When the first of it was heard, on the host's clock.
     first: i64,
     /// How many packets were silent since the last that was not.
@@ -186,7 +215,8 @@ impl Out {
         let off = self.hall.stamp() as i64 - length(self.heard.len()) - self.first;
         self.first += follow(off);
         while self.heard.len() >= PACKET * CHANNELS {
-            let packet: Vec<f32> = self.heard.drain(..PACKET * CHANNELS).collect();
+            let mut packet: Vec<f32> = self.heard.drain(..PACKET * CHANNELS).collect();
+            as_loud(&mut packet, self.gain.get());
             let stamp = self.first.max(0) as u64;
             self.first += length(packet.len());
             self.quiet = if packet.iter().all(|v| *v == 0.) {
@@ -226,7 +256,9 @@ fn run(hall: &Arc<Hall>, orders: pw::channel::Receiver<Order>) -> Result<()> {
             *pw::keys::NODE_AUTOCONNECT => "false",
         },
     )?;
+    let gain = Rc::new(Cell::new(1.));
     let out = Out {
+        gain: gain.clone(),
         hall: hall.clone(),
         encoder,
         heard: VecDeque::new(),
@@ -335,6 +367,7 @@ fn run(hall: &Arc<Hall>, orders: pw::channel::Receiver<Order>) -> Result<()> {
             graph.borrow_mut().listening = pid;
             relink()
         }
+        Order::Volume(volume) => gain.set(undoes(volume)),
         Order::Quit => {
             if let Some(main) = quit.upgrade() {
                 main.quit()
@@ -353,6 +386,20 @@ mod tests {
     };
     use std::process::Command;
     use std::time::Duration;
+    #[test]
+    fn guests_hear_it_as_loud_as_ever() {
+        for volume in [1., 0.5, 0.1, 0.] {
+            // As audio.py and the system turn it down.
+            let share = f32::max(volume, 0.01).powi(3);
+            let mut samples = [0.9 * share, -0.2 * share];
+            as_loud(&mut samples, undoes(volume));
+            assert!((samples[0] - 0.9).abs() < 1e-3 && (samples[1] + 0.2).abs() < 1e-3);
+            // Not turned down yet, it does not hurt them.
+            let mut samples = [0.9, -0.2];
+            as_loud(&mut samples, undoes(volume));
+            assert!(samples.iter().all(|v| v.abs() <= 1.1))
+        }
+    }
     #[test]
     fn children_belong_to_who_started_them() {
         let own = std::process::id();

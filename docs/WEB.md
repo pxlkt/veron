@@ -135,6 +135,7 @@ changes back.
   In a lobby that is the seats, who is there, the microphone and the Dressing
   Room, as the room is the host's.
 - dictation, captures, the porthole, game mode and the radial menu
+- apps' windows, and so no dragging in them or from one to another
 - `Cinema sound` is there and does nothing, as on a machine without its filter
 - the sounds of cues, which are the user's own files. Controllers do pulse.
 

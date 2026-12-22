@@ -23,6 +23,8 @@ export type Request =
   /** Tell what this thread says from now on, or none. */
   | { thread: string | null }
   | { cinema: boolean }
+  /** How loud the theater screen is, in percent of what its app makes it. */
+  | { volume: number }
   /** Go to where one joins a lobby, leave this one, turn our microphone on or
    *  off in it, or take a seat. */
   | { lobby: "join" | "leave" | "mic" | { seat: number } }

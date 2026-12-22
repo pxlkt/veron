@@ -39,6 +39,44 @@ class ServicesTest(unittest.TestCase):
         audio.route([stream])
         run.assert_called_with("pactl", "move-sink-input", "7", "2")
 
+    @patch("audio.run")
+    def test_screen_volume(self, run):
+        audio = Audio(lambda *a, **kw: None)
+        audio.pid = os.getpid()
+        with subprocess.Popen(["sleep", "5"]) as child:
+            # Browsers play from a child of theirs.
+            stream = {"index": 7, "properties": {"application.process.id": str(child.pid), "object.serial": 9},
+                      "volume": {"left": {"value": 100}, "right": {"value": 80}}, "sink": 2}
+            other = {"index": 8, "properties": {"application.process.id": "1", "object.serial": 10},
+                     "volume": {"mono": {"value": 100}}, "sink": 2}
+
+            def hear(left, right):
+                run.assert_called_once_with("pactl", "set-sink-input-volume", str(stream["index"]), left, right)
+                run.reset_mock()
+                stream["volume"] = {"left": {"value": int(left)}, "right": {"value": int(right)}}
+            audio.share = .5
+            audio.route([stream, other])
+            hear("50", "40")
+            audio.route([stream, other])
+            run.assert_not_called()
+            # The app's next stream begins at that, and is no quieter for it.
+            stream["index"], stream["properties"]["object.serial"] = 9, 11
+            audio.route([stream, other])
+            run.assert_not_called()
+            audio.share = .2
+            audio.route([stream, other])
+            hear("20", "16")
+            # Off the screen it is as it was.
+            audio.pid = None
+            audio.route([stream, other])
+            hear("100", "80")
+            # So is one that begins later as the last one was on the screen.
+            stream["index"], stream["properties"]["object.serial"] = 11, 12
+            stream["volume"] = {"left": {"value": 20}, "right": {"value": 16}}
+            audio.route([stream, other])
+            hear("100", "80")
+            child.kill()
+
     def test_cinema_reports_missing_plugin(self):
         events = []
         with patch.dict(os.environ, {"LADSPA_PATH": "/nonexistent"}), patch("audio.run", return_value="[]") as run:

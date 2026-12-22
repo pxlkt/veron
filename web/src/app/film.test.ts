@@ -8,6 +8,7 @@ const film = (): Film => ({
   playing: false,
   position: 5,
   length: 60,
+  loud: 1,
   volume: 0.95,
   close() {},
 });

@@ -3212,6 +3212,15 @@ fn two_verons_watch_together() -> Result<()> {
     run(&mut apps, "rested", &rest(2500))?;
     assert_eq!(shell(&apps[0]).theater.screen, Some(film));
     look(&apps, 1, "lobby-again", [0., 0., 1.2])?;
+    // The film's own app leaves fullscreen: it goes beside the screen, and
+    // theater goes on.
+    ui::shell::theater::request(&mut apps[0].server.registry, film, false);
+    run(&mut apps, "rested", &rest(1000))?;
+    let t = &shell(&apps[0]).theater;
+    assert!(t.active() && t.screen.is_none() && t.is_mini(film));
+    press(&mut apps[0], Btn::Swap(film));
+    run(&mut apps, "rested", &rest(2500))?;
+    assert_eq!(shell(&apps[0]).theater.screen, Some(film));
     // Muted, the other sees it.
     press(&mut apps[1], Btn::Lobby(Act::Mic));
     run(&mut apps, "muted", &|a| {
@@ -3552,5 +3561,122 @@ fn a_camera_takes_pictures_of_everyone_here() -> Result<()> {
         let (whole, told) = times[times.len() / 2];
         println!("{what}: {whole:?}, of it {told:?} on this thread; {made:?} to begin")
     }
+    Ok(())
+}
+/// A trigger held down drags: within a window and past its edges, from one
+/// window to another, and a window by the title bar its app draws.
+#[test]
+#[ignore = "needs Vulkan, PyGObject and GTK4"]
+fn the_trigger_drags() -> Result<()> {
+    use geom::Pose;
+    use std::io::{BufRead, BufReader};
+    use std::sync::mpsc;
+    let mut app = headless()?;
+    app.server.initial_size = Some([400, 300]);
+    let mut clients = vec![];
+    for _ in 0..2 {
+        let mut child = Command::new("python3")
+            .arg("tests/drag.py")
+            .env("GDK_BACKEND", "wayland")
+            .env("WAYLAND_DISPLAY", app.socket.socket_name().unwrap())
+            .env_remove("WAYLAND_SOCKET")
+            .stdout(std::process::Stdio::piped())
+            .spawn()?;
+        let (tx, said) = mpsc::channel();
+        let out = BufReader::new(child.stdout.take().unwrap());
+        std::thread::spawn(move || {
+            out.lines()
+                .map_while(Result::ok)
+                .all(|l| tx.send(l).is_ok())
+        });
+        let child = scopeguard::guard(child, |mut c| {
+            let _ = c.kill();
+            let _ = c.wait();
+        });
+        let (start, mut time) = (Instant::now(), 0);
+        while app.server.registry.windows.iter().filter(settled).count() <= clients.len() {
+            anyhow::ensure!(start.elapsed() < Duration::from_secs(8), "no window");
+            frame(&mut app, &mut time, input::Sample::default())?
+        }
+        clients.push((child, said))
+    }
+    let mut time = 100_000;
+    for _ in 0..60 {
+        frame(&mut app, &mut time, input::Sample::default())?
+    }
+    let ids: Vec<_> = app.server.registry.windows.keys().copied().collect();
+    let at = |app: &App, id, x: f64, y: f64| {
+        let w = &app.server.registry.windows[&id];
+        aim_pose(w, w.geometry.loc.x as f64 + x, w.geometry.loc.y as f64 + y)
+    };
+    // The hand goes there and takes its time.
+    let go = |app: &mut App, time: &mut u32, to, held: bool| -> Result<()> {
+        let mut sample = input::Sample {
+            poses: [None, Some(to)],
+            ..Default::default()
+        };
+        (sample.buttons[0], sample.clicks[1]) = (held, held);
+        for _ in 0..40 {
+            frame(app, time, sample)?
+        }
+        Ok(())
+    };
+    let heard = |of: usize| clients[of].1.try_iter().collect::<Vec<String>>();
+    // On the field, a little to the right, then far past the window's edge.
+    let from = at(&app, ids[0], 200., 250.);
+    go(&mut app, &mut time, from, false)?;
+    go(&mut app, &mut time, from, true)?;
+    let by = |heard: &[String]| -> Option<[i32; 2]> {
+        let mut n = heard.last()?.split(' ').skip(1).map(|n| n.parse().unwrap());
+        Some([n.next()?, n.next()?])
+    };
+    for to in [40., 700., -500.] {
+        let there = at(&app, ids[0], 200. + to, 250.);
+        go(&mut app, &mut time, there, true)?;
+        let [x, y] = by(&heard(0)).expect("the app is dragged on");
+        assert!(
+            (x as f64 - to).abs() < 4. && y.abs() < 4,
+            "{x} {y} for {to}"
+        );
+    }
+    let there = at(&app, ids[0], 200., 250.);
+    go(&mut app, &mut time, there, false)?;
+    let said = heard(0);
+    assert!(
+        said.last().is_some_and(|l| l.starts_with("end")),
+        "{said:?}"
+    );
+    assert_eq!(heard(1), [""; 0], "the other window had none of it");
+    // The word, from the one window to the other.
+    let from = at(&app, ids[0], 200., 150.);
+    go(&mut app, &mut time, from, false)?;
+    go(&mut app, &mut time, from, true)?;
+    let near = at(&app, ids[0], 230., 150.);
+    go(&mut app, &mut time, near, true)?;
+    assert!(app.server.dragged.is_some(), "it is in the hand");
+    let there = at(&app, ids[1], 200., 150.);
+    go(&mut app, &mut time, there, true)?;
+    go(&mut app, &mut time, there, false)?;
+    assert!(app.server.dragged.is_none());
+    assert_eq!(heard(1), ["dropped a word"]);
+    // The window itself, by its title.
+    let place = |app: &App| {
+        let tiles = app.server.registry.desktop.layout.tiles();
+        tiles.iter().find(|t| t.id == ids[0]).unwrap().at
+    };
+    let before = place(&app);
+    let from = at(&app, ids[0], 200., 50.);
+    go(&mut app, &mut time, from, false)?;
+    go(&mut app, &mut time, from, true)?;
+    let there = Pose(from).translate_local(-0.3, 0., 0.);
+    go(&mut app, &mut time, there, true)?;
+    assert!(matches!(
+        app.server.registry.desktop.layout.drag,
+        Some(layout::Drag::Bar { .. })
+    ));
+    go(&mut app, &mut time, there, false)?;
+    assert!(app.server.registry.desktop.layout.drag.is_none());
+    let after = place(&app);
+    assert!(after[0][3] < before[0][3] - 0.1, "{before:?} {after:?}");
     Ok(())
 }

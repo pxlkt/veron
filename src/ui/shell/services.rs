@@ -134,6 +134,8 @@ pub enum Request {
     /// Tell what this thread in T3 Code says from now on, or none.
     Thread(Option<String>),
     Cinema(bool),
+    /// How loud the theater screen is, in percent of what its app makes it.
+    Volume(u8),
     /// Stereo position per client process, -1 left to 1 right.
     Positions(BTreeMap<u32, f32>),
     /// Whether dictation listens, which mutes other apps' microphones.
@@ -520,6 +522,7 @@ mod tests {
         assert_eq!(line(Request::Call(CallAction::Mute)), r#"{"call":"mute"}"#);
         let folder = Request::Folder("/a b".into());
         assert_eq!(line(folder), r#"{"folder":"/a b"}"#);
+        assert_eq!(line(Request::Volume(80)), r#"{"volume":80}"#);
         let page = Request::Page("https://a.b/?c".into());
         assert_eq!(line(page), r#"{"page":"https://a.b/?c"}"#);
         assert_eq!(line(Request::Threads {}), r#"{"threads":{}}"#);

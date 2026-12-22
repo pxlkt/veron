@@ -136,6 +136,7 @@ def main():
         "threads": lambda arg: threads.connect(),
         "thread": threads.open,
         "cinema": audio.cinema,
+        "volume": audio.volume,
         "positions": audio.place,
         "dictating": microphones.dictating,
         "capture": captures.show,

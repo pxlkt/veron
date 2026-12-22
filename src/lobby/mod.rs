@@ -485,7 +485,8 @@ impl Lobby {
         }
     }
     /// Tell the others how the room is, for a host, and where we are.
-    pub fn tell(&mut self, room: Room, seat: usize, body: Body, playing: Option<u32>) {
+    /// `playing` is the process on the screen, and `volume` how loud the host has it.
+    pub fn tell(&mut self, room: Room, seat: usize, body: Body, playing: Option<u32>, volume: f32) {
         if let Some(host) = &mut self.host {
             host.hall.arrange(room, seat);
             host.hall.stand(HOST, body);
@@ -494,6 +495,7 @@ impl Lobby {
                 let sound = host
                     .sound
                     .get_or_insert_with(|| sound::Sound::new(hall.clone()));
+                sound.at(volume);
                 sound.listen(playing)
             } else {
                 host.sound = None

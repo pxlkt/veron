@@ -20,8 +20,12 @@ export interface Film {
   position: number;
   length: number;
   volume: number | null;
+  /** How loud theater has it, from 0 to 1, whatever its own volume is. */
+  loud: number;
   close(): void;
 }
+/** What samples are multiplied by, for a volume as the system has them. */
+export const gain = (volume: number): number => volume ** 3;
 /** Do what a button of the player says. */
 export function act(film: Film, action: MediaAction): void {
   if (action === "toggle") film.playing = !film.playing;
@@ -55,6 +59,8 @@ export class Clip implements Film {
   private video = document.createElement("video");
   /** Its first frame is there, which the video itself says too early. */
   private begun = false;
+  private own = 1;
+  private share = 1;
   private constructor(file: File) {
     this.title = file.name.replace(/\.[^.]+$/, "");
     this.at = URL.createObjectURL(file);
@@ -103,10 +109,18 @@ export class Clip implements Film {
     return Number.isFinite(this.video.duration) ? this.video.duration : 0;
   }
   get volume(): number {
-    return this.video.volume;
+    return this.own;
   }
   set volume(to: number) {
-    this.video.volume = to;
+    this.own = to;
+    this.video.volume = to * gain(this.share);
+  }
+  get loud(): number {
+    return this.share;
+  }
+  set loud(to: number) {
+    this.share = to;
+    this.volume = this.own;
   }
   close(): void {
     this.video.pause();
@@ -122,6 +136,7 @@ export class Pattern implements Film {
   readonly size: Pair = [1280, 720];
   readonly length = 60;
   volume = null;
+  loud = 1;
   private canvas = document.createElement("canvas");
   /** Where it was, and when it was there. */
   private from = 0;

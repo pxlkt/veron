@@ -10,6 +10,8 @@ use crate::{
     },
     layout::Facing,
 };
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
 /// The screen hangs this far away and this far above the center point.
 const DEPTH: f32 = 3.2;
 const RISE: f32 = 0.34;
@@ -35,6 +37,8 @@ const SINK: [f32; 2] = [0.12, 0.4];
 /// House lights: how much of the environment is left with them down or up.
 const LIGHTS_DOWN: f32 = 0.36;
 const LIGHTS_UP: f32 = 0.78;
+/// The volume has this many steps, each of as many percent.
+const LOUDEST: i32 = 10;
 const GLOW: f32 = 0.55;
 /// The glow reaches this far past the screen's edges.
 const GLOW_REACH: f32 = 1.5;
@@ -82,6 +86,8 @@ const CARRY: f32 = 0.6;
 /// but a seat, so they have those in its place.
 const HEIGHT: f32 = lobby::HEIGHT;
 const PICKER: f32 = 236.;
+/// Where its last row is.
+const BOTTOM: f32 = HEIGHT - 44.;
 /// What the picker has room for between its edges.
 const INSET: f32 = 12.;
 const INNER: f32 = PICKER - 2. * INSET;
@@ -183,6 +189,8 @@ pub struct Theater {
     spill: Tween,
     pub glowing: Option<Glow>,
     pub cinema: services::Cinema,
+    /// How loud what is on the screen is, for us alone.
+    pub volume: Volume,
     /// Mini windows: opened while in theater, or pulled down into it from
     /// the desktop.
     pub mini: Vec<Mini>,
@@ -194,6 +202,44 @@ struct Trade {
     /// Each window, where it was and how wide.
     from: Vec<(Id, Matrix, f32)>,
     along: Tween,
+}
+/// In steps of a tenth. It is remembered.
+pub struct Volume {
+    steps: i32,
+    path: Option<PathBuf>,
+    /// What was last asked of the companion.
+    told: u8,
+}
+#[derive(Serialize, Deserialize)]
+struct Kept {
+    volume: i32,
+}
+impl Default for Volume {
+    fn default() -> Self {
+        Self {
+            steps: LOUDEST,
+            path: None,
+            told: 100,
+        }
+    }
+}
+impl Volume {
+    pub fn load(&mut self, path: PathBuf) {
+        let read = std::fs::read(&path).ok();
+        let kept = read.and_then(|v| serde_json::from_slice::<Kept>(&v).ok());
+        self.steps = kept.map_or(LOUDEST, |v| (v.volume / LOUDEST).clamp(0, LOUDEST));
+        self.path = Some(path)
+    }
+    fn step(&mut self, by: i32) {
+        self.steps = (self.steps + by).clamp(0, LOUDEST);
+        if let Some(path) = &self.path {
+            let volume = i32::from(self.percent());
+            crate::files::save(path, &Kept { volume })
+        }
+    }
+    pub fn percent(&self) -> u8 {
+        (self.steps * LOUDEST) as u8
+    }
 }
 /// A seat, and where the head of whoever took it was from the center point.
 /// The room stands so that the seat's eyes are theirs: someone who sits lower
@@ -267,6 +313,7 @@ impl Default for Theater {
             spill: Tween::at(1.),
             glowing: None,
             cinema: Default::default(),
+            volume: Volume::default(),
             mini: vec![],
             trade: None,
         }
@@ -631,6 +678,7 @@ impl Theater {
                 self.curve = !self.curve;
                 self.bend.toggle(now, self.curve, CURVE_TIME, Ease::InOut)
             }
+            Btn::Volume(by) => self.volume.step(by),
             Btn::Lights => {
                 self.lights = !self.lights;
                 self.house.toggle(now, self.lights, GLOW_TIME, Ease::Out)
@@ -658,7 +706,12 @@ pub fn request(r: &mut Registry, id: Id, on: bool) {
     let t = &mut r.desktop.shell.theater;
     if !on {
         if t.screen == Some(id) {
-            exit(r)
+            // Others are still here to watch whatever is next.
+            if t.active() && r.desktop.shell.lobby.together() {
+                take_out(r)
+            } else {
+                exit(r)
+            }
         } else {
             if t.prompt == Some(id) {
                 t.asking.toggle(now, false, ASK_OUT, Ease::Out)
@@ -1072,6 +1125,10 @@ pub fn update(r: &mut Registry, since: f32) {
         exit(r)
     }
     let d = &mut r.desktop;
+    let loud = d.shell.theater.volume.percent();
+    if std::mem::replace(&mut d.shell.theater.volume.told, loud) != loud {
+        d.shell.send(Request::Volume(loud))
+    }
     let t = &mut d.shell.theater;
     if t.asking.target() == 0. && t.asking.value(d.now) == 0. {
         t.prompt = None
@@ -1429,33 +1486,16 @@ fn met(seats: &[Seat], ray: Matrix) -> Option<(usize, f32)> {
     all.filter_map(|(i, seat)| Some((i, along(seat)?)))
         .min_by(|a, b| a.1.total_cmp(&b.1))
 }
-/// Where the lobby's card begins, and where our own does.
-struct Columns {
-    lobby: f32,
-    own: f32,
-}
-impl Columns {
-    fn of(d: &Desktop) -> Self {
-        let (t, m) = (&d.shell.theater, &d.shell.lobby);
-        // Without a room, a guest has nothing to choose.
-        let bare = m.guest() && t.immersion.target() == 0.;
-        let lobby = if bare { 0. } else { PICKER + GAP };
-        Self {
-            lobby,
-            own: lobby + lobby::CARD + GAP,
-        }
-    }
-    fn size(&self) -> [f32; 2] {
-        [self.own + dressing::CARD[0], HEIGHT]
-    }
-}
+/// Where the lobby's card begins, where our own does, and all of it.
+const LOBBY: f32 = PICKER + GAP;
+const OWN: f32 = LOBBY + lobby::CARD + GAP;
+const SIZE: [f32; 2] = [OWN + dressing::CARD[0], HEIGHT];
 /// The panel's place and size, and where on it our own card begins, unless
 /// something is typed there.
 pub fn own(d: &Desktop) -> Option<(Matrix, [f32; 2], f32)> {
     let s = &d.shell;
-    let columns = Columns::of(d);
     let pose = s.above(d, Panel::Theater, HEIGHT, TILT);
-    (s.lobby.field.is_none()).then_some((pose, columns.size(), columns.own))
+    (s.lobby.field.is_none()).then_some((pose, SIZE, OWN))
 }
 pub fn draw(r: &Registry, a: f32) -> Spec {
     let d = &r.desktop;
@@ -1466,31 +1506,32 @@ pub fn draw(r: &Registry, a: f32) -> Spec {
         let pose = s.above(d, Panel::Theater, lobby::TYPING[1], TILT);
         return lobby::typing(m).finish(Panel::Theater.key(), pose, a);
     }
-    let columns = Columns::of(d);
-    let [w, h] = columns.size();
-    let mut c = Canvas::new(w, h);
-    if columns.lobby > 0. {
-        c.fill([0., 0., PICKER, HEIGHT], 22., GLASS);
-        let room = t.immersion.target() > 0.;
-        match t.side {
-            _ if m.guest() => {
-                ticket(&mut c, t, m);
-                corner(&mut c, s)
+    let mut c = Canvas::new(SIZE[0], SIZE[1]);
+    c.fill([0., 0., PICKER, HEIGHT], 22., GLASS);
+    let room = t.immersion.target() > 0.;
+    match t.side {
+        _ if m.guest() => {
+            if room {
+                ticket(&mut c, t, m)
+            } else {
+                c.line([14., 11., 170., 16.], "Screen", 11.5, Ink::Dim)
             }
-            Side::Host if m.hosting().is_some() => {
-                heading(&mut c, "Host Settings");
-                lobby::host(&mut c, m, [INSET, 40.], INNER, d.now)
-            }
-            Side::Seats if room => ticket(&mut c, t, m),
-            Side::Seats => screen(&mut c, t, d.now),
-            _ => {
-                picker(&mut c, t, m, d.now);
-                corner(&mut c, s)
-            }
+            volume(&mut c, t, [INSET, BOTTOM, INNER, 32.]);
+            corner(&mut c, s)
+        }
+        Side::Host if m.hosting().is_some() => {
+            heading(&mut c, "Host Settings");
+            lobby::host(&mut c, m, [INSET, 40.], INNER, d.now)
+        }
+        Side::Seats if room => ticket(&mut c, t, m),
+        Side::Seats => screen(&mut c, t, d.now),
+        _ => {
+            picker(&mut c, t, m);
+            corner(&mut c, s)
         }
     }
-    lobby::card(&mut c, m, &s.dressing, columns.lobby);
-    dressing::card(&mut c, &s.dressing, columns.own);
+    lobby::card(&mut c, m, &s.dressing, LOBBY);
+    dressing::card(&mut c, &s.dressing, OWN);
     c.finish(Panel::Theater.key(), pose, a)
 }
 /// The camera, in the corner of the picker. A browser has none.
@@ -1525,7 +1566,7 @@ fn row(i: usize, count: usize, y: f32, h: f32) -> Rect {
 }
 /// Theater environments, as Rooms and Ambient tabs, the way to the seats, and
 /// to the settings of our own lobby, and the light.
-fn picker(c: &mut Canvas, t: &Theater, m: &lobby::State, now: f32) {
+fn picker(c: &mut Canvas, t: &Theater, m: &lobby::State) {
     let there = t.immersion.target() > 0.;
     let name = |[x, y, w, h]: Rect| [x - 4., y + h, w + 8., 20.];
     for (i, (tab, label)) in [(Tab::Rooms, "Rooms"), (Tab::Ambient, "Ambient")]
@@ -1582,18 +1623,37 @@ fn picker(c: &mut Canvas, t: &Theater, m: &lobby::State, now: f32) {
         c.label(r, label, 12.5, Ink::Bright);
         c.hit(r, BUTTON_RADIUS, Btn::Side(side))
     }
-    for (i, (label, on, b)) in [
-        ("Lights", &t.house, Btn::Lights),
-        ("Glow", &t.spill, Btn::Glow),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let [x, y, w, h] = row(i, 2, HEIGHT - 44., 32.);
-        c.fill([x, y, w, h], BUTTON_RADIUS, HI);
-        c.line([x + 10., y, 50., h], label, 12., Ink::Bright);
-        c.switch(x + w - 38., y + 7., on.value(now).clamp(0., 1.));
-        c.hit([x, y, w, h], BUTTON_RADIUS, b)
+    let mut x = INSET;
+    for (label, wide, on, b) in [
+        ("Lights", 52., t.lights, Btn::Lights),
+        ("Glow", 46., t.glow, Btn::Glow),
+    ] {
+        let r = [x, BOTTOM, wide, 32.];
+        let (color, ink) = if on {
+            (WHITE, Ink::Dark)
+        } else {
+            (HI, Ink::Bright)
+        };
+        c.fill(r, BUTTON_RADIUS, color);
+        c.label(r, label, 12., ink);
+        c.hit(r, BUTTON_RADIUS, b);
+        x += wide + 6.
+    }
+    volume(c, t, [x, BOTTOM, INSET + INNER - x, 32.])
+}
+/// How loud what is on the screen is here.
+fn volume(c: &mut Canvas, t: &Theater, r: Rect) {
+    let [x, y, w, h] = r;
+    c.fill(r, BUTTON_RADIUS, HI);
+    let value = match t.volume.percent() {
+        0 => "Off".into(),
+        percent => format!("{percent}%"),
+    };
+    c.text([x + 28., y, w - 56., h], value, 12.);
+    for (x, glyph, by) in [(x, Glyph::Quieter, -1), (x + w - 30., Glyph::Louder, 1)] {
+        let r = [x, y, 30., h];
+        c.glyph(glyph, r, 17., Ink::Bright);
+        c.hit(r, BUTTON_RADIUS, Btn::Volume(by))
     }
 }
 /// The time of day, in a room that has windows.
@@ -1615,7 +1675,8 @@ fn daylight(c: &mut Canvas, t: &Theater) {
 /// In a room: its own plan, on which a seat is taken by pressing it. Seats that
 /// others in the lobby have are not there to be taken. Whoever walks is a dot.
 fn ticket(c: &mut Canvas, t: &Theater, m: &lobby::State) {
-    let area: Rect = [27., 40., 194., HEIGHT - 54.];
+    let below = if m.guest() { 98. } else { 54. };
+    let area: Rect = [27., 40., 194., HEIGHT - below];
     let plan = t.room.plan();
     if m.guest() {
         let title = format!("{} · Pick a seat", t.room.name());

@@ -642,11 +642,17 @@ desktop stays where it is.
   (src/ui/shell/share.rs). Cancel, or putting the panel away, declines. The now
   bar tells of a shared window and has the button that stops it. See Sharing.
 - When a client asks for fullscreen, a prompt offers theater mode. Kept as
-  a window, it is fullscreen within its own window. In
+  a window, it is fullscreen within its own window. A window on the theater's
+  screen whose app leaves fullscreen leaves theater with it; in a lobby it goes
+  beside the screen instead (`theater::request`), as others are still there. In
   theater the window fits the room’s screen (6.7 m wide in The Marquee).
   With the taskbar away theater is only for watching: lasers pass the
   picture by, so a stray hand does not bring up a player's controls.
-  Its audio plays unpanned, and Cinema sound routes it through
+  Its audio plays unpanned, as loud as the theater panel says, in steps of 10 %
+  (`theater::Volume`, kept in `~/.config/veron/theater.json`): the companion sets
+  the volume of the app's own streams. Guests hear a lobby's film as loud
+  as ever, as src/lobby/sound.rs undoes it for them, and a browser has a volume of
+  its own. Cinema sound routes it through
   services/cinema.conf, a
   PipeWire filter chain with a convolution room and a gentle compressor.
   Windows opened in theater, and open windows whose taskbar icon is
@@ -893,6 +899,13 @@ which opens with the code when a lobby does.
   priority when both hit. Either trigger sends click. A quick still grip tap
   right-clicks where the grip went down (within 0.25 s and 6° of laser,
   `ui::SLACK`); a click lands where it was pressed.
+  A trigger held down drags: from 3.4° of laser on within the first 0.25 s, and
+  from 0.7° after that (`input::HELD`). The app has the drag to itself until the
+  trigger lets go, also past the window's edges and behind veron's own controls
+  (`Placement::reach`). Once an app starts a drag and drop, its icon is drawn at the pointer
+  and any window can have it. An app that asks to be moved, by the title bar it
+  draws, has its group held as a grip would, but not in theater.
+  the_trigger_drags in src/smoke.rs plays all of it.
   Scroll uses either stick or pad: gentle for a light push, gliding to a
   start and a stop, and capped at 600 px/s. The face buttons are bound per
   controller in actions/; the generic binding is a template for compatible

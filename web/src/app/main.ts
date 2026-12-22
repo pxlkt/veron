@@ -8,7 +8,7 @@ import { Album } from "../avatar/photo.ts";
 import type { Frame } from "../contract.ts";
 import { createRenderer } from "../render/index.ts";
 import { Clock } from "../ui/environment.ts";
-import { type Pair, hit } from "../ui/geom.ts";
+import { type Pair, clamp, hit } from "../ui/geom.ts";
 import * as icons from "../ui/icons.ts";
 import { HOME, HOME_RISE, around } from "../ui/layout.ts";
 import { Router, type Sample, prepare, touch } from "../ui/mod.ts";
@@ -29,6 +29,7 @@ import "./style.css";
 const WINDOW: Pair = [1280, 720];
 /** Where the name they last joined with is kept. */
 const NAME = "name";
+const VOLUME = "volume";
 /** After a longer wait than this, in seconds, a frame goes on as from here. */
 const LONGEST = 0.1;
 /** Radians that each pixel of the wheel turns us by in the Dressing Room. */
@@ -81,11 +82,16 @@ let held: Sample["poses"] = [null, null];
 let known = "";
 
 s.guest = true;
+s.theater.volume = clamp(Math.round(Number(localStorage.getItem(VOLUME) ?? 100) / 10) || 0, 0, 10);
 s.sees = true;
 s.dressing.album = new Album((...shot) => renderer.photograph(...shot));
 s.told({ event: "cinema", unavailable: "" });
 s.services = (request) => {
   if ("media" in request && film) act(film, request.media.action);
+  if ("volume" in request) {
+    localStorage.setItem(VOLUME, `${request.volume}`);
+    if (film) film.loud = request.volume / 100;
+  }
   if ("avatar" in request) choose();
   if (!("lobby" in request)) return;
   if (request.lobby === "leave") lobby?.leave();
@@ -101,6 +107,7 @@ function fit([w, h]: Pair, room: Pair): Pair {
 function show(next: Film): number {
   away();
   film = next;
+  film.loud = s.theater.volume / 10;
   id = r.open(APP, film.title, fit(film.size, (room = WINDOW)));
   return id;
 }

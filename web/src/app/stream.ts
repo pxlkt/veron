@@ -2,7 +2,7 @@
 //! played when they are due.
 import type { Pair } from "../ui/geom.ts";
 import { Due } from "./due.ts";
-import type { Film } from "./film.ts";
+import { type Film, gain } from "./film.ts";
 import type { FromGuest, Media } from "./wire.ts";
 import type { Film as Heard } from "./worklet.ts";
 
@@ -77,6 +77,7 @@ export class Stream implements Film {
   private hearing: number[] = [];
   private player: AudioWorkletNode | null = null;
   private gain: GainNode;
+  private share = 1;
   /** What is played at a time of `context`'s is heard this much later by
    *  the page's clock, but for what nobody notices. */
   private heard = 0;
@@ -114,6 +115,13 @@ export class Stream implements Film {
   }
   set volume(to: number) {
     this.gain.gain.value = to;
+  }
+  get loud(): number {
+    return this.share;
+  }
+  set loud(to: number) {
+    this.share = to;
+    this.volume = gain(to);
   }
   take(media: Exclude<Media, { bodies: unknown } | { voice: unknown }>): void {
     if ("config" in media) {

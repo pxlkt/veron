@@ -569,7 +569,8 @@ pub fn update(r: &mut Registry, since: f32) {
     let guest = m.link.guest();
     let screen = s.theater.screen.filter(|_| s.theater.active());
     let playing = screen.and_then(|id| r.windows.get(&id)?.pid);
-    m.link.tell(room, seat, body, playing);
+    let volume = s.theater.volume.percent() as f32 / 100.;
+    m.link.tell(room, seat, body, playing, volume);
     m.link
         .dress(s.dressing.closet.avatar(), s.dressing.closet.shown());
     if !guest {

@@ -83,6 +83,8 @@ export type Btn =
   | { Seat: number }
   | { TimeOfDay: theater.TimeOfDay }
   | { Size: number }
+  /** Have what is on the screen louder or quieter. */
+  | { Volume: number }
   | "Curve"
   | "Lights"
   | "Glow"
@@ -402,7 +404,7 @@ export function click(r: Registry, b: Btn): void {
   // Back into their own, the host need not be asked.
   else if ("Seat" in b && s.lobby.guest() && b.Seat !== s.theater.seat[0].seat)
     s.send({ lobby: { seat: b.Seat } });
-  else if ("Side" in b || "Tab" in b || "Scene" in b || "TimeOfDay" in b || "Seat" in b || "Size" in b)
+  else if ("Side" in b || "Tab" in b || "Scene" in b || "TimeOfDay" in b || "Seat" in b || "Size" in b || "Volume" in b)
     s.theater.click(now, b, head);
   else if ("Media" in b) s.send({ media: { id: b.Media[0], action: b.Media[1] } });
   else if ("Call" in b) s.send({ call: b.Call });

@@ -123,9 +123,27 @@ class Sounds:
         threading.Thread(target=feed, daemon=True).start()
 
 
+def descends(pid, family):
+    """Whether a process is this one or was started by it, at any remove."""
+    while pid > 1:
+        if pid == family:
+            return True
+        try:
+            # The name before the closing bracket may have anything in it.
+            pid = int(Path(f"/proc/{pid}/stat").read_text().rpartition(")")[2].split()[1])
+        except (OSError, ValueError, IndexError):
+            return False
+    return False
+
+
 class Audio:
     def __init__(self, emit):
         self.emit = emit
+        # How loud the screen is, of what its app makes it.
+        self.share = 1.
+        # What the streams of each app that has been there were at before that, and
+        # with it.
+        self.was = {}
         self.positions = {}
         self.pid = self.filter = None
         self.saved = {}
@@ -145,6 +163,21 @@ class Audio:
             self.cinema(False)
             self.pid = pid
             self.refresh()
+
+    def volume(self, percent):
+        with self.lock:
+            # At nothing at all there would be nothing left for a lobby's guests.
+            self.share = max(percent, 1) / 100
+            self.refresh()
+
+    @staticmethod
+    def plays(pid, app):
+        """Whether a stream of this process is that app's. Browsers play from a
+        process of their own. veron itself, for a lobby's guest, has started every
+        app there is."""
+        if app is None or not pid.isdigit():
+            return False
+        return int(pid) == app if app == os.getppid() else descends(int(pid), app)
 
     def cinema(self, enabled):
         with self.lock:
@@ -175,7 +208,7 @@ class Audio:
 
     def refresh(self):
         with self.lock:
-            if not (self.saved or self.positions or self.pid):
+            if not (self.saved or self.positions or self.pid or self.was):
                 return
             try:
                 streams = json.loads(run("pactl", "-f", "json", "list", "sink-inputs"))
@@ -191,12 +224,18 @@ class Audio:
             index = str(stream["index"])
             key = (index, props.get("object.serial"), pid)
             live.add(key)
-            screen = self.pid is not None and str(self.pid) == pid
-            if not screen and pid not in self.positions and key not in self.saved:
-                continue
+            screen = self.plays(pid, self.pid)
             volumes = [c["value"] for c in stream["volume"].values()]
-            state = self.saved.setdefault(key, dict(sink=stream["sink"], base=volumes,
-                                                   applied=volumes, routed=False))
+            # The system gives an app's next stream the volume of its last, which has our
+            # share in it already.
+            was = key not in self.saved and next(
+                (base for app, (base, ours) in self.was.items()
+                 if ours == volumes != base and self.plays(pid, app)), None)
+            if not (screen or was or pid in self.positions or key in self.saved):
+                continue
+            if key not in self.saved:
+                self.saved[key] = dict(sink=stream["sink"], base=was or volumes, applied=volumes, routed=False)
+            state = self.saved[key]
             if state["applied"] != volumes:
                 state["base"] = volumes
             route = screen and self.filter is not None
@@ -208,6 +247,9 @@ class Audio:
             if not screen and pid in self.positions and len(desired) == 2:
                 p = self.positions[pid] * .65
                 desired = [round(v * min(1., gain)) for v, gain in zip(desired, [1-p, 1+p])]
+            if screen:
+                desired = [round(v * self.share) for v in desired]
+                self.was[self.pid] = state["base"], desired
             if desired and desired != volumes:
                 run("pactl", "set-sink-input-volume", index, *map(str, desired))
             state["applied"] = desired

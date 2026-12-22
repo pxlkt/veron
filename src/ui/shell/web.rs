@@ -775,7 +775,14 @@ fn cases() -> Vec<(&'static str, Vec<Step>)> {
         let name = (e == Environment::Black).then_some("tiles");
         press(&mut steps, Btn::Scene(Scene::Ambient(e)), name)
     }
-    for b in [Btn::Lights, Btn::Glow] {
+    for b in [
+        Btn::Lights,
+        Btn::Glow,
+        Btn::Volume(1),
+        Btn::Volume(-4),
+        Btn::Volume(-9),
+        Btn::Volume(1),
+    ] {
         press(&mut steps, b, None)
     }
     press(&mut steps, Btn::Side(Side::Seats), Some("screen"));
@@ -1380,6 +1387,7 @@ fn cases() -> Vec<(&'static str, Vec<Step>)> {
         Press(Btn::Lobby(lobby::Act::Quiet)),
         At(8906),
         Look(Some("lobby-quiet")),
+        Press(Btn::Volume(-3)),
         Press(Btn::Lobby(lobby::Act::Everyone)),
         At(8908),
         Look(Some("lobby-unheard")),

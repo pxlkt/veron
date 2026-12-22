@@ -38,6 +38,7 @@ import {
   sum,
   tenths,
 } from "../geom.ts";
+import type { Glyph } from "../glyph.ts";
 import type { Facing } from "../layout.ts";
 import { type Desktop, type Sample, type Spec, scrolls, touch } from "../mod.ts";
 import { type Registry, placement } from "../registry.ts";
@@ -87,6 +88,8 @@ const SINK = [0.12, 0.4] as const;
 /** House lights: how much of the environment is left with them down or up. */
 const LIGHTS_DOWN = 0.36;
 const LIGHTS_UP = 0.78;
+/** The volume has this many steps, each of as many percent. */
+const LOUDEST = 10;
 const GLOW = 0.55;
 /** The glow reaches this far past the screen's edges. */
 const GLOW_REACH = 1.5;
@@ -134,6 +137,8 @@ const CARRY = 0.6;
  *  but a seat, so they have those in its place. */
 const HEIGHT = lobby.HEIGHT;
 const PICKER = 236;
+/** Where its last row is. */
+const BOTTOM = HEIGHT - 44;
 /** What the picker has room for between its edges. */
 const INSET = 12;
 const INNER = PICKER - 2 * INSET;
@@ -240,6 +245,10 @@ export class Theater {
   lights = false;
   house = Tween.at();
   glow = true;
+  /** How loud what is on the screen is, for us alone, in steps of a tenth, and what
+   *  was last asked for. */
+  volume = LOUDEST;
+  private told = 100;
   spill = Tween.at(1);
   glowing: Glow | null = null;
   cinema: Cinema = { active: false, unavailable: null };
@@ -455,6 +464,13 @@ export class Theater {
     this.menu = false;
     this.transition.toggle(now, true, ENTER, "InOut");
   }
+  /** The volume in percent, if it has changed since the last time. */
+  louder(): number | null {
+    const loud = this.volume * LOUDEST;
+    const before = this.told;
+    this.told = loud;
+    return loud === before ? null : loud;
+  }
   width(now: number): number {
     return WIDTH + this.zoom.value(now) * STEP;
   }
@@ -514,7 +530,8 @@ export class Theater {
         this.blink = Tween.at();
         this.blink.set(now, 1, BLINK, "InOut");
       }
-    } else if ("Size" in b) {
+    } else if ("Volume" in b) this.volume = clamp(this.volume + b.Volume, 0, LOUDEST);
+    else if ("Size" in b) {
       this.size = clamp(this.size + b.Size, ...SIZES);
       this.zoom.set(now, this.size, PANEL_TIME, "Spring");
     }
@@ -547,6 +564,7 @@ export function request(r: Registry, id: number, on: boolean): void {
   const now = r.desktop.now;
   const t = r.desktop.shell.theater;
   if (!on) {
+    // Nobody hosts a lobby here, whose others would go on watching.
     if (t.screen === id) exit(r);
     else {
       if (t.prompt === id) t.asking.toggle(now, false, ASK_OUT, "Out");
@@ -709,6 +727,8 @@ export function unmapped(r: Registry, id: number): void {
 export function update(r: Registry, since: number): void {
   const d = r.desktop;
   const t = d.shell.theater;
+  const loud = t.louder();
+  if (loud !== null) d.shell.send({ volume: loud });
   if (t.asking.target() === 0 && t.asking.value(d.now) === 0) t.prompt = null;
   if (t.trade && t.trade.along.value(d.now) >= 1) t.trade = null;
   t.stroll(d.now, since, d.shell.head, () => d.layout.stands());
@@ -1007,34 +1027,31 @@ function met(seats: Seat[], ray: Matrix): [number, number] | null {
   }
   return first;
 }
-/** Where the lobby's card begins, and where our own does. */
-function columns(d: Desktop): { lobby: number; own: number } {
-  const { theater: t, lobby: m } = d.shell;
-  // Without a room, a guest has nothing to choose.
-  const at = m.guest() && t.immersion.target() === 0 ? 0 : PICKER + GAP;
-  return { lobby: at, own: at + lobby.CARD + GAP };
-}
+/** Where the lobby's card begins, where our own does, and all of it. */
+const LOBBY = PICKER + GAP;
+const OWN = LOBBY + lobby.CARD + GAP;
+/** A function, as the card's own module may load after this one. */
+const whole = (): Pair => [OWN + dressing.CARD[0], HEIGHT];
 /** The panel's place and size, and where on it our own card begins. */
 export function own(d: Desktop): { pose: Matrix; size: Pair; left: number } {
-  const { own } = columns(d);
-  const pose = d.shell.above(d, "Theater", HEIGHT, TILT);
-  return { pose, size: [own + dressing.CARD[0], HEIGHT], left: own };
+  return { pose: d.shell.above(d, "Theater", HEIGHT, TILT), size: whole(), left: OWN };
 }
 export function draw(r: Registry, a: number): Spec {
   const d = r.desktop;
   const s = d.shell;
   const [t, m] = [s.theater, s.lobby];
   const room = t.immersion.target() > 0;
-  const at = columns(d).lobby;
   const { pose, size, left } = own(d);
   const c = new Canvas(...size);
-  if (at > 0) {
-    c.fill([0, 0, PICKER, HEIGHT], 22, GLASS);
-    if (!m.guest() && t.side === "Scenes") picker(c, t, room, d.now);
-    else if (room) ticket(c, t, m);
-    else screen(c, t, d.now);
-  }
-  lobby.draw(c, m, at);
+  c.fill([0, 0, PICKER, HEIGHT], 22, GLASS);
+  if (m.guest()) {
+    if (room) ticket(c, t, m);
+    else c.line([14, 11, 170, 16], "Screen", 11.5, "Dim");
+    volume(c, t, [INSET, BOTTOM, INNER, 32]);
+  } else if (t.side === "Scenes") picker(c, t, room);
+  else if (room) ticket(c, t, m);
+  else screen(c, t, d.now);
+  lobby.draw(c, m, LOBBY);
   dressing.card(c, s.dressing, left);
   return c.finish("theater", pose, a);
 }
@@ -1062,7 +1079,7 @@ function row(i: number, count: number, y: number, h: number): Rect {
 }
 /** Theater environments, as Rooms and Ambient tabs, the way to the seats, and
  *  the light. `there` if we are in a room. */
-function picker(c: Canvas, t: Theater, there: boolean, now: number): void {
+function picker(c: Canvas, t: Theater, there: boolean): void {
   const name = ([x, y, w, h]: Rect): Rect => [x - 4, y + h, w + 8, 20];
   for (const [i, [tab, label]] of (
     [
@@ -1101,17 +1118,31 @@ function picker(c: Canvas, t: Theater, there: boolean, now: number): void {
   c.fill(way, BUTTON_RADIUS, HI);
   c.label(way, label, 12.5, "Bright");
   c.hit(way, BUTTON_RADIUS, { Side: "Seats" });
-  for (const [i, [label, on, b]] of (
-    [
-      ["Lights", t.house, "Lights"],
-      ["Glow", t.spill, "Glow"],
-    ] as [string, Tween, Btn][]
-  ).entries()) {
-    const [x, y, w, h] = row(i, 2, HEIGHT - 44, 32);
-    c.fill([x, y, w, h], BUTTON_RADIUS, HI);
-    c.line([x + 10, y, 50, h], label, 12, "Bright");
-    c.switch(x + w - 38, y + 7, clamp(on.value(now), 0, 1));
-    c.hit([x, y, w, h], BUTTON_RADIUS, b);
+  let x = INSET;
+  for (const [label, wide, on, b] of [
+    ["Lights", 52, t.lights, "Lights"],
+    ["Glow", 46, t.glow, "Glow"],
+  ] as [string, number, boolean, Btn][]) {
+    const r: Rect = [x, BOTTOM, wide, 32];
+    c.fill(r, BUTTON_RADIUS, on ? WHITE : HI);
+    c.label(r, label, 12, on ? "Dark" : "Bright");
+    c.hit(r, BUTTON_RADIUS, b);
+    x += wide + 6;
+  }
+  volume(c, t, [x, BOTTOM, INSET + INNER - x, 32]);
+}
+/** How loud what is on the screen is here. */
+function volume(c: Canvas, t: Theater, r: Rect): void {
+  const [x, y, w, h] = r;
+  c.fill(r, BUTTON_RADIUS, HI);
+  c.text([x + 28, y, w - 56, h], t.volume ? `${t.volume * LOUDEST}%` : "Off", 12);
+  for (const [left, glyph, by] of [
+    [x, "Quieter", -1],
+    [x + w - 30, "Louder", 1],
+  ] as [number, Glyph, number][]) {
+    const r: Rect = [left, y, 30, h];
+    c.glyph(glyph, r, 17, "Bright");
+    c.hit(r, BUTTON_RADIUS, { Volume: by });
   }
 }
 /** The time of day, in a room that has windows. */
@@ -1128,7 +1159,7 @@ function daylight(c: Canvas, t: Theater): void {
  *  others in the lobby have are not there to be taken. Whoever walks is a
  *  dot. */
 function ticket(c: Canvas, t: Theater, m: lobby.State): void {
-  const area: Rect = [27, 40, 194, HEIGHT - 54];
+  const area: Rect = [27, 40, 194, HEIGHT - (m.guest() ? 98 : 54)];
   const plan = planOf(t.room);
   if (m.guest()) c.line([14, 11, 170, 16], `${nameOf(t.room)} · Pick a seat`, 11.5, "Dim");
   else heading(c, "Change Seat");

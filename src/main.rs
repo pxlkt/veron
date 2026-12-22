@@ -120,6 +120,9 @@ fn main() -> Result<()> {
     if let Some(path) = files::config("game.json") {
         app.server.registry.desktop.shell.game.load(path)
     }
+    if let Some(path) = files::config("theater.json") {
+        app.server.registry.desktop.shell.theater.volume.load(path)
+    }
     let lobby = &mut app.server.registry.desktop.shell.lobby.link;
     lobby.display = Some(name.into());
     if let Some(path) = files::config("lobby.json") {
