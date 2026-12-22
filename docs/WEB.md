@@ -26,6 +26,11 @@ X, or the Menu button, brings up the panel, where a seat takes one back. Panels
 are flat on the page there, and the mouse is free to be the laser. In a headset it is
 all as in veron.
 
+A gamepad does it all as well, a Steam Deck's own too: the left stick walks, run by
+pressing it in, and the right one looks around. A jumps, Y sits down or gets up, X or
+Start brings up the panel and B puts it away. Panels are for the mouse or a finger.
+On a Deck, Steam has to hand its buttons on as a gamepad, not as a mouse and keys.
+
 In a lobby it asks for the microphone; without one they are muted and still hear
 everyone. web/src/app/speech.ts lets only speech through, as veron does (mic.rs), with
 the same RNNoise built for browsers: `@jitsi/rnnoise-wasm`, which is Apache-2.0, as RNNoise

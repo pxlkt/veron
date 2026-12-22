@@ -1,5 +1,5 @@
 //! Where the viewer's head is and what their hands do: the pointer and the
-//! keys on the page, the controllers in a headset.
+//! keys or a gamepad on the page, the controllers in a headset.
 import { type Curls, RELAXED } from "../avatar/figure.ts";
 import { PAGE_VIEW, type Row } from "../contract.ts";
 import haptics from "../../../assets/haptics.json";
@@ -31,6 +31,37 @@ const STEPS: Record<string, Pair> = {
   KeyS: [0, -1],
   KeyD: [1, 0],
 };
+/** What is done on a gamepad, by the places of its buttons in the browser's
+ *  list: those of a face are where veron's controllers have them. */
+const PAD = { jump: 0, back: 1, taskbar: 2, face: 3, start: 9, run: 10 } as const;
+/** Radians a second that its right stick turns the head by, round and up. */
+const TURNS: Pair = [2.8, 1.9];
+/** Sticks that are pushed less than this rest. */
+const RESTS = 0.15;
+/** Where a stick is, right and up. */
+function stick(x = 0, y = 0): Pair {
+  const far = Math.hypot(x, y);
+  const by = far > RESTS ? (Math.min(far, 1) - RESTS) / (1 - RESTS) / far : 0;
+  return [x * by, -y * by];
+}
+interface Pad {
+  walk: Pair;
+  look: Pair;
+  held: (what: keyof typeof PAD) => boolean;
+}
+/** All gamepads there are, as one. */
+function pad(): Pad {
+  const all = [...(navigator.getGamepads?.() ?? [])].filter((p) => p?.connected && p.mapping === "standard");
+  const push = (i: number) => {
+    const sticks = all.map((p) => stick(p!.axes[i], p!.axes[i + 1]));
+    return sticks.reduce((a, b) => (Math.hypot(...b) > Math.hypot(...a) ? b : a), [0, 0]);
+  };
+  return {
+    walk: push(0),
+    look: push(2),
+    held: (what) => all.some((p) => p!.buttons[PAD[what]]?.pressed),
+  };
+}
 export interface Hands {
   /** Null until it is known. */
   head: Matrix | null;
@@ -159,14 +190,19 @@ export class Page {
     [this.yaw, this.pitch, this.down] = [0, 0, false];
     this.held.clear();
   }
-  /** What they do, `dt` seconds on. */
-  read(dt: number): Hands {
+  /** What they do, `dt` seconds on, with the `menu` open or not. */
+  read(dt: number, menu: boolean): Hands {
     for (const [key, [round, up]] of Object.entries(KEYS)) {
       if (!this.held.has(key)) continue;
       this.turn(round * LOOK * dt, up * LOOK * dt);
     }
     const held = (key: string) => this.held.has(key) || this.taps.has(key);
-    const [taskbar, face] = [held("KeyX"), held("KeyY")];
+    const on = pad();
+    // Gently pushed it aims, and all the way it turns round.
+    const [round, up] = on.look.map((v) => v * Math.abs(v)) as Pair;
+    this.turn(-round * TURNS[0] * dt, up * TURNS[1] * dt);
+    const taskbar = held("KeyX") || on.held("taskbar") || on.held("start") || (menu && on.held("back"));
+    const face = held("KeyY") || on.held("face");
     this.taps.clear();
     const head = looking(CENTER, this.yaw, this.pitch);
     return {
@@ -176,18 +212,19 @@ export class Page {
         ...IDLE,
         poses: [null, this.locked() ? head : this.pointer && this.through(head, this.pointer)],
         clicks: [false, this.down],
-        sticks: [this.walk(), [0, 0]],
+        sticks: [this.walk(on.walk), [0, 0]],
         taskbar,
         face,
-        jump: held("Space"),
-        run: held("ShiftLeft") || held("ShiftRight"),
+        jump: held("Space") || on.held("jump"),
+        run: held("ShiftLeft") || held("ShiftRight") || on.held("run"),
       },
     };
   }
-  /** The left stick, as the keys have it. No way is faster than another. */
-  private walk(): Pair {
+  /** The left stick, as the keys and a gamepad's `pushed` have it. No way is
+   *  faster than another. */
+  private walk(pushed: Pair): Pair {
     const held = Object.entries(STEPS).filter(([key]) => this.held.has(key));
-    const [x, y] = [0, 1].map((i) => held.reduce((sum, [, step]) => sum + step[i]!, 0)) as Pair;
+    const [x, y] = [0, 1].map((i) => held.reduce((sum, [, step]) => sum + step[i]!, pushed[i]!)) as Pair;
     const far = Math.max(Math.hypot(x, y), 1);
     return [x / far, y / far];
   }

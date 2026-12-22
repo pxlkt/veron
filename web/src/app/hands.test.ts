@@ -35,9 +35,9 @@ const ahead = (m: Matrix) => Pose(m).axis(2).map((v) => -v);
 test("a ray goes through its place on the page", () => {
   const { at, point } = page([1600, 800]);
   point(800, 400);
-  expect(ahead(at.read(0).sample.poses[1]!)[2]).toBeCloseTo(-1);
+  expect(ahead(at.read(0, false).sample.poses[1]!)[2]).toBeCloseTo(-1);
   point(1600, 0);
-  const { head, sample } = at.read(0);
+  const { head, sample } = at.read(0, false);
   const [x, y, z] = ahead(sample.poses[1]!) as [number, number, number];
   expect(x / -z).toBeCloseTo(PAGE_VIEW * 2);
   expect(y / -z).toBeCloseTo(PAGE_VIEW);
@@ -46,45 +46,71 @@ test("a ray goes through its place on the page", () => {
 test("keys turn the head while they are held", () => {
   const { at, key } = page([1600, 800]);
   key("keydown", "ArrowRight");
-  at.read(0.1);
+  at.read(0.1, false);
   key("keyup", "ArrowRight");
-  const [x] = ahead(at.read(0.1).head!);
+  const [x] = ahead(at.read(0.1, false).head!);
   expect(x).toBeGreaterThan(0.1);
-  expect(ahead(at.read(1).head!)[0]).toBe(x!);
+  expect(ahead(at.read(1, false).head!)[0]).toBe(x!);
 });
 test("keys are the left stick, as far any way", () => {
   const { at, key } = page([1600, 800]);
   key("keydown", "KeyW");
-  expect(at.read(1).sample.sticks).toEqual([[0, 1], [0, 0]]);
+  expect(at.read(1, false).sample.sticks).toEqual([[0, 1], [0, 0]]);
   key("keydown", "KeyD");
-  const [[x, y]] = at.read(1).sample.sticks;
+  const [[x, y]] = at.read(1, false).sample.sticks;
   expect([x, y]).toEqual([Math.SQRT1_2, Math.SQRT1_2].map((v) => expect.closeTo(v)));
   key("keydown", "KeyA");
   key("keyup", "KeyW");
-  expect(at.read(1).sample.sticks[0]).toEqual([0, 0]);
+  expect(at.read(1, false).sample.sticks[0]).toEqual([0, 0]);
 });
 test("a locked mouse turns the head by itself", () => {
   const { at, point, move } = page([1600, 800]);
   point(1600, 0);
   at.lock();
   move(100, 0);
-  const { head, sample } = at.read(0);
+  const { head, sample } = at.read(0, false);
   // To the right, as the mouse goes, and what they point at is ahead.
   expect(ahead(head!)[0]).toBeGreaterThan(0.1);
   expect(sample.poses[1]).toEqual(head);
   at.free();
   move(100, 0);
-  expect(at.read(0).head).toEqual(head);
+  expect(at.read(0, false).head).toEqual(head);
 });
 test("a drag turns the head, and a press does not", () => {
   const { at, drag } = page([1600, 800]);
   drag([800, 400], [802, 400]);
   expect(at.dragged).toBe(false);
-  expect(ahead(at.read(0).head!)[0]).toBeCloseTo(0);
+  expect(ahead(at.read(0, false).head!)[0]).toBeCloseTo(0);
   // The picture goes along to the right, so they look left.
   drag([800, 400], [1000, 400]);
   expect(at.dragged).toBe(true);
-  expect(ahead(at.read(0).head!)[0]).toBeLessThan(-0.1);
+  expect(ahead(at.read(0, false).head!)[0]).toBeLessThan(-0.1);
+});
+test("a gamepad walks, looks and presses", () => {
+  const { at, key } = page([1600, 800]);
+  const pad = (axes: number[], ...held: number[]) => {
+    const buttons = Array.from({ length: 17 }, (_, i) => ({ pressed: held.includes(i) }));
+    const all = [null, { connected: true, mapping: "standard", axes, buttons }];
+    Object.defineProperty(navigator, "getGamepads", { value: () => all, configurable: true });
+  };
+  // Sticks that rest are never quite in the middle.
+  pad([0.05, -0.08, 0.1, 0]);
+  const rests = at.read(1, false);
+  expect(rests.sample.sticks[0].map(Math.abs)).toEqual([0, 0]);
+  expect(ahead(rests.head!)[0]).toBeCloseTo(0);
+  // Ahead and to the right, and never faster than all the way.
+  pad([0, -1, 1, 0], 0, 10);
+  const { head, sample } = at.read(0.1, false);
+  expect(sample.sticks[0][1]).toBeCloseTo(1);
+  expect(ahead(head!)[0]).toBeGreaterThan(0.1);
+  expect([sample.jump, sample.run, sample.face, sample.taskbar]).toEqual([true, true, false, false]);
+  key("keydown", "KeyW");
+  expect(at.read(0, false).sample.sticks[0][1]).toBeCloseTo(1);
+  // B closes the menu, and does not open it.
+  pad([0, 0, 0, 0], 1);
+  expect(at.read(0, false).sample.taskbar).toBe(false);
+  expect(at.read(0, true).sample.taskbar).toBe(true);
+  Reflect.deleteProperty(navigator, "getGamepads");
 });
 test("controllers come as hands", async () => {
   const pose = (x: number) => ({

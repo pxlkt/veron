@@ -280,7 +280,7 @@ function tick(time: number, xr?: XRFrame): void {
   else requestAnimationFrame(tick);
   const dt = Math.min((time - last) / 1000, LONGEST);
   last = time;
-  const hands = headset && xr ? headset.read(xr) : page.read(dt);
+  const hands = headset && xr ? headset.read(xr) : page.read(dt, s.theater.menu);
   step(time, dt, hands);
   const { walk } = s.theater.seat[0];
   const speed = walk && !walk.jumps() && !s.theater.menu ? walk.speed() : 0;
