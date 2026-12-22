@@ -73,7 +73,6 @@ pub(super) fn plan() -> Plan {
     let deck = Part {
         label: Some(("Deck", [0., 2.5])),
         screen: SCREEN,
-        level: false,
         stage: vec![[-w, RAIL], [w, RAIL], [w, -4.7], [-w, -4.7]],
         across: SCREEN.across(),
         area: [[-far; 2], [far, FRONT]],

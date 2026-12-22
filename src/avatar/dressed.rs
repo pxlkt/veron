@@ -13,7 +13,7 @@ use crate::vulkan::{Gpu, Shape, Skin, Wear, Worn};
 use anyhow::{Context, Result, ensure};
 use std::{
     collections::HashMap,
-    sync::{Arc, LazyLock, mpsc},
+    sync::{Arc, mpsc},
     time::Duration,
 };
 
@@ -102,12 +102,9 @@ impl Dressed {
 }
 /// What is in their hands while they use the taskbar.
 fn controllers(gpu: &Arc<Gpu>) -> Result<Wear> {
-    static MODEL: LazyLock<Arc<Model>> = LazyLock::new(|| {
-        let file = include_bytes!("../../assets/controllers.glb");
-        Arc::new(super::model::read(file).expect("the controllers' model"))
-    });
+    let model = &*super::hold::CONTROLLERS;
     let plain = Skin::plain(gpu)?;
-    let looks = MODEL.parts.iter().map(|part| {
+    let looks = model.parts.iter().map(|part| {
         let grey = match part.material.as_str() {
             "Shell" => 0.86,
             "Plate" => 0.13,
@@ -123,9 +120,9 @@ fn controllers(gpu: &Arc<Gpu>) -> Result<Wear> {
         };
         (plain.clone(), look)
     });
-    let whole: Vec<_> = MODEL.parts.iter().map(|_| None).collect();
-    let shape = Shape::new(gpu, &MODEL, &whole, &[true; 2])?;
-    Ok(Wear::new(MODEL.clone(), shape, looks.collect()))
+    let whole: Vec<_> = model.parts.iter().map(|_| None).collect();
+    let shape = Shape::new(gpu, model, &whole, &[true; 2])?;
+    Ok(Wear::new(model.clone(), shape, looks.collect()))
 }
 /// By the body's parts, the indices of the triangles these items leave of it,
 /// where they hide any. A triangle goes if its middle is on black.

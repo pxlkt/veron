@@ -27,7 +27,7 @@ fn every_seat_leaves_room_for_a_head_and_sees_the_whole_picture() {
             // In a bed it is on the pillows already.
             let slack = match room {
                 World::Cinema => 0.16,
-                _ if room.plan().parts[seat.part].level => 0.2,
+                _ if room.plan().parts[seat.part].bed() => 0.2,
                 _ => 0.33,
             };
             let rays: Vec<_> = rays

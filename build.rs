@@ -43,7 +43,11 @@ fn compile_codec(out: &std::path::Path) {
     // packaging/portable.sh links its own FFmpeg in, with what that needs.
     println!("cargo:rerun-if-env-changed=VERON_STATIC_FFMPEG");
     let own = std::env::var_os("VERON_STATIC_FFMPEG").is_some();
-    let libs = pkg(if own { &["--libs", "--static"] } else { &["--libs"] });
+    let libs = pkg(if own {
+        &["--libs", "--static"]
+    } else {
+        &["--libs"]
+    });
     let obj = out.join("codec.o");
     let lib = out.join("libveron_codec.a");
     let cc = std::env::var("CC").unwrap_or_else(|_| "cc".into());

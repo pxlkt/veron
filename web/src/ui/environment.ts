@@ -32,8 +32,6 @@ export interface Part {
   /** What it is called on the plan, and where that is written. */
   label: [string, Pair] | null;
   screen: Screen;
-  /** Whether it stays level when the desktop leans back. */
-  level: boolean;
   /** What stands under the screen. */
   stage: Pair[];
   /** The ends of the screen. One that is far away is drawn nearer. */
@@ -126,7 +124,7 @@ export class Clock {
       shade: s.shade,
       glow: lit ? s.theater.glowing : null,
       seconds,
-      frame: d.layout.frame(),
+      frame: d.layout.ground(),
     };
   }
 }

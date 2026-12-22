@@ -49,8 +49,8 @@ impl Backdrop<'_> {
             (spec.draw)(ink, self.sky)?;
         }
         let d = &r.desktop;
-        // The panorama is the world's, so glass looks from its frame.
-        let frame = d.layout.frame();
+        // The panorama stands on the ground, so glass looks from its frame.
+        let frame = d.layout.ground();
         let mut params = [0f32; 32];
         let mut pose = |offset: usize, m: Matrix, [w, h]: [f32; 2]| {
             let m = Pose(m).within(frame);

@@ -254,7 +254,7 @@ function row(c: Canvas, s: State, member: Member, host: boolean, [x, y, w, h]: R
 /** Where a seat's eyes are, or where someone stands without a room. */
 function stand(room: [World, Matrix] | null, d: Desktop, seat: number, beside: number): Matrix {
   if (room && seat < plan(room[0]).seats.length) return Pose(room[1]).then(seatFrame(room[0], seat));
-  return Pose(d.layout.frame()).translateLocal(beside * BESIDE, 0, 0);
+  return Pose(d.layout.ground()).translateLocal(beside * BESIDE, 0, 0);
 }
 /** The room and its place, while there is one. */
 export function place(d: Desktop): [World, Matrix] | null {

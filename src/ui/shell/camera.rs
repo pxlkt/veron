@@ -2,7 +2,7 @@
 //! stands in the room, where it is put by hand like any other, and shows what
 //! the camera sees: what is behind the window, or with `Act::Flip` who stands
 //! before it. As a drone it leaves the window and is flown with the sticks,
-//! which move nobody meanwhile.
+//! which move nobody meanwhile. Let go of, it stays where it has flown.
 //!
 //! What it sees is the scene without anything of the desktop's but the film
 //! (`Backend::filmed`), and with us in it. Everyone in the lobby sees where it
@@ -42,6 +42,8 @@ const PLAIN: usize = 1;
 /// How long there is to get ready, in seconds.
 const COUNT: u32 = 5;
 const NUMBER: f32 = 110.;
+/// The button in the picture's corner that has a drone back.
+const LAND: Rect = [FINDER[2] - 44., 8., 36., 36.];
 const FLASH: f32 = 0.4;
 /// A drone's meters and radians a second, how soon it has them, and how far
 /// from its window it goes.
@@ -68,7 +70,10 @@ pub enum Act {
     Timer,
     /// Look the other way. A drone turns to us.
     Flip,
+    /// Fly it, or leave it where it is.
     Drone,
+    /// Have the drone back in the window.
+    Land,
     Zoom(i32),
 }
 /// Away from its window, in the frame that the window stands in.
@@ -98,28 +103,37 @@ impl Drone {
     fn pose(&self) -> Matrix {
         Pose::aimed(self.at, self.aim[0], self.aim[1])
     }
-    /// The left stick moves it the way it looks and to the side, the right one
-    /// turns it, the slower the closer it has zoomed in.
-    fn fly(&mut self, [left, right]: [[f32; 2]; 2], zoom: f32, since: f32) {
+    /// The left stick moves it level, ahead and to the side. The right one
+    /// turns it round and moves it up and down, or tilts it with the trigger
+    /// held. It turns the slower the closer it has zoomed in.
+    fn fly(&mut self, push: Push, zoom: f32, since: f32) {
+        let Push { sticks, tilts } = push;
         let push = |v: f32| {
             let v = v.signum() * ((v.abs() - REST) / (1. - REST)).clamp(0., 1.);
             v * v.abs()
         };
         let k = 1. - (-since * EASE).exp();
         let toward = |v: &mut f32, to: f32| *v += (to - *v) * k;
-        let [side, back] = left.map(|v| push(v) * FLIES);
-        let pose = Pose(self.pose());
+        let [[side, back], [round, down]] = sticks.map(|s| s.map(push));
+        let (sinks, dips) = if tilts { (0., down) } else { (down, 0.) };
+        let (s, c) = self.aim[0].sin_cos();
+        let to = [side * c - back * s, -sinks, side * s + back * c];
         for i in 0..3 {
-            let to = pose.axis(0)[i] * side + pose.axis(2)[i] * back;
-            toward(&mut self.speed[i], to);
+            toward(&mut self.speed[i], to[i] * FLIES);
             self.at[i] += self.speed[i] * since
         }
-        let [round, down] = right.map(|v| push(v) * TURNS / zoom.max(1.));
-        toward(&mut self.turning[0], round);
-        toward(&mut self.turning[1], -down);
+        let turns = TURNS / zoom.max(1.);
+        toward(&mut self.turning[0], round * turns);
+        toward(&mut self.turning[1], -dips * turns);
         self.aim[0] = wrap(self.aim[0] + self.turning[0] * since);
         self.aim[1] = (self.aim[1] + self.turning[1] * since).clamp(-STEEP, STEEP)
     }
+}
+/// What flies it: both sticks, and whether the right one tilts it.
+#[derive(Clone, Copy, Default)]
+struct Push {
+    sticks: [[f32; 2]; 2],
+    tilts: bool,
 }
 pub struct State {
     /// Where the window stands, from `base`.
@@ -131,8 +145,13 @@ pub struct State {
     zoom: usize,
     closer: Tween,
     drone: Option<Drone>,
-    /// Both sticks, while they fly it.
-    push: [[f32; 2]; 2],
+    /// The sticks are the drone's.
+    steered: bool,
+    push: Push,
+    /// The right trigger went down for it, and is its own until it is let go.
+    trigger: bool,
+    /// Whether that was down the last time.
+    held: bool,
     /// Counting down since then, with this many numbers told.
     count: Option<(f32, u32)>,
     flash: Option<f32>,
@@ -151,7 +170,10 @@ impl Default for State {
             zoom: PLAIN,
             closer: Tween::at(ZOOMS[PLAIN]),
             drone: None,
-            push: [[0.; 2]; 2],
+            steered: false,
+            push: Push::default(),
+            trigger: false,
+            held: false,
             count: None,
             flash: None,
             request: false,
@@ -160,18 +182,21 @@ impl Default for State {
     }
 }
 impl State {
+    fn land(&mut self) {
+        (self.drone, self.steered) = (None, false)
+    }
     pub fn open(&self) -> bool {
         self.show.target() > 0.
     }
     /// Whether the sticks are its own.
     pub fn flies(&self) -> bool {
-        self.open() && self.drone.is_some()
+        self.open() && self.steered
     }
 }
 /// The frame it stands in: the room's, which a walk or a turn moves round us,
 /// or without one the desktop's.
 fn base(d: &Desktop) -> Pose {
-    Pose(lobby::frame(d).unwrap_or_else(|| d.layout.frame()))
+    Pose(lobby::frame(d).unwrap_or_else(|| d.layout.ground()))
 }
 fn room(d: &Desktop) -> Option<World> {
     lobby::frame(d).and(d.shell.theater.room().world)
@@ -195,7 +220,8 @@ fn place(d: &mut Desktop) {
     let room = room(d);
     let s = &mut d.shell.camera;
     s.at.snap(at);
-    (s.room, s.drone) = (room, None)
+    s.room = room;
+    s.land()
 }
 fn open(d: &mut Desktop) {
     let gone = d.shell.camera.show.value(d.now) == 0.;
@@ -209,7 +235,8 @@ fn open(d: &mut Desktop) {
 }
 fn close(d: &mut Desktop) {
     let s = &mut d.shell.camera;
-    (s.count, s.drone) = (None, None);
+    s.count = None;
+    s.land();
     s.show.toggle(d.now, false, QUICK, Ease::Out)
 }
 fn take(d: &mut Desktop) {
@@ -240,9 +267,16 @@ pub fn click(d: &mut Desktop, act: Act) {
             None => s.flip = !s.flip,
         },
         Act::Drone => {
-            let fresh = (s.drone.is_none()).then(|| Pose(eye(d)).within(base(d).0));
-            d.shell.camera.drone = fresh.map(Drone::new)
+            s.steered = !s.steered;
+            match &mut s.drone {
+                Some(drone) => (drone.speed, drone.turning) = ([0.; 3], [0.; 2]),
+                None => {
+                    let at = Pose(eye(d)).within(base(d).0);
+                    d.shell.camera.drone = Some(Drone::new(at))
+                }
+            }
         }
+        Act::Land => s.land(),
         Act::Zoom(by) => {
             s.zoom = s
                 .zoom
@@ -262,18 +296,36 @@ fn face(d: &mut Desktop) {
         drone.turning = [0.; 2]
     }
 }
-/// The sticks fly the drone, unless something else in front of the user or in
-/// a hand wants them. This is what is left for everything else.
+/// The sticks and the right trigger fly the drone, unless something else in
+/// front of the user or in a hand wants them. This is what is left for
+/// everything else.
 pub fn fly(d: &mut Desktop, mut sample: Sample) -> Sample {
+    // The trigger still presses what its laser is on.
+    let pressing = sample.poses[1].is_some_and(|ray| {
+        let mut there = d.frame.iter().filter(|s| !s.regions.is_empty());
+        there.any(|s| Placement::flat(s.pose, s.size).hit(ray).is_some())
+    });
     let s = &mut d.shell;
     let busy = s.holds()
         || s.radial.engaged
         || sample.radial.contains(&true)
         || sample.grips.contains(&true);
-    s.camera.push = [[0.; 2]; 2];
-    if s.camera.flies() && !busy {
-        s.camera.push = std::mem::take(&mut sample.sticks);
+    let flies = s.camera.flies() && !busy;
+    let c = &mut s.camera;
+    let held = sample.clicks[1];
+    c.trigger = held && (c.trigger || flies && !c.held && !pressing);
+    c.held = held;
+    c.push = Push::default();
+    if flies {
+        c.push = Push {
+            sticks: std::mem::take(&mut sample.sticks),
+            tilts: c.trigger,
+        };
         sample.scrolls()
+    }
+    if c.trigger {
+        sample.clicks[1] = false;
+        sample.buttons[crate::registry::Action::Click as usize] = sample.clicks[0]
     }
     sample
 }
@@ -296,7 +348,7 @@ pub fn update(d: &mut Desktop, since: f32) {
     }
     let s = &mut d.shell.camera;
     let zoom = s.closer.value(now);
-    if let Some(drone) = &mut s.drone {
+    if let Some(drone) = s.drone.as_mut().filter(|_| s.steered) {
         drone.fly(s.push, zoom, since);
         let from = Pose(s.at.at(now)).origin();
         let away: [f32; 3] = std::array::from_fn(|i| drone.at[i] - from[i]);
@@ -418,7 +470,7 @@ pub fn draw(d: &Desktop) -> Option<Spec> {
     c.hit([0., 0., w, h], 22., Btn::Camera(Act::Body));
     let mut x = FINDER[0];
     for (glyph, on, act) in [
-        (Glyph::Drone, s.drone.is_some(), Act::Drone),
+        (Glyph::Drone, s.steered, Act::Drone),
         (Glyph::Flip, s.flip && s.drone.is_none(), Act::Flip),
         (Glyph::Timer, s.count.is_some(), Act::Timer),
     ] {
@@ -476,9 +528,18 @@ pub fn extras(d: &Desktop) -> Vec<Spec> {
         c.fill(r, NUMBER / 2., [0.05, 0.03, 0.08, 0.5]);
         c.numeral(r, left.to_string(), NUMBER * 0.62)
     }
+    if s.drone.is_some() {
+        let land = Btn::Camera(Act::Land);
+        let lit = chrome::step(d.highlights.amount(Lit::Shell(land), now));
+        c.fill(LAND, LAND[3] / 2., [0.05, 0.03, 0.08, 0.6]);
+        c.fill(LAND, LAND[3] / 2., [1., 1., 1., lit as f64]);
+        c.glyph(Glyph::Close, LAND, 20., Ink::Bright);
+        c.hit(LAND, LAND[3] / 2., land)
+    }
     if !c.items.is_empty() {
         let mut spec = c.finish(OVER, place_on(stood(d), FINDER, 2. * FRONT), alpha);
         spec.material = Material::Plain;
+        settle(d, &mut spec);
         spec.solid = false;
         out.push(spec)
     }
@@ -618,7 +679,25 @@ mod tests {
         let put = within(&s);
         assert!(apart(put, at) > 0.3, "{}", apart(put, at));
         s.go(turn, 40);
+        s.go(Sample::default(), 60);
         assert!(apart(within(&s), put) < 1e-3);
+        // It turns and tilts as the hand does, and is left like that.
+        let mut hold = s.aim([210., 100.]);
+        s.go(hold, 2);
+        hold.grips[1] = true;
+        s.go(hold, 2);
+        let was = stood(&s.r.desktop);
+        let hand = Pose::aimed([0.; 3], 0.5, 0.4);
+        let hand =
+            Pose(hand).then(Pose([[0.8, -0.6, 0., 0.], [0.6, 0.8, 0., 0.], [0., 0., 1., 0.]]).0);
+        let grip = hold.poses[1].unwrap();
+        hold.poses[1] = Some(Pose(grip).then(hand));
+        s.go(hold, 90);
+        hold.grips[1] = false;
+        s.go(hold, 60);
+        let want = Pose(Pose(grip).then(hand)).then(Pose(was).within(grip));
+        let now = stood(&s.r.desktop);
+        assert!(apart(now, want) < 1e-2 && Pose(now).turn_to(want).1 < 1e-2);
         theater::exit(&mut s.r);
         s.go(Sample::default(), 200);
         assert!(!s.camera().open() && view(&s.r.desktop).is_none());
@@ -672,6 +751,11 @@ mod tests {
         s.press(Act::Drone);
         s.go(Sample::default(), 2);
         let (window, start) = (stood(&s.r.desktop), s.view().pose);
+        let within = |s: &Stage| {
+            let base = lobby::frame(&s.r.desktop).unwrap();
+            Pose(s.view().pose).within(base)
+        };
+        let (home, level) = (within(&s), Pose(start).origin()[1]);
         let mut sample = Sample {
             sticks: [[0., -1.], [1., 0.]],
             ..Default::default()
@@ -683,6 +767,25 @@ mod tests {
         assert!(apart(s.view().pose, start) > 1.);
         assert!(Pose(start).turn_to(s.view().pose).1 > 0.8);
         assert_eq!(flown(d), shown(d));
+        // Ahead is level, whichever way it looks. The right stick has it
+        // rise, and look up with the trigger held, which presses nothing.
+        let high = |s: &Stage| Pose(s.view().pose).origin()[1];
+        let up = |s: &Stage| -Pose(s.view().pose).axis(2)[1];
+        assert!((high(&s) - level).abs() < 1e-3);
+        let looked = up(&s);
+        let mut lift = Sample::default();
+        lift.sticks[1] = [0., -1.];
+        s.go(lift, 30);
+        s.go(Sample::default(), 60);
+        assert!(high(&s) > level + 0.3 && (up(&s) - looked).abs() < 1e-3);
+        let risen = high(&s);
+        lift.clicks[1] = true;
+        lift.buttons[0] = true;
+        let left = fly(&mut s.r.desktop, lift);
+        assert!(!left.buttons[0] && !left.clicks[1]);
+        s.go(lift, 20);
+        s.go(Sample::default(), 60);
+        assert!(up(&s) > looked + 0.2 && (high(&s) - risen).abs() < 1e-3);
         // It finds us from there.
         s.press(Act::Flip);
         let [ahead, aside] = s.seen();
@@ -702,9 +805,19 @@ mod tests {
         let world = room(&s.r.desktop).unwrap();
         assert!(y >= world.plan().ground.floor([x, z]) + LOW - 1e-3);
         assert!(apart(s.view().pose, stood(&s.r.desktop)) < FAR + 1.);
-        // Then it is back in its window.
+        // Let go of, it stays there, and the sticks are ours again.
         s.press(Act::Drone);
-        assert!(flown(&s.r.desktop).is_none() && apart(s.view().pose, start) < 1e-3)
+        s.go(Sample::default(), 60);
+        let left = within(&s);
+        let mut walk = Sample::default();
+        walk.sticks[0] = [0., -1.];
+        s.go(walk, 60);
+        assert!(s.r.desktop.shell.theater.stood());
+        assert!(apart(within(&s), left) < 1e-3);
+        assert!(flown(&s.r.desktop).is_some());
+        // Its other button has it back in its window.
+        s.press(Act::Land);
+        assert!(flown(&s.r.desktop).is_none() && apart(within(&s), home) < 1e-3)
     }
     #[test]
     fn its_buttons_are_pressed_with_a_laser_unless_a_panel_is_open() {

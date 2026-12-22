@@ -6,7 +6,8 @@
 //! from where the seat's eyes are.
 use super::{
     gait::Gait,
-    rig::{Arm, Chain, Leg, Rig, Shift, full},
+    hold::{self, Closed},
+    rig::{Arm, Chain, Grip, Leg, Rig, Shift, TALL, full},
     turn::*,
 };
 use crate::geom::{Matrix, Pose, dot};
@@ -142,14 +143,13 @@ pub struct Figure {
     sits: bool,
     /// How much of the way their hands have closed round the controllers.
     holds: f32,
+    /// How much each bone of each finger is curled.
+    curls: [Closed; 2],
     /// Where those are, how they are turned and how large they are.
     pub held: [Option<Held>; 2],
-    /// Whether whoever this is looks out of it. Then it has no head, and is
-    /// further back than its eyes the more they look down: nobody sees into
-    /// their own collar.
+    /// Whether whoever this is looks out of it. Then its head is not seen,
+    /// and all of it goes by where that is.
     pub own: bool,
-    /// How far ahead of where they would be its eyes are for that.
-    ahead: Point,
     face: Face,
     fresh: bool,
 }
@@ -175,22 +175,12 @@ struct Face {
 
 /// Arms never quite straighten.
 const STRAIGHT: f32 = 0.995;
-/// People's eyes are about this high. Someone in a smaller body reaches less
-/// far with it.
-const TALL: f32 = crate::environment::walk::STANDS;
-/// The middle of a controller's handle, out to its side, above and ahead of
-/// where the laser starts, and how thick that is.
-const HANDLE: Point = [0.0255, -0.02, -0.07];
-const THICK: f32 = 0.004;
-/// The laser goes where the fingers do, until they are closed round the
-/// controller: then it goes this much further up.
-const TILT: f32 = 0.45;
-/// Our own eyes are this far clear of our collar, and over our neck.
-const CLEAR: f32 = 0.09;
-const OVER: f32 = 0.1;
-/// How far they are curled at least, and how soon.
-const GRIP: [f32; 5] = [0.35, 0.42, 0.72, 0.74, 0.76];
+/// What lies in a hand is held with these fingers at least: this much of the
+/// way that they close round it. The other two do as they like.
+const KEEPS: [f32; 5] = [0., 0., 0.75, 0.8, 0.8];
+/// How soon hands close round the controllers, and how soon fingers curl.
 const CLOSES: f32 = 12.;
+const CURLS: f32 = 20.;
 /// Where elbows point: out, down and back.
 const ELBOW: Point = [0.35, -0.8, -0.45];
 /// How much the shoulder goes along with the arm.
@@ -205,9 +195,27 @@ const FLAT: f32 = 1.2;
 const SPREAD: [f32; 5] = [0.1, 0.12, 0.12, 0.14, 0.18];
 /// How far a relaxed finger is curled.
 pub const RELAXED: [f32; 5] = [0.15, 0.2, 0.25, 0.3, 0.35];
-/// How far each bone of a finger turns when it is curled, and of a thumb.
-const CURL: [f32; 3] = [1.25, 1.6, 1.1];
-const THUMB: [f32; 3] = [0.35, 0.5, 0.8];
+/// What fingers do whose controller only guesses at them, from what of it is
+/// touched and held: the thumb rests on it, the index finger on its trigger and
+/// the others hold it. Together those mean what they do in VRChat, so that who
+/// knows it there can wave, point and more here.
+pub fn gesture(curls: [f32; 5]) -> [f32; 5] {
+    let [thumb, index, middle, ..] = curls;
+    let (thumb, pulls) = (thumb > 0.5, index > 0.75);
+    match (middle > 0.5, index < 0.2) {
+        // A fist, or with the thumb off it a thumbs up.
+        (true, false) if !thumb => [0., 1., 1., 1., 1.],
+        (true, false) if pulls => [1.; 5],
+        // Pointing, or a finger gun.
+        (true, true) => [thumb as u8 as f32, 0., 1., 1., 1.],
+        // Victory, or an open hand.
+        (false, true) if thumb => [1., 0., 0., 1., 1.],
+        (false, true) => [0.; 5],
+        // Rock and roll.
+        (false, false) if thumb && pulls => [1., 0., 1., 1., 0.],
+        _ => curls,
+    }
+}
 /// A body turns once the head has gone this far round.
 const ROUND: f32 = 0.7;
 /// The hips go round with a leg that is ahead by this much, and the chest the
@@ -327,9 +335,9 @@ impl Figure {
             before: None,
             sits: false,
             holds: 0.,
+            curls: [[[0.; 3]; 5]; 2],
             held: [None; 2],
             own: false,
-            ahead: [0.; 3],
             fresh: true,
             face,
             rig,
@@ -401,7 +409,7 @@ impl Figure {
     /// Bones above their children keep what was chosen for them, and all
     /// others go along.
     fn show(&self, goal: &mut Posed, set: &mut [bool]) {
-        for (arm, side) in self.rig.arms.iter().zip([1., -1.]) {
+        for (i, (arm, side)) in self.rig.arms.iter().zip([1., -1.]).enumerate() {
             let Some(arm) = arm else { continue };
             let way = unit(self.rig.way(arm.upper, arm.lower));
             let down = unit([side * 0.54, -0.84, 0.04]);
@@ -411,22 +419,13 @@ impl Figure {
                 set[arm.upper] = true;
                 goal.follow(&self.rig, set)
             }
-            self.curl(arm, RELAXED, goal, set)
+            let curls = self.closes(i, RELAXED.map(|v| [v; 3]), RELAXED, 0.);
+            self.curl(arm, curls, goal, set)
         }
     }
     /// How large they are for someone as tall as people are.
     pub fn small(&self) -> f32 {
-        (self.rig.eyes[1] / TALL).clamp(0.2, 1.)
-    }
-    /// From the neck of someone upright to where they look out of themselves.
-    /// It goes with the trunk rather than the head, so that nobody sees into
-    /// their own collar, and their body stays where it is as they look around.
-    fn perch(&self, small: f32, seated: bool) -> Point {
-        let rig = &self.rig;
-        let [_, up, ahead] = sub(rig.eyes, rig.at(rig.head));
-        let over = OVER * small;
-        let up = if seated { over } else { up.max(over) };
-        [0., up, ahead.max(rig.front + CLEAR * small)]
+        super::rig::small(self.rig.eyes)
     }
     fn sit(&mut self, now: &Now, since: f32, goal: &mut Posed, set: &mut [bool]) {
         let rig = &self.rig;
@@ -476,19 +475,15 @@ impl Figure {
             self.yaw += past + (off - past) * (1. - (-since * soon).exp())
         }
         let body = about(UP, self.yaw);
-        let perch = self.own.then(|| self.perch(small, seated));
-        if let Some(perch) = perch {
-            head = sub(eyes, turn(body, perch))
-        }
-
         let hips = match now.stance {
             _ if rig.hips.is_none() => sub(head, turn(body, way)),
             Stance::Seated(rest) => {
                 let thick = [rig.seat, rig.back];
                 let hips;
-                if let Some(perch) = perch {
+                if self.own {
                     eyes = eyes.map(|v| v * small);
-                    [hips, head] = slouch(&rest, long, thigh, thick, perch, eyes)
+                    head = sub(eyes, turn(look, to_eyes));
+                    hips = slouch(&rest, long, thigh, thick, head)
                 } else {
                     // How far their head is from where it is as they lean back.
                     let leant = turn(about([1., 0., 0.], -rest.lean), to_eyes);
@@ -521,7 +516,6 @@ impl Figure {
             }
             then(between(unit(turn(body, way)), unit(sub(head, hips))), body)
         };
-        self.ahead = sub(eyes, add(head, turn(look, to_eyes), 1.));
         let (trunk, line) = (along(head, hips), sub(head, hips));
         let stretch = if long > 1e-3 { length(line) / long } else { 1. };
         let turned = then(back(trunk), look);
@@ -565,17 +559,7 @@ impl Figure {
                 let hand = now.hands[i].map(|m| {
                     let (at, turned) = placed(m);
                     let (eyes_then, _) = placed(now.head);
-                    // The palms face each other.
-                    let palm = frame(AHEAD, [-side, 0., 0.]);
-                    let tilt = then(about([1., 0., 0.], TILT * self.holds), palm);
-                    let hand = then(tilt, back(arm.palm));
-                    // The handle lies in the palm, where the fingers begin.
-                    let [along, deep] = arm.reach.map(|v| v / small);
-                    let wrist = add(
-                        [side * HANDLE[0], HANDLE[1], HANDLE[2]],
-                        turn(tilt, [deep + THICK, along, 0.]),
-                        -1.,
-                    );
+                    let (wrist, hand) = hold::wrist(arm, i, self.holds, small);
                     let far = sub(add(at, turn(turned, wrist), 1.), eyes_then);
                     self.held[i] = now.holds.then(|| Held {
                         at: turn(back(hand), wrist.map(|v| -v * small)),
@@ -590,14 +574,21 @@ impl Figure {
                 };
                 reach(rig, arm, side, hand, idle, chest, goal, set);
                 let lies = seated && hand.is_none();
-                let curls = if lies {
-                    SPREAD
+                let to = if lies { SPREAD } else { now.curls[i] };
+                let k = if self.fresh {
+                    1.
                 } else {
-                    let at_least = GRIP.map(|v| v * self.holds);
-                    std::array::from_fn(|f| now.curls[i][f].max(at_least[f]))
+                    1. - (-since * CURLS).exp()
                 };
-                let grip = rig.grips[i].filter(|g| self.held[i].is_none() || !full(g));
-                self.curl(arm, grip.unwrap_or(curls), goal, set)
+                let to = self.closes(i, arm.closed, to, self.holds);
+                for (curls, to) in self.curls[i]
+                    .as_flattened_mut()
+                    .iter_mut()
+                    .zip(to.as_flattened())
+                {
+                    *curls += (to - *curls) * k
+                }
+                self.curl(arm, self.curls[i], goal, set)
             }
         }
         if let Stance::Seated(rest) = now.stance
@@ -624,12 +615,27 @@ impl Figure {
         }
         goal.follow(&self.rig, set)
     }
-    fn curl(&self, arm: &Arm, curls: [f32; 5], goal: &mut Posed, set: &mut [bool]) {
+    /// How much each bone of a hand's fingers is curled that would be like
+    /// `curls` with nothing in it. It is `closed` this much round a controller.
+    fn closes(&self, hand: usize, closed: Closed, curls: [f32; 5], holds: f32) -> Closed {
+        let round = |closed: Closed, holds: f32| -> Closed {
+            std::array::from_fn(|f| {
+                let curl = curls[f].max(KEEPS[f] * holds).clamp(0., 1.);
+                closed[f].map(|most| curl * (1. + (most - 1.) * holds))
+            })
+        };
+        match self.rig.grips[hand] {
+            Some(Grip::Still(g)) if self.held[hand].is_none() || !full(&g) => g.map(|v| [v; 3]),
+            Some(Grip::Round(closed)) if self.held[hand].is_none() => round(closed, 1.),
+            _ => round(closed, holds),
+        }
+    }
+    fn curl(&self, arm: &Arm, curls: Closed, goal: &mut Posed, set: &mut [bool]) {
         for (i, finger) in arm.fingers.iter().enumerate() {
-            let most = if i == 0 { THUMB } else { CURL };
+            let most = hold::most(i);
             let mut by = NONE;
             for (k, &(bone, axis)) in finger.iter().enumerate() {
-                by = then(by, about(axis, most[k.min(2)] * curls[i].clamp(0., 1.)));
+                by = then(by, about(axis, most[k.min(2)] * curls[i][k.min(2)]));
                 let above = self.rig.bones[bone].above.unwrap_or(bone);
                 goal.at[bone] = goal.point(&self.rig, above, self.rig.at(bone));
                 goal.turns[bone] = then(goal.turns[arm.hand], by);
@@ -873,7 +879,7 @@ impl Figure {
                     return neck.map(|v| [0., 0., 0., v]);
                 }
                 let t = self.posed.turns[b];
-                let at = flip(sub(self.posed.at[b], turn(t, rest.at)));
+                let at = flip(sub(self.posed.at[b], turn(t, sub(rest.at, m.moved))));
                 let axis = |v| flip(turn(t, v));
                 let [x, y, z] = [axis([1., 0., 0.]), axis(UP), axis(AHEAD)];
                 std::array::from_fn(|i| [x[i], y[i], z[i], at[i]])
@@ -917,7 +923,7 @@ impl Figure {
     pub fn eyes(&self) -> Matrix {
         let head = self.rig.head;
         let at = self.posed.point(&self.rig, head, self.rig.eyes);
-        let at = flip(add(at, self.ahead, 1.));
+        let at = flip(at);
         let t = self.posed.turns[head];
         let axis = |v| flip(turn(t, v));
         let [x, y, z] = [axis([-1., 0., 0.]), axis(UP), axis([0., 0., -1.])];
@@ -950,29 +956,28 @@ fn seat(rest: &Rest, long: f32, thigh: f32, thick: [f32; 2], moved: Point) -> [P
     let ((s, c), (x, flat)) = (back.sin_cos(), aside.sin_cos());
     [hips, add(hips, [x, c * flat, -s * flat], far)]
 }
-/// The same for our own, whose eyes are where ours are, and `perch` from the
-/// neck. Where those are closer to the cushion than our back is long, we lie
-/// farther down in the seat.
-fn slouch(
-    rest: &Rest,
-    long: f32,
-    thigh: f32,
-    [below, behind]: [f32; 2],
-    perch: Point,
-    eyes: Point,
-) -> [Point; 2] {
+/// Where the hips of our own are, whose head has to be where ours is: they stay
+/// where the seat has them as far as their back lets them. Whoever is lower
+/// than that slides ahead, and whoever bends over far enough is behind it.
+fn slouch(rest: &Rest, long: f32, thigh: f32, [below, behind]: [f32; 2], head: Point) -> Point {
     let up = below - rest.cushion;
-    let slides = |neck: f32| (long * long - (up - neck).powi(2)).max(0.).sqrt();
-    // The more they lie, the more their chest is under their eyes, and their
-    // neck behind it.
-    let [_, over, ahead] = perch;
-    let lies = slides(-over) / long;
-    let (over, ahead) = (over + ahead * lies, ahead + over * lies);
-    let mut far = (slides(-over) - ahead).max(behind - rest.back);
-    if !rest.lying {
-        far = far.max(rest.front + SHIN - thigh)
-    }
-    [[0., up, far], sub(eyes, [0., over, ahead])]
+    let back = behind - rest.back;
+    let home = if rest.lying {
+        back
+    } else {
+        back.max(rest.front + SHIN - thigh)
+    };
+    let [least, most] = [SLUMPS, 1.].map(|k| {
+        let long = long * k;
+        (long * long - (head[1] - up).powi(2)).max(0.).sqrt()
+    });
+    let ahead = home - head[2];
+    let ahead = if ahead < 0. {
+        (least + 2. * ahead).max(ahead.min(-least))
+    } else {
+        ahead.max(least)
+    };
+    [0., up, (head[2] + ahead.clamp(-most, most)).max(back)]
 }
 fn place(leg: &Leg, bent: &Bent, from: Point, goal: &mut Posed, set: &mut [bool]) {
     let bones = [leg.upper, leg.lower, leg.foot];

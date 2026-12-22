@@ -7,6 +7,7 @@ pub mod dressed;
 pub mod figure;
 pub mod folder;
 pub mod gait;
+pub mod hold;
 pub mod model;
 pub mod photo;
 pub mod rig;

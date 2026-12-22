@@ -45,7 +45,6 @@ pub(super) fn living() -> Part {
     Part {
         label: Some(("Living Room", [-1.2, 9.6])),
         screen: TV,
-        level: false,
         stage: rect(-6.68, BAY, 0.27, 2.1),
         across: TV.across(),
         area: [[-far, FRONT], [DIVIDER, far]],
@@ -56,7 +55,6 @@ pub(super) fn bedroom() -> Part {
     Part {
         label: Some(("Bed", [BED, 7.7])),
         screen: canopy(),
-        level: true,
         stage: rect(BED, canopy().center[2], canopy().half[0], 0.18),
         across: canopy().across(),
         area: [[DIVIDER, FRONT], [far; 2]],
@@ -271,37 +269,21 @@ fn suite(b: &mut Builder, plan: &Plan) {
     for y in [0.85, 0.92] {
         b.block(Bronze, [BED, y, 10.68], [2.78, 0.02, 0.058]);
     }
-    // Each place has two pillows to lie on, one on the other, and one that
-    // leans on the headboard. Nobody has put them down quite straight.
-    for seat in plan.seats.iter().filter(|s| s.part == super::BED) {
+    let before = b.chairs.len();
+    for (range, pillow) in pillows(plan)
+        .iter()
+        .enumerate()
+        .map(|(i, p)| (i / LAID.len(), p))
+    {
         let start = b.indices.len() as u32;
-        let x = seat.eye[0];
-        let off = [0.05, -0.07, 0.04][seat.number as usize - 1];
-        let mut put = |at, size, swell, turned| pillow(b, Pillow, at, size, swell, turned);
-        put(
-            [x + off * 0.3, -0.255, 9.93],
-            [0.74, 0.56],
-            [0.135, 0.09],
-            [0.2, off],
-        );
-        put(
-            [x - off * 0.4, -0.075, 10.14],
-            [0.71, 0.52],
-            [0.13, 0.09],
-            [0.55, -off * 1.4],
-        );
-        put(
-            [x + off * 0.3, 0.13, 10.41],
-            [0.7, 0.48],
-            [0.11, 0.07],
-            [1.22, off * 0.8],
-        );
-        b.chairs.push(start..b.indices.len() as u32)
-    }
-    // Small ones between them.
-    for (side, m, turn) in [(-1., Jade, 0.16), (1., Clay, -0.12)] {
-        let at = [BED + side * 0.37, 0.13, 10.26];
-        pillow(b, m, at, [0.4, 0.38], [0.075, 0.06], [1.02, turn]);
+        pillow.put(b);
+        // Those of a place go with it.
+        let end = b.indices.len() as u32;
+        match b.chairs.get_mut(before + range) {
+            Some(all) => all.end = end,
+            None if range < 3 => b.chairs.push(start..end),
+            None => {}
+        }
     }
     duvet(b);
     for side in [-1., 1.] {
@@ -361,39 +343,154 @@ fn books(b: &mut Builder, x: f32, y: f32, z: f32) {
         );
     }
 }
-/// One pillow, its middle and its size, how far it swells to either side of
-/// its seam, and how far it is turned up from lying flat, then round.
+/// A pillow, or a side of one: how large it is, how far it swells to either
+/// side of its seam, and how it lies.
 #[cfg(test)]
-fn pillow(
-    b: &mut Builder,
+struct Cushion {
     m: Material,
-    [x, y, z]: Point,
-    [w, d]: [f32; 2],
+    at: Point,
+    size: [f32; 2],
     swell: [f32; 2],
-    [up, round]: [f32; 2],
-) {
-    let (s, c) = up.sin_cos();
-    let (sr, cr) = round.sin_cos();
-    for (side, swell) in [1., -1.].into_iter().zip(swell) {
-        b.surface(m, [16, 12], false, |i, j| {
-            // Finer toward the seam, where it curves most.
-            let near = |k: usize, n: f32| ((k as f32 / n - 0.5) * PI).sin();
-            let (u, v) = (near(i, 16.), side * near(j, 12.));
-            // Its corners stick out from sides that are drawn in.
-            let a = w / 2. * u * (1. - 0.055 * (1. - v * v));
-            let e = d / 2. * v * (1. - 0.075 * (1. - u * u));
-            let full = ((1. - u.powi(4)) * (1. - v.powi(4))).max(0.).sqrt();
-            let crease = 0.004 * (9. * u + 4. * v + 40. * x).sin() * (7. * v - 3. * u).cos();
-            let h = side * full * (swell + crease);
-            let back = e * c - h * s;
-            let at = [
-                x + a * cr + back * sr,
-                y + h * c + e * s,
-                z + back * cr - a * sr,
-            ];
-            (at, 1.)
-        })
+    /// How far it is turned up from lying flat, then round.
+    turned: [f32; 2],
+    /// Its corners, side by side. Where it lies on others it is pressed flat.
+    sides: [Vec<Point>; 2],
+}
+/// Corners across a side of a pillow and along it.
+#[cfg(test)]
+const WEAVE: [usize; 2] = [24, 18];
+#[cfg(test)]
+impl Cushion {
+    fn new(
+        m: Material,
+        at: Point,
+        size: [f32; 2],
+        swell: [f32; 2],
+        turned: [f32; 2],
+        under: &[Self],
+    ) -> Self {
+        let mut new = Self {
+            m,
+            at,
+            size,
+            swell,
+            turned,
+            sides: Default::default(),
+        };
+        new.sides = [1., -1.].map(|side| {
+            let all = (0..=WEAVE[1]).flat_map(|j| (0..=WEAVE[0]).map(move |i| [i, j]));
+            all.map(|[i, j]| {
+                // Finer toward the seam, where it curves most.
+                let near = |k: usize, n: usize| ((k as f32 / n as f32 - 0.5) * PI).sin();
+                let (u, v) = (near(i, WEAVE[0]), side * near(j, WEAVE[1]));
+                let crease =
+                    0.004 * (9. * u + 4. * v + 40. * at[0]).sin() * (7. * v - 3. * u).cos();
+                let swell = swell[(side < 0.) as usize] + crease;
+                let h = side * full(u, v) * swell;
+                let [a, e] = new.seam(u, v);
+                (under.iter()).fold(new.place([a, h, e]), |p, other| other.press(p, at))
+            })
+            .collect()
+        });
+        new
     }
+    /// Its corners stick out from sides that are drawn in.
+    fn seam(&self, u: f32, v: f32) -> [f32; 2] {
+        let [w, d] = self.size;
+        [
+            w / 2. * u * (1. - 0.055 * (1. - v * v)),
+            d / 2. * v * (1. - 0.075 * (1. - u * u)),
+        ]
+    }
+    fn place(&self, [a, h, e]: Point) -> Point {
+        let [[s, c], [sr, cr]] = self.turned.map(|t| [t.sin(), t.cos()]);
+        let back = e * c - h * s;
+        let [x, y, z] = self.at;
+        [
+            x + a * cr + back * sr,
+            y + h * c + e * s,
+            z + back * cr - a * sr,
+        ]
+    }
+    fn within(&self, p: Point) -> Point {
+        let [[s, c], [sr, cr]] = self.turned.map(|t| [t.sin(), t.cos()]);
+        let [x, y, z] = std::array::from_fn(|i| p[i] - self.at[i]);
+        let (a, back) = (x * cr - z * sr, x * sr + z * cr);
+        [a, y * c - back * s, y * s + back * c]
+    }
+    /// How far below its upper side and above its lower one a point is, by
+    /// how it lies in it.
+    fn depth(&self, p: Point) -> Option<[f32; 2]> {
+        let [a, h, e] = self.within(p);
+        let [w, d] = self.size;
+        let (mut u, mut v) = (2. * a / w, 2. * e / d);
+        for _ in 0..4 {
+            u = 2. * a / w / (1. - 0.055 * (1. - v * v).max(0.));
+            v = 2. * e / d / (1. - 0.075 * (1. - u * u).max(0.))
+        }
+        if u.abs() >= 1. || v.abs() >= 1. {
+            return None;
+        }
+        let [over, under] = self.swell.map(|s| full(u, v) * s);
+        (h < over && h > -under).then_some([over - h, h + under])
+    }
+    /// What is in it goes out to the side that this lies on.
+    fn press(&self, p: Point, middle: Point) -> Point {
+        const CLEAR: f32 = 0.007;
+        let Some([over, under]) = self.depth(p) else {
+            return p;
+        };
+        let [a, h, e] = self.within(p);
+        let upper = self.within(middle)[1] > 0.;
+        let h = if upper {
+            h + over + CLEAR
+        } else {
+            h - under - CLEAR
+        };
+        self.place([a, h, e])
+    }
+    fn put(&self, b: &mut Builder) {
+        for side in &self.sides {
+            b.surface(self.m, WEAVE, false, |i, j| {
+                (side[j * (WEAVE[0] + 1) + i], 1.)
+            })
+        }
+    }
+}
+#[cfg(test)]
+fn full(u: f32, v: f32) -> f32 {
+    ((1. - u.powi(4)) * (1. - v.powi(4))).max(0.).sqrt()
+}
+/// What each place has: one that stands against the headboard, one that lies
+/// flat, and one on that and against the other, for a head. Its height and how
+/// far back it is, its size, how it swells, how far it is turned up, and how
+/// much of how crooked that place's are it has.
+#[cfg(test)]
+type Laid = ([f32; 2], [f32; 2], [f32; 2], f32, f32);
+#[cfg(test)]
+const LAID: [Laid; 3] = [
+    ([-0.05, 10.4], [0.68, 0.6], [0.1, 0.06], 1.3, 0.5),
+    ([-0.292, 9.985], [0.68, 0.56], [0.12, 0.09], 0.04, 1.),
+    ([-0.065, 10.13], [0.67, 0.5], [0.12, 0.08], 0.5, -1.),
+];
+/// Place by place, then two small ones between them. Nobody has put them down
+/// quite straight.
+#[cfg(test)]
+fn pillows(plan: &Plan) -> Vec<Cushion> {
+    let mut all: Vec<Cushion> = vec![];
+    for seat in plan.seats.iter().filter(|s| s.part == super::BED) {
+        let off = [0.05, -0.06, 0.04][seat.number as usize - 1];
+        for ([y, z], size, swell, up, by) in LAID {
+            let at = [seat.eye[0] + off * by * 0.3, y, z];
+            all.push(Cushion::new(Pillow, at, size, swell, [up, off * by], &all))
+        }
+    }
+    for (side, m, turn) in [(-1., Jade, 0.16), (1., Clay, -0.12)] {
+        let at = [BED + side * 0.36, 0.235, 10.31];
+        let small = Cushion::new(m, at, [0.38, 0.36], [0.075, 0.055], [1.1, turn], &all);
+        all.push(small)
+    }
+    all
 }
 /// How the duvet lies: its top and half its width, the end at the pillows and
 /// the one at the foot, how it rolls over its edges and how far down it hangs.
@@ -1051,5 +1148,19 @@ fn media_wall(b: &mut Builder) {
             [-6.201, -0.62, BAY + i as f32 * 0.85],
             [0.035, 0.014, 0.213],
         );
+    }
+}
+#[test]
+fn pillows_lie_on_each_other_and_not_in_each_other() {
+    let all = pillows(&super::plan());
+    assert_eq!(all.len(), 11);
+    for (i, a) in all.iter().enumerate() {
+        for p in a.sides.iter().flatten() {
+            assert!(p[1] > -0.4 && p[2] < 10.52, "{i} is in the bed at {p:?}");
+            for (k, b) in all[..i].iter().enumerate() {
+                let deep = b.depth(*p).map(|d| d[0].min(d[1]));
+                assert!(deep.is_none(), "{i} is {deep:?} into {k} at {p:?}")
+            }
+        }
     }
 }

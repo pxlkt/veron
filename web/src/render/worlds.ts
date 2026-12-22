@@ -8,7 +8,6 @@ interface WorldInfo {
   readonly hasDaylight: boolean;
   readonly plan: {
     readonly parts: readonly {
-      readonly level: boolean;
       readonly screen: {
         readonly center: Three;
         readonly half: readonly [number, number];

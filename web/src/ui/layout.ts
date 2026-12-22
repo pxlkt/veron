@@ -71,6 +71,10 @@ export class Layout {
   frame(): Matrix {
     return this.stands().frame();
   }
+  /** The same without the lean: environments, rooms and whoever is in them stand in it. */
+  ground(): Matrix {
+    return this.stands().upright();
+  }
   stands(): Facing {
     return new Facing(this.center, this.heading, this.lean);
   }

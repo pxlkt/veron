@@ -252,18 +252,13 @@ export class Theater {
     return this.active() && !this.menu;
   }
   /** The room round the viewer, for a desktop that `stands` round them. It
-   *  leans back with the desktop, or stays level, as it does for whoever
-   *  walks. */
+   *  is level even when that leans back. */
   world(now: number, stands: Facing): Room | null {
     const amount = this.amount(now) * this.immersion.value(now);
     const [seat, blink] = this.seated(now);
-    const { seats, parts } = planOf(this.room);
-    if (parts[seats[seat.seat]!.part]!.level) stands.lean = { azimuth: 0, tilt: 0 };
     let viewer = seatFrame(this.room, seat.seat);
     if (seat.walk) {
       const { at } = seat.walk;
-      const { azimuth, tilt } = stands.lean;
-      stands.lean = { azimuth, tilt: tilt * (1 - seat.walk.risen()) };
       viewer = viewer.map(([a, b, c], i) => [a, b, c, at[i]!]) as Matrix;
     }
     const aside = this.aside.value(now);
@@ -274,7 +269,7 @@ export class Theater {
       part: this.film(now)[0],
       time: hasDaylight(this.room) ? this.daylight.value(now) : 0,
       amount,
-      frame: Pose(stands.frame()).then(Pose(viewer).inverse()),
+      frame: Pose(stands.upright()).then(Pose(viewer).inverse()),
       blink,
     };
   }
@@ -715,8 +710,8 @@ export function apply(r: Registry): void {
       if (a * immersion > 0.5) w.order = "Room";
       const amount = GLOW * a * t.spill.value(now) * (1 - hung.gone);
       if (amount > 0) {
-        // The environment and its halo stand in the world's frame.
-        const v = Pose(Pose(w.transform).within(l.frame())).origin();
+        // The environment and its halo stand on the ground.
+        const v = Pose(Pose(w.transform).within(l.ground())).origin();
         const distance = Math.hypot(v[0], v[2]);
         const height = (width * w.geometry[1]) / Math.max(w.geometry[0], 1);
         t.glowing = {

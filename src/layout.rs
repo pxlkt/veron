@@ -463,14 +463,17 @@ impl Facing {
     }
     /// The world's frame when it stands like this.
     pub fn frame(&self) -> Matrix {
-        let (s, c) = self.heading.sin_cos();
-        let [x, y, z] = self.center;
-        let upright = [[c, 0., -s, x], [0., 1., 0., y], [s, 0., c, z]];
         if self.lean.tilt == 0. {
-            return upright;
+            return self.upright();
         }
         let (s, c) = self.lean.azimuth.sin_cos();
-        Pose(upright).about(self.center, [c, 0., s], self.lean.tilt)
+        Pose(self.upright()).about(self.center, [c, 0., s], self.lean.tilt)
+    }
+    /// The same if it did not lean.
+    pub fn upright(&self) -> Matrix {
+        let (s, c) = self.heading.sin_cos();
+        let [x, y, z] = self.center;
+        [[c, 0., -s, x], [0., 1., 0., y], [s, 0., c, z]]
     }
 }
 /// A gaze this far above level begins to lean the world back, and one this
@@ -487,7 +490,7 @@ pub struct Layout {
     /// Where the user's eyes are meant to be: the world turns and leans
     /// about it.
     pub center: [f32; 3],
-    /// The way the world faces. Snap turns and facing the user change it.
+    /// The way the world faces. The stick and facing the user change it.
     pub heading: f32,
     pub lean: Lean,
     pub drag: Option<Drag>,
@@ -536,10 +539,24 @@ impl Layout {
     pub fn logical_size(&self, id: Id) -> Option<[i32; 2]> {
         self.sizes.get(&id).copied()
     }
+    /// Turn the world round someone's head: they see it go past, and are
+    /// where they were in it.
+    pub fn turn(&mut self, by: f32, [x, _, z]: [f32; 3]) {
+        let (s, c) = by.sin_cos();
+        let [a, y, b] = self.center;
+        let (a, b) = (a - x, b - z);
+        self.center = [x + a * c - b * s, y, z + a * s + b * c];
+        self.heading = crate::geom::wrap(self.heading + by)
+    }
     /// The world's frame: the center point, facing the heading, leaning.
-    /// The environment and the windows are fixed in it.
+    /// The windows and the taskbar are fixed in it.
     pub fn frame(&self) -> Matrix {
         self.stands().frame()
+    }
+    /// The same without the lean. Environments, rooms and whoever is in them
+    /// stand in it: the ground stays level however anyone lies.
+    pub fn ground(&self) -> Matrix {
+        self.stands().upright()
     }
     pub fn stands(&self) -> Facing {
         Facing {
@@ -2046,5 +2063,20 @@ mod tests {
         let out = dot(at.origin(), at.origin()).sqrt();
         assert!(-dot(at.origin(), at.axis(2)) / out > 0.8);
         clear(&l)
+    }
+    #[test]
+    fn who_turns_stays_where_they_were_in_it() {
+        let mut l = Layout::default();
+        (l.center, l.heading) = ([0.3, 1.1, -0.4], 2.9);
+        let head = Pose::aimed([0.7, 1.2, 0.5], 0.3, 0.1);
+        let was = Pose(head).within(l.frame());
+        for _ in 0..10 {
+            l.turn(0.1, Pose(head).origin())
+        }
+        let now = Pose(head).within(l.frame());
+        for i in 0..3 {
+            assert!((was[i][3] - now[i][3]).abs() < 1e-4)
+        }
+        assert!((l.heading - crate::geom::wrap(3.9)).abs() < 1e-4)
     }
 }

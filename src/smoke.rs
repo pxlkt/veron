@@ -1439,6 +1439,32 @@ fn the_world_through_each_eye() -> Result<()> {
         run(&mut app, &mut time, 1000)?;
         assert_eq!(minis(&app.server.registry), was);
     }
+    // Its other button puts a small window into the taskbar, and its app's
+    // icon has it back. The rest close up, and theater goes on.
+    let r = &mut app.server.registry;
+    r.command(registry::Command::Focus(Some(was[1])));
+    let place = |r: &registry::Registry, id| Pose(r.windows[&id].transform).origin();
+    let stood = was.iter().map(|&id| place(r, id)).collect::<Vec<_>>();
+    ui::shell::click(r, Btn::Minimize(was[1]));
+    assert_eq!(r.focused(), Some(screen));
+    run(&mut app, &mut time, 400)?;
+    look(&app, "putting-away", &eyes(-0.15, 1.3), &[])?;
+    run(&mut app, &mut time, 1000)?;
+    look(&app, "put-away", &eyes(-0.15, 1.3), &[])?;
+    let r = &mut app.server.registry;
+    assert!(r.windows[&was[1]].opacity == 0. && !r.reachable(was[1]));
+    assert!(place(r, was[0])[0] > stood[0][0] + 0.2 && place(r, was[2])[0] < stood[2][0] - 0.2);
+    ui::shell::theater::pull(r, &[was[1]]);
+    run(&mut app, &mut time, 1400)?;
+    let r = &mut app.server.registry;
+    assert!(r.windows[&was[1]].opacity > 0.99 && r.focused() == Some(was[1]));
+    for (&id, stood) in was.iter().zip(stood) {
+        let far = Pose(r.windows[&id].transform).origin();
+        assert!((0..3).all(|i| (far[i] - stood[i]).abs() < 1e-3));
+    }
+    // One that is minimized as theater ends is so on the desktop.
+    ui::shell::click(r, Btn::Minimize(was[1]));
+    run(&mut app, &mut time, 1000)?;
     // Leaving theater, the pulled window flies back to its spot at its
     // own size, and the windows opened in theater find a place there.
     ui::shell::theater::exit(&mut app.server.registry);
@@ -1451,13 +1477,18 @@ fn the_world_through_each_eye() -> Result<()> {
         .map(|&id| (id, sizes.get(&id).copied().unwrap_or(layout::DEFAULT)))
         .collect();
     wait_sizes(&mut app, &mut time, &restored)?;
-    let r = &app.server.registry;
+    let r = &mut app.server.registry;
     assert!(r.desktop.shell.theater.mini.is_empty());
+    let tiled = |r: &registry::Registry, id| r.desktop.layout.tiles().iter().any(|t| t.id == id);
+    assert!(r.windows[&was[1]].minimized && !tiled(r, was[1]));
+    r.minimize(was[1], false);
+    run(&mut app, &mut time, 1000)?;
+    let r = &app.server.registry;
     for id in r.windows.keys() {
         let size = r.windows[id].geometry.size;
         let own = sizes.get(id).copied().unwrap_or(layout::DEFAULT);
         assert_eq!([size.w, size.h], own, "{id}");
-        assert!(r.desktop.layout.tiles().iter().any(|t| t.id == *id));
+        assert!(tiled(r, *id));
     }
     assert!(above(r, low) > 0.);
     assert!((r.windows[&low].scale - 1.).abs() < 1e-3);
@@ -1874,7 +1905,7 @@ fn a_reclining_viewer_can_use_the_panel_and_click_the_picture() -> Result<()> {
     r.desktop.shell.head = Some(head);
     let place = World::Penthouse;
     ui::shell::click(r, Btn::Scene(ui::shell::theater::Scene::Room(place)));
-    let bed = |seat: &usize| place.plan().parts[place.plan().seats[*seat].part].level;
+    let bed = |seat: &usize| place.plan().parts[place.plan().seats[*seat].part].bed();
     ui::shell::click(r, Btn::Seat((0..9).find(bed).unwrap()));
     ui::shell::click(r, Btn::Recenter);
     for _ in 0..150 {
@@ -3462,7 +3493,7 @@ fn a_camera_takes_pictures_of_everyone_here() -> Result<()> {
     press(&mut app, Act::Zoom(1));
     press(&mut app, Act::Drone);
     go(&mut app, 95, [[0.75, 1.], [0.; 2]])?;
-    go(&mut app, 40, [[0.; 2], [0., 0.5]])?;
+    go(&mut app, 40, [[0.; 2], [0., -0.4]])?;
     go(&mut app, 30, still)?;
     press(&mut app, Act::Flip);
     go(&mut app, 20, still)?;

@@ -32,6 +32,8 @@ pub struct Sample {
     /// How far each hand's fingers are curled, from the thumb on, where the
     /// controller can tell.
     pub curls: [Option<[f32; 5]>; 2],
+    /// Whether it feels each of them, rather than guess from what is held.
+    pub feels: [bool; 2],
     pub grips: [bool; 2],
     /// Each hand's trigger.
     pub clicks: [bool; 2],
@@ -285,6 +287,12 @@ impl Actions {
         }
         Ok(Some(bones.flFingerCurl.map(|v| v.clamp(0., 1.))))
     }
+    fn feels(&self, hand: usize) -> bool {
+        let mut level = EVRSkeletalTrackingLevel_VRSkeletalTracking_Estimated;
+        let get = self.api.GetSkeletalTrackingLevel;
+        get.is_some_and(|get| unsafe { get(self.fingers[hand], &mut level) } == 0)
+            && level != EVRSkeletalTrackingLevel_VRSkeletalTracking_Estimated
+    }
     /// The pose actions of the left and right hand.
     pub fn aims(&self) -> [u64; 2] {
         [self.handles[0], self.handles[1]]
@@ -355,6 +363,7 @@ impl Actions {
             let [x, y] = self.analog(self.handles[2], Some(hand))?;
             sample.sticks[hand] = [x, -y];
             // Hands work without them, whatever SteamVR has against it.
+            sample.feels[hand] = self.feels(hand);
             sample.curls[hand] = self.curls(hand).unwrap_or_default()
         }
         sample.scrolls();

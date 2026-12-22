@@ -162,15 +162,18 @@ pub struct Part {
     /// is all one part has no name for it.
     pub label: Option<(&'static str, [f32; 2])>,
     pub screen: Screen,
-    /// Whether it stays level when the desktop leans back. In bed the screen
-    /// is overhead, and it is the viewer who looks up.
-    pub level: bool,
     /// What stands under the screen.
     pub stage: Vec<[f32; 2]>,
     /// The ends of the screen. One that is far away is drawn nearer, so that
     /// the seats stay large enough to press.
     pub across: [[f32; 2]; 2],
     pub area: Area,
+}
+#[cfg(test)]
+impl Part {
+    pub fn bed(&self) -> bool {
+        self.label.is_some_and(|(name, _)| name == "Bed")
+    }
 }
 /// All there is of a world that has one part.
 const ALL: Area = [[-1e4; 2], [1e4; 2]];
@@ -471,7 +474,7 @@ mod tests {
                 let points: Vec<_> = chair.iter().map(corner).collect();
                 // The chair stands where its seat is drawn, as large. Pillows
                 // lie as they fell, a little over the edges of a place in bed.
-                let slack = if plan.parts[seat.part].level {
+                let slack = if plan.parts[seat.part].bed() {
                     0.1
                 } else {
                     0.02

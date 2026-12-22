@@ -12,8 +12,9 @@ const HEIGHT: f32 = 40.;
 /// The round buttons at its right end, and the room around them.
 const BUTTON: f32 = 32.;
 const INSET: f32 = (HEIGHT - BUTTON) / 2.;
-/// The caption floats this far above the taskbar, or above a toast.
-const GAP: f32 = 0.02;
+/// The caption is this far above the taskbar, before the windows that stand
+/// there in theater, or this far above a toast.
+const GAP: f32 = 0.008;
 const RISE: f32 = 0.03;
 /// Characters typed per frame: faster than speech, gentle on the client.
 const TYPING: usize = 6;
@@ -134,11 +135,9 @@ pub fn update(r: &mut Registry) {
         s.voice.listening = listening
     }
     s.voice.show.toggle(now, on, QUICK, Ease::Out);
-    let room = s.open.is_none() && !s.theater.open;
     let wanted = on || aimed || s.voice.repeat.is_some();
-    s.voice
-        .caption
-        .toggle(now, wanted && room, QUICK, Ease::Out);
+    let wanted = wanted && s.open.is_none();
+    s.voice.caption.toggle(now, wanted, QUICK, Ease::Out);
     for c in s.dictation.keys(TYPING) {
         keyboard::type_char(r, c)
     }

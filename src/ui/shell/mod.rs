@@ -54,8 +54,12 @@ const PANEL_RISE: f32 = 0.06;
 /// Panels float just behind the taskbar and this far above its top edge.
 const PANEL_BEHIND: f32 = 0.035;
 const PANEL_GAP: f32 = 0.045;
-const TURN: f32 = std::f32::consts::FRAC_PI_6;
-const TURN_TIME: f32 = 0.15;
+const TURNS: f32 = 2.2;
+/// How soon it turns that fast.
+const SPINS: f32 = 12.;
+/// The stick turns past the first of these to the side, and is at rest below
+/// the other.
+const PUSH: [f32; 2] = [0.5, 0.3];
 /// Holding the face button this long brings the desktop round.
 const FACE_HOLD: f32 = 0.5;
 
@@ -192,6 +196,8 @@ pub enum Btn {
     Close(Id),
     /// This small window and theater's screen trade places.
     Swap(Id),
+    /// It goes into its icon on the taskbar.
+    Minimize(Id),
     /// Show this window to the app that asks for one.
     Pick(share::What),
     /// Show it none.
@@ -214,14 +220,18 @@ impl Btn {
         )
     }
 }
-/// Snap turns and facing the user move the world and everything in it;
-/// both ease.
+/// Turning and facing the user move the world and everything in it; both ease.
 #[derive(Default)]
 struct View {
     heading: Option<Tween>,
     center: Option<[Tween; 3]>,
     /// Azimuth and tilt of the lean.
     lean: Option<[Tween; 2]>,
+    /// How much the stick turns the user now, to the right, and how fast they
+    /// turn from it.
+    turns: f32,
+    spin: f32,
+    /// The stick does something else until it rests.
     latched: bool,
     /// When the face button went down, until it has acted or come up.
     facing: Option<f32>,
@@ -433,6 +443,17 @@ pub fn update(r: &mut Registry, time: u32) {
             view.heading = None
         }
     }
+    view.spin += (view.turns * TURNS - view.spin) * (1. - (-since * SPINS).exp());
+    if view.turns == 0. && view.spin.abs() < 0.01 {
+        view.spin = 0.
+    }
+    if view.spin != 0. {
+        // The world turns the other way, round whoever looks at it.
+        view.heading = None;
+        let head = d.layout.head.filter(|_| view.center.is_none());
+        let round = head.map_or(d.layout.center, |h| Pose(h).origin());
+        d.layout.turn(-view.spin * since, round)
+    }
     if let Some(center) = view.center {
         d.layout.center = center.map(|t| t.value(now));
         if center.iter().all(|t| t.settled(now)) {
@@ -623,11 +644,14 @@ pub(crate) fn click(r: &mut Registry, b: Btn) {
                         elsewhere::launch(s, now, &app)
                     }
                 }
-                // In theater an app already open comes down beside the
-                // screen rather than minimizing.
-                Some(taskbar::Press::Show(ids) | taskbar::Press::Minimize(ids))
-                    if r.desktop.shell.theater.active() =>
-                {
+                // In theater its windows come down beside the screen, or go
+                // from there. What is on the screen stays on it.
+                Some(taskbar::Press::Minimize(ids)) if r.desktop.shell.theater.active() => {
+                    if !theater::put_away(r, &ids) {
+                        theater::pull(r, &ids)
+                    }
+                }
+                Some(taskbar::Press::Show(ids)) if r.desktop.shell.theater.active() => {
                     theater::pull(r, &ids)
                 }
                 Some(taskbar::Press::Show(ids)) => {
@@ -724,6 +748,9 @@ pub(crate) fn click(r: &mut Registry, b: Btn) {
         Btn::Unshare(id) => share::stop(s, id),
         Btn::Close(id) => r.command(Command::Close(id)),
         Btn::Swap(id) => theater::swap(r, id),
+        Btn::Minimize(id) => {
+            theater::put_away(r, &[id]);
+        }
         Btn::PutAway => keyboard::put_away(&mut r.desktop),
         Btn::Grip | Btn::Surface(_) | Btn::Apart => {}
     }
@@ -846,7 +873,7 @@ pub fn shortcuts(router: &Router, r: &mut Registry, sample: &Sample, clients: [O
     let d = &mut r.desktop;
     let s = &mut d.shell;
     let [x, y] = sample.scroll;
-    if x.abs() < 0.3 {
+    if x.abs() < PUSH[1] {
         s.view.latched = false
     } else if radial {
         s.view.latched = true
@@ -862,7 +889,7 @@ pub fn shortcuts(router: &Router, r: &mut Registry, sample: &Sample, clients: [O
             false => [x, 0.],
         };
         s.launcher.games.stick(d.now, push);
-        s.view.latched |= x.abs() >= 0.3
+        s.view.latched |= x.abs() >= PUSH[1]
     }
     if s.open == Some(Panel::Launcher) && !games && y.abs() > x.abs() {
         s.launcher.stick(d.now, y)
@@ -874,27 +901,21 @@ pub fn shortcuts(router: &Router, r: &mut Registry, sample: &Sample, clients: [O
     if s.open == Some(Panel::Dressing) {
         let push = if radial { [0., 0.] } else { [x, y] };
         s.dressing.stick(d.now, push);
-        s.view.latched |= x.abs() >= 0.3
+        s.view.latched |= x.abs() >= PUSH[1]
     }
     let up = s.open == Some(Panel::Activity) && !radial && y.abs() > x.abs();
     s.activity.stick(d.now, if up { y } else { 0. });
     // A scroll that drifts sideways is not a turn. What is held stays with
     // the hand while the world turns under it, which is how it is put to
     // the side facing the user.
-    if x.abs() > 0.7 && x.abs() > y.abs() && !s.view.latched {
-        s.view.latched = true;
-        // Turn the world opposite to the requested view rotation.
-        let from = d.layout.heading;
-        let target = s.view.heading.map_or(from, |t| t.target());
-        let mut turn = Tween::at(from);
-        turn.set(
-            d.now,
-            from + wrap(target - from) - x.signum() * TURN,
-            TURN_TIME,
-            Ease::Out,
-        );
-        s.view.heading = Some(turn)
-    }
+    let begins = x.abs() > PUSH[0] && x.abs() > y.abs();
+    let turns = x.abs() > PUSH[1] && !s.view.latched && (begins || s.view.turns != 0.);
+    let far = ((x.abs() - PUSH[1]) / (1. - PUSH[1])).clamp(0., 1.);
+    s.view.turns = if turns {
+        x.signum() * far.powf(1.5)
+    } else {
+        0.
+    };
     if pressed(crate::registry::Action::Taskbar) && s.theater.active() {
         if let Some(ray) = sample.poses[0] {
             d.cues.push((Cue::Press, 0, ray))
@@ -1111,6 +1132,18 @@ mod tests {
         // Shift, h, i, space, y, o.
         assert_eq!(keys, [42, 35, 23, keyboard::SPACE, 21, 24]);
         assert!(voice::caption(&r.desktop).is_some());
+        // In theater it is there too, and gives way to a panel.
+        r.desktop.shell.theater.begin(0.4, 1);
+        r.desktop.shell.theater.menu = true;
+        update(&mut r, 800);
+        assert!(voice::caption(&r.desktop).is_some());
+        click(&mut r, Btn::Open(Panel::Theater));
+        for time in [810, 1100] {
+            update(&mut r, time)
+        }
+        assert!(voice::caption(&r.desktop).is_none());
+        click(&mut r, Btn::Open(Panel::Theater));
+        r.desktop.shell.theater = Default::default();
         // A failure turns it off and is told as a notice.
         r.desktop.shell.dictation.session.phase = Default::default();
         voice::toggle(&mut r.desktop);
@@ -1501,7 +1534,7 @@ mod tests {
         use crate::registry::Action;
         let mut r = Registry::default();
         let mut router = Router::default();
-        let mut sample = Sample::default();
+        let (mut sample, mut time) = (Sample::default(), 0);
         sample.scroll[0] = 1.;
         sample.buttons[Action::Voice as usize] = true;
         sample.buttons[Action::Radial as usize] = true;
@@ -1509,30 +1542,36 @@ mod tests {
         // A is dictation, which says so when it cannot run.
         assert!(r.desktop.shell.dictation.session.problem.take().is_some());
         assert!(!r.desktop.shell.theater.menu);
-        update(&mut r, 75);
-        let angle = r.desktop.layout.heading;
-        assert!(angle < 0. && angle > -TURN);
-        update(&mut r, 160);
-        router.deliver(&mut r, &sample, 160, [None; 2]);
-        update(&mut r, 400);
-        assert!((r.desktop.layout.heading + TURN).abs() < 1e-5);
+        // It turns for as long as the stick is held, and no longer.
+        let mut run = |r: &mut Registry, router: &mut Router, sample: &Sample, frames| {
+            for _ in 0..frames {
+                time += 10;
+                router.deliver(r, sample, time, [None; 2]);
+                update(r, time)
+            }
+            r.desktop.layout.heading
+        };
+        let one = run(&mut r, &mut router, &sample, 50);
+        let two = run(&mut r, &mut router, &sample, 50);
+        assert!(one < -0.5, "{one}");
+        assert!((two - one + TURNS * 0.5).abs() < 0.02, "{one} {two}");
         // Holding A does not toggle again.
         assert!(r.desktop.shell.dictation.session.problem.is_none());
         sample.scroll[0] = 0.;
-        router.deliver(&mut r, &sample, 400, [None; 2]);
-        r.desktop.shell.theater.begin(0.4, 123);
+        let rest = run(&mut r, &mut router, &sample, 100);
+        assert!((rest - two).abs() < 0.3);
+        assert_eq!(run(&mut r, &mut router, &sample, 10), rest);
+        let now = r.desktop.now;
+        r.desktop.shell.theater.begin(now, 123);
         sample.scroll[0] = -1.;
         sample.buttons[Action::Taskbar as usize] = true;
-        router.deliver(&mut r, &sample, 401, [None; 2]);
+        assert!(run(&mut r, &mut router, &sample, 20) > rest + 0.2);
         assert!(r.desktop.shell.theater.menu);
-        update(&mut r, 600);
-        assert!(r.desktop.layout.heading.abs() < 1e-5);
         // Scrolling with a little sideways drift does not turn.
         sample.scroll = [0., 0.];
-        router.deliver(&mut r, &sample, 601, [None; 2]);
+        let rest = run(&mut r, &mut router, &sample, 100);
         sample.scroll = [0.75, 0.9];
-        router.deliver(&mut r, &sample, 602, [None; 2]);
-        assert!(r.desktop.shell.view.heading.is_none())
+        assert_eq!(run(&mut r, &mut router, &sample, 20), rest)
     }
     #[test]
     fn the_stick_picks_games_and_does_not_turn_the_world() {
@@ -1553,7 +1592,6 @@ mod tests {
         // Closing the launcher with the stick still held turns nothing.
         click(&mut r, Btn::Open(Panel::Launcher));
         frames(&mut r, &mut router, &sample, &mut time, 5);
-        assert!(r.desktop.shell.view.heading.is_none());
         assert_eq!(r.desktop.layout.heading, 0.);
     }
     #[test]

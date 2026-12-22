@@ -81,7 +81,6 @@ pub(super) fn plan() -> Plan {
         parts: vec![Part {
             label: None,
             screen: SCREEN,
-            level: false,
             stage: vec![
                 [-w, NEARER],
                 [w, NEARER],

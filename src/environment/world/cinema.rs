@@ -113,7 +113,6 @@ pub(super) fn plan() -> Plan {
         parts: vec![Part {
             label: None,
             screen: SCREEN,
-            level: false,
             stage: vec![[-half, back], [half, back], [half, lip], [-half, lip]],
             across: SCREEN.across(),
             area: ALL,

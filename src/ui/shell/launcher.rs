@@ -36,9 +36,11 @@ const SWIPE_TURN: f32 = 0.2;
 const OVERDRAG: f32 = 0.25;
 /// A page turn slides over this long.
 const SLIDE: f32 = 0.38;
-/// The stick turns a page past this deflection and re-arms below `REST`.
+/// The stick turns a page past this deflection, and another each `REPEAT`
+/// while it is held, and from rest below `REST`.
 const FLICK: f32 = 0.7;
 const REST: f32 = 0.3;
+const REPEAT: f32 = 0.45;
 #[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(test, derive(serde::Serialize))]
 pub enum Tab {
@@ -56,8 +58,8 @@ pub struct State {
     /// follows the hand directly while a swipe is held.
     slide: Tween,
     swipe: Option<Swipe>,
-    /// The stick has turned a page and waits to come back to rest.
-    flicked: bool,
+    /// When the stick turns the next page, while it is held.
+    next: Option<f32>,
     pub query: String,
     /// The search field is focused and shows its own keys.
     pub search: bool,
@@ -136,9 +138,9 @@ impl State {
     /// The page the stick asks for: down for the next, up for the previous.
     pub fn stick(&mut self, now: f32, y: f32) {
         if y.abs() < REST {
-            self.flicked = false
-        } else if y.abs() > FLICK && !self.flicked {
-            self.flicked = true;
+            self.next = None
+        } else if y.abs() > FLICK && self.next.is_none_or(|at| now >= at) {
+            self.next = Some(now + REPEAT);
             self.turn(now, y.signum() as i32)
         }
     }
@@ -279,6 +281,18 @@ pub fn draw(d: &Desktop, a: f32) -> Spec {
         c.text(r, label, 13.);
         c.hit(r, 9., Btn::Launcher(tab))
     }
+    // To join friends there need not be anything on yet.
+    let [x, w] = [SIDE + GRID_WIDTH - 148., 148.];
+    let together = [x, 0., w, 36.];
+    c.fill(together, BUTTON_RADIUS, GLASS);
+    c.glyph(Glyph::Group, [x + 12., 0., 20., 36.], 20., Ink::Bright);
+    c.line(
+        [x + 40., 0., w - 44., 36.],
+        "Watch together",
+        13.,
+        Ink::Bright,
+    );
+    c.hit(together, BUTTON_RADIUS, Btn::Open(Panel::Lobby));
     if state.tab == Tab::Games {
         games::draw(&mut c, &state.games, d.now);
         return c.finish(Panel::Launcher.key(), pose(d), a);
@@ -375,7 +389,7 @@ mod tests {
         }
     }
     #[test]
-    fn the_stick_turns_one_page_per_flick_and_the_pages_slide() {
+    fn the_stick_turns_pages_and_they_slide() {
         let mut s = launcher(45);
         assert_eq!(s.pages(), 3);
         s.stick(0., 0.9);
@@ -393,6 +407,11 @@ mod tests {
         s.stick(1.4, 0.);
         s.stick(1.5, -0.8);
         assert_eq!(s.page, 1);
+        // Held, it goes on.
+        s.stick(1.6, -0.8);
+        assert_eq!(s.page, 1);
+        s.stick(2., -0.8);
+        assert_eq!(s.page, 0);
         // Search results start over on their first page.
         s.edit(Btn::Key('4'));
         assert_eq!((s.page, s.pages()), (0, 1));

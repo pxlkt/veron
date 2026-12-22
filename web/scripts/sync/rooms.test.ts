@@ -24,7 +24,6 @@ describe("sync/rooms", () => {
       expect(w.plan.home).toBeLessThan(w.plan.seats.length);
       expect(w.plan.ground.floors.length).toBeGreaterThanOrEqual(1);
       for (const p of w.plan.parts) {
-        expect(typeof p.level).toBe("boolean");
         expect(p.stage.length).toBeGreaterThanOrEqual(4);
         expect(p.across).toHaveLength(2);
         expect(p.screen.center).toHaveLength(3);

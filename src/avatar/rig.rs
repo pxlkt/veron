@@ -2,10 +2,11 @@
 //! worn, as one skeleton, and what avatar.json says of them by their number.
 use super::{
     folder::{Change, Cover, Folder, Item, Limbs, Look, Spring, Thick},
+    hold::{self, Closed},
     model::{Bone, Model},
-    turn::{Point, Turn, about, add, frame, length, nearest, sub, then, unit},
+    turn::{Point, Turn, about, add, back, frame, length, nearest, sub, then, turn, unit},
 };
-use crate::geom::{cross, dot};
+use crate::geom::cross;
 use anyhow::{Context, Result, ensure};
 use std::{
     collections::{BTreeMap, HashMap},
@@ -19,13 +20,10 @@ pub struct Rig {
     pub eyes: Point,
     /// How far the body goes on over its eyes.
     pub top: f32,
-    /// How far their neck, chest and what is on them are ahead of the bone of
-    /// the head.
-    pub front: f32,
     pub head: usize,
     /// Which bones are the head and what goes with it.
     pub crown: Vec<bool>,
-    /// The same for their lower arms.
+    /// The same for all of them above the waist, arms and all.
     pub near: Vec<bool>,
     /// From the hips up to the neck, those of them there are.
     pub trunk: Vec<usize>,
@@ -44,7 +42,22 @@ pub struct Rig {
     /// How far the top of a thigh is from its middle.
     pub thigh: f32,
     /// How the fingers of each hand hold something they have on.
-    pub grips: [Option<[f32; 5]>; 2],
+    pub grips: [Option<Grip>; 2],
+}
+#[derive(Clone, Copy, Debug)]
+pub enum Grip {
+    /// Curled like this, whatever the fingers do.
+    Still([f32; 5]),
+    /// They close round it this far, and no further.
+    Round(Closed),
+}
+/// People's eyes are about this high. Someone in a smaller body reaches less
+/// far with it.
+pub const TALL: f32 = crate::environment::walk::STANDS;
+/// How large someone is whose eyes are this high, for one as tall as people
+/// are.
+pub fn small(eyes: Point) -> f32 {
+    (eyes[1] / TALL).clamp(0.2, 1.)
 }
 /// A hand that is closed like this has something in it, which it puts away for
 /// a controller. A glove is only on it.
@@ -61,6 +74,8 @@ pub struct Worn {
     pub morphs: Vec<f32>,
     /// Whether it is in the left hand, and in the right.
     pub held: [bool; 2],
+    /// How far it is from where it was made, to lie in the palm.
+    pub moved: Point,
 }
 pub struct Arm {
     pub shoulder: Option<usize>,
@@ -72,8 +87,10 @@ pub struct Arm {
     /// The hand at rest: y along it, x out of the palm.
     pub palm: Turn,
     /// How far it goes along it to where the fingers begin, and out of it to
-    /// what they hold.
+    /// where a controller's handle is.
     pub reach: [f32; 2],
+    /// How far they close round that.
+    pub closed: Closed,
 }
 pub struct Leg {
     pub upper: usize,
@@ -190,6 +207,7 @@ impl Rig {
                 bones,
                 model,
                 held,
+                moved: [0.; 3],
             })
         }
         ensure!(
@@ -247,8 +265,18 @@ impl Rig {
             .iter()
             .chain(items.iter().flat_map(|i| &i.springs));
         let sides = [&s.left, &s.right];
-        let [left, right] = sides.map(|l| arm(l, &rig, &names, &bodies[0]));
-        let arms = [left?, right?];
+        let [left, right] = sides.map(|l| arm(l, &rig, &names));
+        let mut arms = [left?, right?];
+        let mut grips = [0, 1].map(|h| {
+            let mut all = items.iter().rev().map(|i| [i.grip.left, i.grip.right][h]);
+            all.find_map(|g| g).map(Grip::Still)
+        });
+        for (h, arm) in arms.iter_mut().enumerate() {
+            if let Some(arm) = arm {
+                let grip = holds(arm, h, small(folder.eyes), &rig, &mut bodies);
+                grips[h] = grip.map(Grip::Round).or(grips[h])
+            }
+        }
         let mut chains: Vec<Chain> = vec![];
         for s in springs {
             let chain = chain(s, &rig, &names, &capsules, &arms)
@@ -289,30 +317,20 @@ impl Rig {
             all
         };
         let crown = below(&[head]);
-        let lower: Vec<_> = arms.iter().flatten().map(|arm| arm.lower).collect();
-        let near = below(&lower);
-        // As far down as a collar goes, for people of their size.
-        let (neck, size) = (rig[head].at, folder.eyes[1] / 1.6);
-        let mut front: f32 = 0.;
-        for w in &bodies {
-            for (corner, rest) in w
-                .model
-                .parts
-                .iter()
-                .flat_map(|p| p.corners.iter().zip(&p.rest))
-            {
-                let [x, y, z] = [0, 1, 2].map(|k| (corner[k] - neck[k]) / size);
-                let most = (0..4).max_by_key(|&k| rest.weights[k]).unwrap_or(0);
-                let bone = w.bones[rest.bones[most] as usize];
-                if x.abs() < 0.12 && (-0.14..0.02).contains(&y) && !crown[bone] {
-                    front = front.max(z * size)
-                }
+        let near = match trunk.get(1) {
+            Some(&waist) => below(&[waist]),
+            None => {
+                let arms = arms.iter().flatten();
+                below(
+                    &arms
+                        .map(|a| a.shoulder.unwrap_or(a.upper))
+                        .collect::<Vec<_>>(),
+                )
             }
-        }
+        };
         Ok(Self {
             crown,
             near,
-            front,
             eyes: folder.eyes,
             top,
             legs: [left?, right?],
@@ -331,10 +349,7 @@ impl Rig {
             seat,
             back,
             thigh,
-            grips: [
-                items.iter().rev().find_map(|i| i.grip.left),
-                items.iter().rev().find_map(|i| i.grip.right),
-            ],
+            grips,
         })
     }
     pub fn at(&self, bone: usize) -> Point {
@@ -345,6 +360,50 @@ impl Rig {
         sub(self.at(to), self.at(from))
     }
 }
+/// How a hand holds a controller, and how far its fingers close round what is
+/// worn in it, which goes to its palm.
+fn holds(
+    arm: &mut Arm,
+    hand: usize,
+    small: f32,
+    bones: &[Bone],
+    models: &mut [Worn],
+) -> Option<Closed> {
+    let [body, worn @ ..] = models else {
+        return None;
+    };
+    let (body, own) = (&body.model, &body.bones);
+    let at = bones[arm.hand].at;
+    let fingers = arm.fingers.iter().flatten().map(|f| f.0);
+    let mut has = vec![false; bones.len()];
+    fingers.chain([arm.hand]).for_each(|b| has[b] = true);
+    let mut skin = hold::surface(body, |b| has[own[b]]);
+    skin.iter_mut().for_each(|p| p.0 = own[p.0]);
+    let of = |b: usize| skin.iter().filter(move |p| p.0 == b).map(|p| p.1);
+    let palm: Vec<_> = of(arm.hand).collect();
+    let fingers = (arm.fingers.each_ref()).map(|f| hold::joints(f, bones, &skin));
+    let thing = hold::surface(&hold::CONTROLLERS, |b| b == hand);
+    let placed = |arm: &Arm| -> Vec<Point> {
+        let (wrist, turned) = hold::wrist(arm, hand, 1., small);
+        let from = |p: &Point| turn(back(turned), sub(*p, wrist).map(|v| v * small));
+        thing.iter().map(|(_, p)| add(at, from(p), 1.)).collect()
+    };
+    arm.reach[1] = hold::lift(arm, bones, &palm, &placed(arm)).unwrap_or(0.);
+    arm.closed = hold::closed(&fingers, &placed(arm));
+
+    let worn = worn.iter_mut().rev().find(|w| w.held[hand])?;
+    let thing = hold::surface(&worn.model, |_| true);
+    let mut thing: Vec<_> = thing.into_iter().map(|p| p.1).collect();
+    if !worn.held[1 - hand]
+        && let Some(by) = hold::lift(arm, bones, &palm, &thing).filter(|by| by.abs() < hold::MOVES)
+    {
+        worn.moved = turn(arm.palm, [by, 0., 0.]);
+        for p in &mut thing {
+            *p = add(*p, worn.moved, 1.)
+        }
+    }
+    Some(hold::closed(&fingers, &thing))
+}
 fn leg(l: &Limbs, names: &Names) -> Result<Option<Leg>> {
     let bones = [&l.upper_leg, &l.lower_leg, &l.foot].map(|n| names.maybe(n));
     let [upper, lower, foot] = bones;
@@ -353,7 +412,7 @@ fn leg(l: &Limbs, names: &Names) -> Result<Option<Leg>> {
         _ => None,
     })
 }
-fn arm(l: &Limbs, rig: &[Bone], names: &Names, body: &Worn) -> Result<Option<Arm>> {
+fn arm(l: &Limbs, rig: &[Bone], names: &Names) -> Result<Option<Arm>> {
     let bones = [&l.upper_arm, &l.lower_arm, &l.hand].map(|n| names.maybe(n));
     let [upper, lower, hand] = bones;
     let (Some(upper), Some(lower), Some(hand)) = (upper?, lower?, hand?) else {
@@ -399,20 +458,10 @@ fn arm(l: &Limbs, rig: &[Bone], names: &Names, body: &Worn) -> Result<Option<Arm
         let axis = |k| unit(cross(way(k), toward));
         (0..bones.len()).map(|k| (bones[k], axis(k))).collect()
     };
-    // Hands are as thick as they are: some have paws.
-    let mut deep: f32 = 0.;
-    for part in &body.model.parts {
-        for (corner, rest) in part.corners.iter().zip(&part.rest) {
-            let most = (0..4).max_by_key(|&k| rest.weights[k]).unwrap_or(0);
-            let from = sub([corner[0], corner[1], corner[2]], at(hand));
-            if body.bones[rest.bones[most] as usize] == hand && dot(from, along) > far / 2. {
-                deep = deep.max(dot(from, palm))
-            }
-        }
-    }
     let mut i = 0..;
     Ok(Some(Arm {
-        reach: [far, deep],
+        reach: [far, 0.],
+        closed: hold::SHUT,
         shoulder: names.maybe(&l.shoulder)?,
         upper,
         lower,

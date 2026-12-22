@@ -19,7 +19,7 @@ const CHROME_DELAY: f32 = 0.55;
 const CHROME_FADE: f32 = 0.3;
 /// Minimizing: the window collapses into its pill, which then flies into
 /// its taskbar icon. Restoring plays it backward.
-const MINIMIZE: f32 = 0.8;
+pub const MINIMIZE: f32 = 0.8;
 
 /// A held window that has to hop this far, over another in its way, eases.
 const HOP: f32 = 0.2;

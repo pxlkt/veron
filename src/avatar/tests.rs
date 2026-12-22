@@ -83,12 +83,12 @@ fn walker() -> Figure {
             fingers: Default::default(),
             palm: turn::NONE,
             reach: [0.; 2],
+            closed: super::hold::SHUT,
         })
     });
     let rig = rig::Rig {
         crown: vec![],
         near: vec![],
-        front: 0.,
         bones,
         models: vec![],
         eyes: [0., 1.5, 0.08],
@@ -668,9 +668,12 @@ fn look_at_who_sits() -> Result<()> {
             let mut scene = world(sky, &film.image(), vec![]);
             scene.room = Some(hall.whole(&scene.sky, &film, None, false)?);
             let rest = plan.seats[seat].rest;
-            let level = plan.parts[plan.seats[seat].part].level;
             // Whoever lies flat looks up at the screen there.
-            let ahead = if level { 1.3 } else { 0.1 };
+            let ahead = if plan.parts[plan.seats[seat].part].bed() {
+                1.3
+            } else {
+                0.1
+            };
             for (pose, head) in [
                 ("rest", Pose::aimed([0.; 3], 0., ahead)),
                 ("high", Pose::aimed([0., 0.14, 0.], 0., ahead)),
@@ -710,4 +713,22 @@ fn look_at_who_sits() -> Result<()> {
         }
     }
     Ok(())
+}
+#[test]
+fn fingers_that_are_guessed_at_mean_something() {
+    use super::figure::{RELAXED, gesture};
+    for (told, seen) in [
+        ([0.9, 0.95, 1., 1., 1.], [1.; 5]),
+        ([0., 0., 0.1, 0.1, 0.1], [0.; 5]),
+        ([0.9, 0., 1., 1., 1.], [1., 0., 1., 1., 1.]),
+        ([0., 0.5, 1., 1., 1.], [0., 1., 1., 1., 1.]),
+        ([0.9, 0., 0., 0., 0.], [1., 0., 0., 1., 1.]),
+        ([0., 0., 1., 1., 1.], [0., 0., 1., 1., 1.]),
+        ([0.9, 1., 0., 0., 0.], [1., 0., 1., 1., 0.]),
+        // Resting on it is nothing in particular.
+        ([0.9, 0.5, 1., 1., 1.], [0.9, 0.5, 1., 1., 1.]),
+        (RELAXED, RELAXED),
+    ] {
+        assert_eq!(gesture(told), seen)
+    }
 }

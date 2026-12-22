@@ -7,7 +7,7 @@ use super::*;
 use crate::avatar::{
     Avatar,
     closet::Closet,
-    figure::{RELAXED, Stance},
+    figure::{RELAXED, Stance, gesture},
     photo::Shot,
 };
 use crate::lobby::{
@@ -255,15 +255,6 @@ impl State {
         self.code = code.into();
         self.link.join(code, "")
     }
-    /// How things stand, for the control panel.
-    pub fn note(&self) -> &'static str {
-        match self.link.status {
-            lobby::Status::Off => "Watch with friends",
-            lobby::Status::Opening | lobby::Status::Hosting(_) => "Hosting a lobby",
-            lobby::Status::Joining => "Joining a lobby",
-            lobby::Status::Watching(_) => "In a lobby",
-        }
-    }
     /// Whether somebody else sits there, or is about to be back.
     pub fn taken(&self, seat: usize) -> bool {
         let own = self.link.own();
@@ -400,7 +391,7 @@ fn end(r: &mut Registry) {
 fn stand(room: Option<Matrix>, d: &Desktop, seat: usize, beside: f32) -> Matrix {
     match (room, d.shell.theater.world_seat(seat)) {
         (Some(frame), Some(seat)) => Pose(frame).then(seat),
-        _ => Pose(d.layout.frame()).translate_local(beside * BESIDE, 0., 0.),
+        _ => Pose(d.layout.ground()).translate_local(beside * BESIDE, 0., 0.),
     }
 }
 /// Where our own seat has us.
@@ -416,14 +407,21 @@ pub fn frame(d: &Desktop) -> Option<Matrix> {
 pub fn body(d: &Desktop) -> Body {
     let own = own(d);
     let within = |m: Matrix| Pose(m).within(own);
+    let holds = d.shell.theater.menu;
+    // The controllers are in their hands as they are, or nobody sees them.
+    let curls = |i: usize| match d.curls[i] {
+        Some(curls) if holds || d.feels[i] => curls,
+        Some(curls) => gesture(curls),
+        None => RELAXED,
+    };
     Body {
         head: d.shell.head.map(within),
         hands: d.aims.map(|a| a.map(within)),
-        curls: d.curls.map(|c| c.unwrap_or(RELAXED)),
+        curls: [curls(0), curls(1)],
         stands: d.shell.theater.stood(),
         left: d.shell.theater.left(),
         jumps: d.shell.theater.jumps(),
-        holds: d.shell.theater.menu,
+        holds,
         camera: camera::shown(d).map(within),
     }
 }

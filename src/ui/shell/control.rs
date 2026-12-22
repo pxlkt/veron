@@ -131,9 +131,7 @@ fn home(c: &mut Canvas, d: &Desktop) {
         all => format!("{} connected", all.len()),
     };
     let page = |page: Page| (page.title(), Btn::Settings(page));
-    let together = ("Watch together", Btn::Open(Panel::Lobby));
     for (i, (glyph, note, (title, b))) in [
-        (Glyph::Group, s.lobby.note(), together),
         (
             Glyph::Landscape,
             d.environment.name(),
@@ -146,12 +144,12 @@ fn home(c: &mut Canvas, d: &Desktop) {
     .into_iter()
     .enumerate()
     {
-        let r = [EDGE, 112. + i as f32 * 58., WIDTH - 2. * EDGE, 52.];
+        let r = [EDGE, 112. + i as f32 * 73., WIDTH - 2. * EDGE, 66.];
         let [x, y, w, h] = r;
         c.fill(r, TILE_RADIUS, HI);
         c.glyph(glyph, [x + 10., y, 32., h], 24., Ink::Bright);
-        c.line([x + 54., y + 8., 190., 20.], title, 13.5, Ink::Bright);
-        c.line([x + 54., y + 27., 190., 16.], note, 11., Ink::Dim);
+        c.line([x + 54., y + 15., 190., 20.], title, 13.5, Ink::Bright);
+        c.line([x + 54., y + 34., 190., 16.], note, 11., Ink::Dim);
         c.glyph(Glyph::Right, [x + w - 34., y, 24., h], 22., Ink::Dim);
         c.hit(r, TILE_RADIUS, b)
     }

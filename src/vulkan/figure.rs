@@ -124,12 +124,12 @@ struct Mesh {
     rest: HostBuffer,
     indices: HostBuffer,
     count: u32,
-    /// How many of those are what goes with the lower arms, which come first.
+    /// How many of those are what is above the waist, which come first.
     near: u32,
 }
 impl Shape {
     /// `left` has a part's indices where some of it is left out, and `near` says
-    /// which bones are the lower arms.
+    /// which bones are above the waist.
     pub fn new(
         g: &Arc<Gpu>,
         model: &Model,
@@ -248,7 +248,7 @@ pub struct Figure {
     pub clip: [[f32; 4]; 4],
     pub view: [[f32; 3]; 3],
     pub shade: f32,
-    /// Only their lower arms.
+    /// Only what of them is above the waist.
     pub near: bool,
 }
 /// Position and normal, then what never changes.

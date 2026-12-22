@@ -126,7 +126,7 @@ pub struct Sky {
     pub real: bool,
     /// The environment's clock.
     pub seconds: f32,
-    /// The world's frame, which the environment is fixed in. The desktop
+    /// The ground's frame (`Layout::ground`), which the environment is fixed in. The desktop
     /// is carried about inside it.
     pub frame: Matrix,
 }
@@ -264,7 +264,7 @@ impl Clock {
             glow: s.theater.glowing.filter(|_| lit),
             real: s.porthole.live,
             seconds,
-            frame: d.layout.frame(),
+            frame: d.layout.ground(),
         }
     }
 }

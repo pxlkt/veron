@@ -249,7 +249,7 @@ pub fn round(c: &Context, x: f64, y: f64, w: f64, h: f64, r: f64) {
 use crate::icons::icon;
 /// The pill's artwork is 180 × 22 units; its buttons are circles of this
 /// diameter on its center line.
-const PILL: [f64; 2] = [180., 22.];
+pub const PILL: [f64; 2] = [180., 22.];
 const BUTTON: f64 = 18.;
 /// How a part's targets are lit, quantized so that a settled light does
 /// not redraw.
@@ -381,6 +381,20 @@ pub fn lone_pill(size: [u32; 2], title: &str, lit: f32) -> Result<Vec<u8>> {
     paint(size, |c, w, h| {
         c.scale(w / PILL[0], h / PILL[1]);
         pill(c, ("", title), false, &[CLOSE], &[lit])
+    })
+}
+/// The pill of a window in theater, on a surface of theirs.
+pub fn pill_in(c: &Context, [x, y, w, h]: [f32; 4], label: (&str, &str)) -> Result<()> {
+    c.translate(x as f64, y as f64);
+    c.scale(w as f64 / PILL[0], h as f64 / PILL[1]);
+    pill(c, label, false, &BUTTONS, &[0.; 3])
+}
+/// Its buttons, on a surface this wide: where each is and what it does.
+pub fn pill_buttons(wide: f32) -> [(Control, [f32; 4]); 3] {
+    let by = wide / PILL[0] as f32;
+    BUTTONS.map(|(control, x)| {
+        let [x, y] = [x, PILL[1] / 2.].map(|v| (v - BUTTON / 2.) as f32 * by);
+        (control, [x, y, BUTTON as f32 * by, BUTTON as f32 * by])
     })
 }
 pub fn raster(
@@ -619,7 +633,7 @@ pub fn surfaces(r: &Registry) -> Vec<Spec> {
             } else {
                 Default::default()
             };
-            let frame = r.desktop.layout.frame();
+            let frame = r.desktop.layout.ground();
             let zone = p.zone().is_some();
             Spec {
                 material: crate::ui::Material::Plain,

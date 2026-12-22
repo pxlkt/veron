@@ -8,7 +8,7 @@ use crate::{
         Room, Seat, World,
         walk::{self, Walk},
     },
-    layout::{Facing, Lean},
+    layout::Facing,
 };
 /// The screen hangs this far away and this far above the center point.
 const DEPTH: f32 = 3.2;
@@ -45,11 +45,13 @@ const GLOW_REACH: f32 = 1.5;
 pub const MINI_WIDTH: f32 = 0.8;
 const MINI_PITCH: f32 = 0.83;
 pub const MINI_SIZE: [i32; 2] = [1024, 640];
-const MINI_BOTTOM: f32 = taskbar::TOP + 0.015;
+const MINI_BOTTOM: f32 = taskbar::TOP + 0.035;
 const MINI_BEHIND: f32 = 0.3;
 const MINI_TILT: f32 = 16.;
-/// The pill under one, in mockup pixels.
-const MINI_PILL: f32 = 260.;
+/// The pill under one, in mockup pixels, and how far its middle is below the
+/// window.
+const MINI_PILL: f32 = 290.;
+const MINI_DROP: f32 = 0.042;
 /// A window pulled down from the desktop flies to its spot this long.
 const PULL: f32 = 0.6;
 /// A seat is left once they are this far from its edges, and one this near is
@@ -203,6 +205,14 @@ pub struct Mini {
     pulled: bool,
     /// 0 at its spot on the desktop, 1 above the taskbar.
     down: Tween,
+    /// 1 once it has gone into its icon on the taskbar: minimized.
+    away: Tween,
+}
+impl Mini {
+    /// How much of its place beside the others it takes.
+    fn takes(&self, now: f32) -> f32 {
+        1. - self.away.value(now).clamp(0., 1.)
+    }
 }
 impl Default for Theater {
     fn default() -> Self {
@@ -265,18 +275,12 @@ impl Theater {
         self.active() && !self.menu
     }
     /// The room round the viewer, for a desktop that `stands` round them. It
-    /// leans back with the desktop, or stays level, as it does for whoever
-    /// walks.
+    /// is level even when that leans back.
     pub fn world(&self, now: f32, mut stands: Facing) -> Option<Room> {
         let amount = self.amount(now) * self.immersion.value(now);
         let (seat, blink) = self.seated(now);
-        let plan = self.room.plan();
-        if plan.parts[plan.seats[seat.seat].part].level {
-            stands.lean = Lean::default()
-        }
         let mut viewer = self.room.seat_frame(seat.seat);
         if let Some(walk) = seat.walk {
-            stands.lean.tilt *= 1. - walk.risen();
             for (row, v) in viewer.iter_mut().zip(walk.at) {
                 row[3] = v
             }
@@ -294,7 +298,7 @@ impl Theater {
                 0.
             },
             amount,
-            frame: Pose(stands.frame()).then(Pose(viewer).inverse()),
+            frame: Pose(stands.upright()).then(Pose(viewer).inverse()),
             blink,
         })
     }
@@ -661,6 +665,7 @@ pub fn answer(r: &mut Registry, id: Id, yes: bool) {
 /// Put a window on the screen without asking, in theater already or not. What
 /// was on the screen takes its place on the desktop again.
 pub fn show(r: &mut Registry, id: Id) {
+    r.minimize(id, false);
     let now = r.desktop.now;
     let d = &mut r.desktop;
     let t = &mut d.shell.theater;
@@ -706,6 +711,7 @@ fn beside(r: &Registry, id: Id) -> Option<(Mini, (Id, Matrix, f32))> {
         normal: normal.unwrap_or([size.w, size.h]),
         pulled: true,
         down: Tween::at(1.),
+        away: Tween::default(),
     };
     Some((mini, (id, w.transform, size.w as f32 * M * w.scale)))
 }
@@ -810,6 +816,9 @@ pub fn swap(r: &mut Registry, id: Id) {
     let (Some(pid), Some((_, from))) = (r.windows.get(&id).map(|w| w.pid), beside(r, id)) else {
         return;
     };
+    // It leaves from where it is, also when that is the taskbar.
+    r.minimize(id, false);
+    let t = &r.desktop.shell.theater;
     let before = t.screen.and_then(|before| beside(r, before));
     let mut from = vec![from];
     let d = &mut r.desktop;
@@ -845,12 +854,40 @@ pub fn opened(r: &mut Registry, id: Id, size: [i32; 2]) {
         normal: size,
         pulled: false,
         down: Tween::at(1.),
+        away: Tween::default(),
     });
     r.request_size(id, MINI_SIZE[0], MINI_SIZE[1])
 }
+/// Minimize windows that stand beside the screen: each goes into its icon on
+/// the taskbar, and is minimized on the desktop too. Whether any did.
+pub fn put_away(r: &mut Registry, ids: &[Id]) -> bool {
+    let now = r.desktop.now;
+    let mut any = false;
+    for &id in ids {
+        let t = &mut r.desktop.shell.theater;
+        if let Some(m) = t.mini.iter_mut().find(|m| m.id == id) {
+            m.away.set(now, 1., stage::MINIMIZE, Ease::InOut);
+            r.minimize(id, true);
+            any = true
+        }
+    }
+    if any && r.focused().is_none() {
+        r.command(Command::Focus(r.desktop.shell.theater.screen))
+    }
+    any
+}
+/// Bring one of them back.
+fn bring_back(r: &mut Registry, id: Id) {
+    let now = r.desktop.now;
+    let t = &mut r.desktop.shell.theater;
+    if let Some(m) = t.mini.iter_mut().find(|m| m.id == id) {
+        m.away.set(now, 0., stage::MINIMIZE, Ease::InOut)
+    }
+    r.minimize(id, false)
+}
 /// Bring an app's windows open on the desktop down into theater beside the
-/// screen, and focus the first of them, or the screen if that is all the
-/// app has.
+/// screen, and those back that were minimized there. The first of them has
+/// the focus, or the screen if that is all the app has.
 pub fn pull(r: &mut Registry, ids: &[Id]) {
     let now = r.desktop.now;
     let t = &r.desktop.shell.theater;
@@ -863,6 +900,11 @@ pub fn pull(r: &mut Registry, ids: &[Id]) {
     else {
         return;
     };
+    for &id in ids {
+        if r.desktop.shell.theater.is_mini(id) {
+            bring_back(r, id)
+        }
+    }
     for &id in &coming {
         let Some(normal) = r.desktop.layout.logical_size(id) else {
             continue;
@@ -875,6 +917,7 @@ pub fn pull(r: &mut Registry, ids: &[Id]) {
             normal,
             pulled: true,
             down,
+            away: Tween::default(),
         });
         r.request_size(id, MINI_SIZE[0], MINI_SIZE[1])
     }
@@ -989,8 +1032,11 @@ pub fn update(r: &mut Registry, since: f32) {
         // Windows opened in theater take their place on the desktop, and
         // those pulled down from it are back in theirs.
         for m in t.mini.drain(..) {
-            if !m.pulled && r.windows.contains_key(&m.id) {
-                d.layout.set_size(m.id, m.normal)
+            if let Some(w) = r.windows.get(&m.id).filter(|_| !m.pulled) {
+                d.layout.set_size(m.id, m.normal);
+                if w.minimized {
+                    d.layout.hide(m.id)
+                }
             }
         }
     }
@@ -1063,8 +1109,8 @@ pub fn apply(r: &mut Registry) {
             }
             let amount = GLOW * a * t.spill.value(now) * (1. - hung.gone);
             if amount > 0. {
-                // The environment and its halo stand in the world's frame.
-                let v = Pose(Pose(w.transform).within(l.frame())).origin();
+                // The environment and its halo stand on the ground.
+                let v = Pose(Pose(w.transform).within(l.ground())).origin();
                 let distance = v[0].hypot(v[2]);
                 let height = width * w.geometry.size.h as f32 / w.geometry.size.w.max(1) as f32;
                 use std::f32::consts::{PI, TAU};
@@ -1082,7 +1128,9 @@ pub fn apply(r: &mut Registry) {
             }
         } else if let Some(i) = t.mini.iter().position(|m| m.id == id) {
             let m = &t.mini[i];
-            let offset = i as f32 - (t.mini.len() as f32 - 1.) / 2.;
+            // The others close up when one is minimized.
+            let takes = |m: &[Mini]| m.iter().map(|m| m.takes(now)).sum::<f32>();
+            let offset = takes(&t.mini[..i]) + (m.takes(now) - takes(&t.mini)) / 2.;
             let depth = taskbar::DEPTH + MINI_BEHIND;
             let height = w.geometry.size.h as f32 * M * MINI_WIDTH / natural;
             let shelf = s.stand(
@@ -1104,6 +1152,14 @@ pub fn apply(r: &mut Registry) {
             // The stage's own scale is the window's arrival and leaving.
             w.scale *= 1. + (MINI_WIDTH / natural - 1.) * k;
             w.opacity *= 1. - (1. - shelf_alpha) * k;
+            let away = m.away.value(now);
+            if away > 0. {
+                // Into its icon whole, where the desktop has only its pill go.
+                let (to, wide) = taskbar::icon_of(d, id).unwrap_or((shelf, 0.));
+                w.transform = Pose(w.transform).blend(to, away);
+                w.scale = (MINI_WIDTH + (wide - MINI_WIDTH) * away) / natural;
+                w.opacity = shelf_alpha * (1. - Ease::Out.at((away - 0.7) / 0.3))
+            }
             w.order = ZOrder::Raised;
         } else {
             w.transform = Pose(w.transform).translate_local(0., -SINK[0] * a, -SINK[1] * a);
@@ -1182,30 +1238,33 @@ pub fn extras(r: &Registry, out: &mut Vec<Spec>) {
         }
         out.push(prompt)
     }
-    for Mini { id, .. } in &t.mini {
+    for m in &t.mini {
+        let id = &m.id;
         if let Some(w) = r.windows.get(id)
             && w.opacity > 0.
         {
-            let (app, title) = chrome::label(w);
-            let mut c = Canvas::new(MINI_PILL, 30.);
-            c.fill([0., 0., MINI_PILL, 30.], 15., GLASS);
-            c.icon([8., 5., 20., 20.], &app, 1.);
-            c.line([36., 0., MINI_PILL - 108., 30.], title, 13., Ink::Bright);
-            for (x, glyph, b) in [
-                (64., Glyph::Seat, Btn::Swap(*id)),
-                (32., Glyph::Close, Btn::Close(*id)),
-            ] {
-                let r = [MINI_PILL - x, 0., 30., 30.];
-                c.fill(r, 15., HI);
-                c.glyph(glyph, r, 17., Ink::Bright);
-                c.hit(r, 15., b)
+            // The same pill as on the desktop.
+            let [wide, high] = chrome::PILL.map(|v| v as f32 / chrome::PILL[0] as f32 * MINI_PILL);
+            let mut c = Canvas::new(wide, high);
+            c.pill([0., 0., wide, high], chrome::label(w));
+            for (control, r) in chrome::pill_buttons(wide) {
+                let b = match control {
+                    chrome::Control::Minimize => Btn::Minimize(*id),
+                    chrome::Control::Theater => Btn::Swap(*id),
+                    _ => Btn::Close(*id),
+                };
+                c.hit(r, r[3] / 2., b)
             }
-            let below = w.geometry.size.h as f32 * M * w.scale / 2. + chrome::PILL_GAP / 2.;
+            let below = w.geometry.size.h as f32 * M * w.scale / 2. + MINI_DROP;
             let pose = Pose(w.transform).translate_local(0., -below, 0.005);
-            // It comes once its window is there.
+            // It comes once its window is there, and goes before that does.
             let there = (t.trade.as_ref()).map_or(1., |t| t.along.value(d.now).powi(4));
+            let there = there * m.takes(d.now).powi(4);
             let mut pill = c.finish(&format!("mini.{id}"), pose, w.opacity * there);
             pill.owner = Some(*id);
+            if w.minimized {
+                pill.regions.clear()
+            }
             out.push(pill)
         }
     }
@@ -1589,12 +1648,11 @@ mod tests {
         }
     }
     #[test]
-    fn in_bed_the_room_stays_level_and_its_screen_is_up() {
+    fn rooms_stay_level_and_in_bed_the_screen_is_up() {
         let mut t = Theater::default();
         t.begin(0., 1);
         t.click(3., Btn::Scene(Scene::Room(World::Penthouse)), [0.; 3]);
         let plan = World::Penthouse.plan();
-        assert!(plan.parts[plan.seats[7].part].level);
         t.click(3., Btn::Seat(7), [0.; 3]);
         let level = Facing::toward(Pose::aimed([0.; 3], 0., 0.)).unwrap();
         t.stroll(3.3, 0., [0.; 2], None, level);
@@ -1612,10 +1670,15 @@ mod tests {
             let [x, y, z] = Pose(Pose(screen).within(ahead)).origin();
             assert!(x.abs() < 1e-3 && y > 1.8 && (-1. ..0.).contains(&z));
         }
-        // Another room leans back with who lies in it.
-        t.click(5., Btn::Scene(Scene::Room(World::Cinema)), [0.; 3]);
+        // So does any other room for who lies in it, while the desktop leans.
         let stands = Facing::toward(Pose::aimed([0.; 3], 0., 1.2)).unwrap();
-        assert!(Pose(t.world(6., stands).unwrap().frame).axis(1)[1] < 0.5)
+        assert!(Pose(stands.frame()).axis(1)[1] < 0.5);
+        for (i, world) in World::ALL.into_iter().enumerate() {
+            let now = 5. + 3. * i as f32;
+            t.click(now, Btn::Scene(Scene::Room(world)), [0.; 3]);
+            let up = Pose(t.world(now + 2., stands).unwrap().frame).axis(1);
+            assert!(near(up, [0., 1., 0.]), "{world:?}: {up:?}")
+        }
     }
     #[test]
     fn a_seat_has_its_eyes_where_the_users_are() {
@@ -1649,12 +1712,8 @@ mod tests {
         // From the living room's middle seat.
         let seat = 4;
         t.click(3., Btn::Seat(seat), [0.; 3]);
-        // They lie back a little: the desktop leans, and the room no longer
-        // does once they have got up.
         let head = Pose::aimed([0.1, 1.4, 0.2], 0.6, 0.3);
         let stands = Facing::toward(head).unwrap();
-        let leans = |t: &Theater, now| Pose(t.world(now, stands).unwrap().frame).axis(1)[1];
-        assert!(leans(&t, 5.) < 0.99);
         let plan = World::Penthouse.plan();
         let home = plan.seats[seat].part;
         t.stroll(3.3, 0., [0.; 2], Some(head), stands);
@@ -1677,7 +1736,7 @@ mod tests {
             }
             dark = dark.max(t.film(now).1);
         }
-        assert!(dark > 0.9 && leans(&t, now) > 0.9999);
+        assert!(dark > 0.9);
         // What they walk about in is still theirs, and they sit down in it.
         assert_eq!(t.seat(), seat);
         t.click(now, Btn::Seat(seat), [0.; 3]);
