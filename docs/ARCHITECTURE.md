@@ -88,7 +88,9 @@ veron is a service of the desktop session (`scripts/veron.service`), so it
 is nobody's child but systemd's. `veron --install`, run with SteamVR closed,
 installs the unit and puts veron in SteamVR's library, with the pictures in
 assets/steam. It neither enables nor starts anything, and `veron --uninstall`
-takes it all out again. Both run scripts/steam-install.py.
+takes it all out again. Both run scripts/steam-install.py. That script with
+`--steam`, and Steam closed, also puts veron in Steam's own library, with a
+poster, banner, hero, logo and icon.
 
 ```sh
 systemctl --user start veron     # start it

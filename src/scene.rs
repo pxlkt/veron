@@ -686,8 +686,9 @@ pub mod tests {
         }
         Ok(())
     }
-    /// The pictures of veron in SteamVR's library, assets/steam: its name
-    /// over Sclimmer. Set `VERON_ART_DIR` to that directory to draw them.
+    /// The pictures of veron in SteamVR's library and Steam's, assets/steam:
+    /// its name over Sclimmer, both apart for Steam to lay one over the
+    /// other, and its first letter as the icon. Set `VERON_ART_DIR` to that directory to draw them.
     #[test]
     #[ignore = "requires Vulkan"]
     fn library_art() -> Result<()> {
@@ -695,7 +696,13 @@ pub mod tests {
         let gpu = Gpu::new()?;
         let film = solid(&gpu, FILM, [0; 4])?;
         let scene = world(sky(Environment::Sclimmer), &film, vec![]);
-        for (name, [w, h]) in [("wide", [920, 430]), ("tall", [600, 900])] {
+        for (name, [w, h], text, margin) in [
+            ("wide", [920, 430], "veron", 0.14),
+            ("tall", [600, 900], "veron", 0.14),
+            ("hero", [3840, 1240], "", 0.),
+            ("logo", [1280, 280], "veron", 0.01),
+            ("icon", [512, 512], "v", 0.2),
+        ] {
             let mut viewport = Viewport::new(&Raster::new(&gpu, [w, h])?)?;
             let aspect = w as f32 / h as f32;
             let [x, y] = [aspect.max(1.), (1. / aspect).max(1.)].map(|v| v * 0.8);
@@ -705,7 +712,12 @@ pub mod tests {
             };
             draw(&mut viewport, &view, &scene, 20., &[], &[])?;
             let mut picture = viewport.texture.pixels()?;
-            title(&mut picture, [w, h])?;
+            if name == "logo" {
+                picture.fill(0)
+            }
+            if !text.is_empty() {
+                title(&mut picture, [w, h], text, margin)?
+            }
             if let Some(dir) = std::env::var_os("VERON_ART_DIR") {
                 save(
                     &std::path::Path::new(&dir).join(format!("{name}.png")),
@@ -716,20 +728,20 @@ pub mod tests {
         }
         Ok(())
     }
-    /// Write "veron" across the middle of an opaque picture, with a margin.
-    fn title(rgba: &mut [u8], [w, h]: [u32; 2]) -> Result<()> {
+    /// Write `text` across the middle of a picture, opaque or empty, with a
+    /// margin that is this much of its width.
+    fn title(rgba: &mut [u8], [w, h]: [u32; 2], text: &str, margin: f64) -> Result<()> {
         use pangocairo::{cairo, pango};
-        const MARGIN: f64 = 0.14;
         let mut s = cairo::ImageSurface::create(cairo::Format::ARgb32, w as i32, h as i32)?;
         let c = cairo::Context::new(&s)?;
         let layout = pangocairo::functions::create_layout(&c);
         layout.set_font_description(Some(&pango::FontDescription::from_string(
             "Google Sans Flex Bold 100",
         )));
-        layout.set_text("veron");
+        layout.set_text(text);
         let (ink, _) = layout.pixel_extents();
         let (w, h) = (w as f64, h as f64);
-        let scale = w * (1. - 2. * MARGIN) / ink.width() as f64;
+        let scale = w * (1. - 2. * margin) / ink.width() as f64;
         c.translate(w / 2., h / 2.);
         c.scale(scale, scale);
         let middle = |at: i32, size: i32| -(at as f64 + size as f64 / 2.);
@@ -745,6 +757,10 @@ pub mod tests {
             .iter_mut()
             .zip(drawn.as_chunks::<4>().0)
         {
+            if under[3] == 0 {
+                *under = [255, 255, 255, over[3]];
+                continue;
+            }
             for v in &mut under[..3] {
                 *v = (*v as u32 + (255 - *v as u32) * over[3] as u32 / 255) as u8
             }

@@ -16,8 +16,14 @@ scene application, like a game, that comes and goes while the service runs.
   windows.
 - Speech: runs scripts/speech.py, which gets about 730 MB the first time.
 
-Steam's own library gets no shortcut: SteamVR lists those as well, and would
-show veron twice. The script refuses while SteamVR runs. Run it again at any
+Steam's own library gets no shortcut unless --steam asks for one. SteamVR
+passes veron on to Steam while it runs, under an app ID that is new each time,
+so Steam has no pictures for that entry. The shortcut keeps its ID and has them
+all: poster, banner, hero, logo and icon. It is left out of SteamVR's library,
+but Steam's shows both entries while SteamVR runs. Steam rewrites its shortcuts
+on exit, so it must not be running for this.
+
+The script refuses while SteamVR runs. Run it again at any
 time; it updates its own entries and leaves the rest alone. --remove takes
 them out again, and leaves the user's own files.
 """
@@ -26,7 +32,9 @@ import json
 import os
 import shutil
 import subprocess
+import struct
 import sys
+import zlib
 from pathlib import Path
 
 APP_KEY = "pxl.veron"
@@ -99,17 +107,100 @@ def steamvr(wanted: bool) -> None:
     write_json(appconfig, config)
 
 
+def read_vdf(data: bytes, at: int = 0) -> tuple[list, int]:
+    """A map of Steam's binary format as [kind, key, value], in its order."""
+    entries = []
+    while (kind := data[at]) != 8:
+        end = data.index(0, at + 1)
+        key, at = data[at + 1:end], end + 1
+        if kind == 0:
+            value, at = read_vdf(data, at)
+        elif kind == 1:
+            end = data.index(0, at)
+            value, at = data[at:end], end + 1
+        elif kind == 2:
+            value, at = data[at:at + 4], at + 4
+        else:
+            raise ValueError(f"unknown kind {kind} in Steam's shortcuts")
+        entries.append([kind, key, value])
+    return entries, at + 1
+
+
+def write_vdf(entries: list) -> bytes:
+    return b"".join(
+        bytes([kind]) + key + b"\0" + (write_vdf(value) if kind == 0 else value + b"\0" * (kind == 1))
+        for kind, key, value in entries) + b"\x08"
+
+
+def shortcuts() -> list[Path]:
+    """Where each of Steam's users here keeps theirs."""
+    return [p / "config/shortcuts.vdf" for p in sorted((STEAM / "userdata").glob("[1-9]*"))
+            if (p / "config").is_dir()]
+
+
+def is_veron(entry: list) -> bool:
+    return any(key.lower() == b"exe" and value.strip(b'"') == str(LAUNCH).encode() for _, key, value in entry[2])
+
+
+def listed(path: Path) -> bool:
+    return path.exists() and str(LAUNCH).encode() in path.read_bytes()
+
+
+def steam(wanted: bool) -> None:
+    exe = f'"{LAUNCH}"'
+    app = zlib.crc32((exe + NAME).encode()) | 0x80000000
+    art = {f"{app}.png": "wide.png", f"{app}p.png": "tall.png",
+           f"{app}_hero.png": "hero.png", f"{app}_logo.png": "logo.png"}
+    for path in shortcuts():
+        if not wanted and not listed(path):
+            continue
+        tree = read_vdf(path.read_bytes())[0] if path.exists() else [[0, b"shortcuts", []]]
+        # They are numbered from 0.
+        entries = [value for _, _, value in tree[0][2] if not is_veron([0, b"", value])]
+        grid = path.parent / "grid"
+        if wanted:
+            icon = DATA / "icon.png"
+            shutil.copyfile(ART / "icon.png", icon)
+            grid.mkdir(exist_ok=True)
+            for name, picture in art.items():
+                shutil.copyfile(ART / picture, grid / name)
+            texts = {"AppName": NAME, "Exe": exe, "StartDir": f'"{REPO}"', "icon": str(icon)}
+            entries.append(
+                [[2, b"appid", struct.pack("<I", app)]]
+                + [[1, key.encode(), value.encode()] for key, value in texts.items()]
+                + [[2, b"AllowOverlay", struct.pack("<I", 0)], [2, b"OpenVR", struct.pack("<I", 0)]])
+        else:
+            (DATA / "icon.png").unlink(missing_ok=True)
+            for name in art:
+                (grid / name).unlink(missing_ok=True)
+        tree[0][2] = [[0, str(i).encode(), entry] for i, entry in enumerate(entries)]
+        if path.exists():
+            shutil.copyfile(path, path.with_suffix(".vdf.veron-backup"))
+        tmp = path.with_suffix(".vdf.tmp")
+        tmp.write_bytes(write_vdf(tree))
+        tmp.replace(path)
+        print("veron is in Steam's library" if wanted else "veron is out of Steam's library")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--remove", action="store_true", help="take veron out of SteamVR's library")
-    wanted = not parser.parse_args().remove
+    parser.add_argument("--steam", action="store_true", help="put it in Steam's own library too, with its pictures")
+    options = parser.parse_args()
+    wanted = not options.remove
+    # One that is there already is kept up to date.
+    shortcut = options.steam or any(map(listed, shortcuts()))
     # Check before the first write, so a refusal leaves nothing half done.
     if running("vrserver", "vrmonitor"):
         sys.exit("SteamVR is running; quit it first, it rewrites its app configuration on exit")
     if wanted and not CONFIG.is_dir():
         sys.exit(f"no Steam in {STEAM}; install SteamVR and open Steam once first")
+    if shortcut and running("steam"):
+        sys.exit("Steam is running; quit it first, it rewrites its shortcuts on exit")
     service(wanted and BINARY.exists())
     steamvr(wanted)
+    if shortcut:
+        steam(wanted)
     portal = [sys.executable, "-B", REPO / "scripts/portal.py", *([] if wanted else ["--remove"])]
     if subprocess.run(portal).returncode:
         print("apps in veron share the desktop's screens, not veron's windows", file=sys.stderr)
