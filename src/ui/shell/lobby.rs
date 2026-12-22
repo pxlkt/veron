@@ -147,7 +147,7 @@ pub struct State {
     /// Everyone else.
     pub people: Vec<tags::Person>,
     /// Pictures of everyone, by who they are, and the last frame's code.
-    portraits: HashMap<u16, String>,
+    pub(super) portraits: HashMap<u16, String>,
     hosted: bool,
     /// Whose page is open.
     pub who: Option<u16>,

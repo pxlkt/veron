@@ -1,0 +1,15 @@
+{
+  // The website, served as it is at veron.pxlkt.com. Deploy, from here:
+  //   bunx wrangler deploy
+  "$schema": "https://unpkg.com/wrangler/config-schema.json",
+  "name": "veron",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": false,
+  "preview_urls": false,
+  "routes": [{ "pattern": "veron.pxlkt.com", "custom_domain": true }],
+  "assets": {
+    "directory": ".",
+    "html_handling": "auto-trailing-slash",
+    "not_found_handling": "404-page"
+  }
+}

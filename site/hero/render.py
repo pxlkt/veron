@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Writes ../img/windows.png from scene.html. Needs Pillow and a Chromium:
+"""Writes ../img/windows.webp from scene.html. Needs Pillow and a Chromium:
 
     BROWSER=google-chrome-stable ./render.py
 """
@@ -57,6 +57,6 @@ picture.putalpha(coverage)
 left, top, right, bottom = coverage.getbbox()
 side = min(left, picture.width - right)
 picture = picture.crop((side, top, picture.width - side, bottom))
-target = HERE.parent / "img" / "windows.png"
-picture.save(target, optimize=True)
-print(target, picture.size, f"{target.stat().st_size / 1e6:.1f} MB")
+target = HERE.parent / "img" / "windows.webp"
+picture.save(target, quality=90, method=6)
+print(target, picture.size, f"{target.stat().st_size // 1000} kB")

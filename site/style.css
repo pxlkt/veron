@@ -161,6 +161,24 @@ dialog {
   color: inherit;
 }
 dialog::backdrop { background: rgb(0 0 0 / 50%); }
+#files { width: min(420px, 94vw); }
+#files > p { margin: 4px 0 0; color: rgb(255 255 255 / 70%); }
+#files .soon { margin-top: 14px; }
+#files .soon a { color: #fff; text-decoration: underline; }
+#files ul { display: grid; gap: 8px; margin: 16px 0 0; padding: 0; list-style: none; }
+#files ul[hidden] { display: none; }
+#files li { display: flex; gap: 8px; }
+#files li a, #files li button {
+  height: 52px;
+  border-radius: 14px;
+  background: rgb(255 255 255 / 8%);
+  transition: background .2s;
+}
+#files li a { flex: 1; display: flex; align-items: center; justify-content: space-between; padding: 0 16px; }
+#files li button { flex: none; width: 52px; padding: 0; }
+#files li a:hover, #files li button:hover { background: rgb(255 255 255 / 16%); }
+#files small { font-size: 13px; color: rgb(255 255 255 / 58%); }
+#files svg { width: 20px; height: 20px; fill: currentColor; }
 form { display: grid; gap: 14px; }
 form div { display: flex; gap: 8px; align-items: center; }
 form i { flex: none; width: 10px; height: 2px; background: rgb(255 255 255 / 50%); }
@@ -182,3 +200,6 @@ input:focus { outline: 2px solid #fff; outline-offset: 0; }
   form div { display: grid; grid-template-columns: 1fr 1fr; }
   form i { display: none; }
 }
+
+/* 404.html */
+.lost { display: grid; flex: 1; place-content: center; justify-items: center; gap: 28px; padding: 0 20px 80px; }

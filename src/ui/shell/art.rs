@@ -17,6 +17,16 @@ const PEOPLE: [(&str, &str); 5] = [
     ("Otis", "thumbnails/Lanterns.png"),
     ("Pip", "thumbnails/Marquee.png"),
 ];
+/// How large pictures are drawn on the panels.
+const SIZES: [f32; 7] = [25., 28., 30., 32., 38., 40., 84.];
+/// What they have on in the lobby.
+const DRESSED: [[&str; 2]; 5] = [
+    ["mint", "flower"],
+    ["periwinkle", "headphones"],
+    ["coral", "bow"],
+    ["cocoa", "beanie"],
+    ["yellow", "glasses"],
+];
 
 fn call() -> Call {
     Call {
@@ -83,7 +93,7 @@ fn apps() -> Vec<App> {
 #[ignore = "Vulkan"]
 fn website_art() -> Result<()> {
     crate::icons::register_font();
-    for size in [28., 30., 32., 38., 40., 84.] {
+    for size in SIZES {
         for picture in PEOPLE.map(|(_, picture)| picture).iter().chain([&COVER]) {
             crate::icons::wait(picture, canvas::art_size([size; 2]))
         }
@@ -155,7 +165,9 @@ fn website_art() -> Result<()> {
     let at = r.desktop.now;
     r.desktop.shell.theater.begin(at, 0);
     r.desktop.shell.theater.menu = true;
-    shoot(&mut r, Some(Panel::Theater), &[("theater", "theater")])?;
+    shoot(&mut r, Some(Panel::Theater), &[("theater", "rooms")])?;
+    click(&mut r, Btn::Side(theater::Side::Seats));
+    shoot(&mut r, Some(Panel::Theater), &[("theater", "seats")])?;
     let link = &mut r.desktop.shell.lobby.link;
     link.status = lobby::Status::Hosting("paper-moon-quiet-harbor".into());
     link.members = (PEOPLE.iter().zip(0..))
@@ -164,8 +176,38 @@ fn website_art() -> Result<()> {
             name: (*name).into(),
             seat: id as usize,
             muted: id == 2,
-            look: Default::default(),
+            look: crate::avatar::Look {
+                worn: DRESSED[id as usize].map(String::from).into(),
+                ..Default::default()
+            },
         })
         .collect();
-    shoot(&mut r, Some(Panel::Theater), &[("theater", "lobby")])
+    let heads: Vec<_> = (1..PEOPLE.len() as u16)
+        .map(|id| (id, Pose::aimed([0.; 3], 0., 0.)))
+        .collect();
+    link.pretend(&heads, &[]);
+    let closet = &mut r.desktop.shell.dressing.closet;
+    for id in DRESSED[0] {
+        let items = &closet.avatar().folder.wardrobe;
+        let item = items.iter().position(|i| i.id == id).unwrap();
+        closet.toggle(item)
+    }
+    // Their pictures are taken one after the other.
+    let album = std::env::temp_dir().join(format!("veron-art-{}", std::process::id()));
+    r.desktop.shell.dressing.album.dir = Some(album.clone());
+    r.desktop.shell.gpu = Some(gpu.clone());
+    let start = std::time::Instant::now();
+    while r.desktop.shell.lobby.portraits.len() < PEOPLE.len() {
+        anyhow::ensure!(start.elapsed().as_secs() < 20, "no portraits");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        update(&mut r, (at * 1000.) as u32)
+    }
+    for picture in r.desktop.shell.lobby.portraits.values() {
+        for size in SIZES {
+            crate::icons::wait(picture, canvas::art_size([size; 2]))
+        }
+    }
+    let shot = shoot(&mut r, Some(Panel::Theater), &[("theater", "lobby")]);
+    std::fs::remove_dir_all(album)?;
+    shot
 }
