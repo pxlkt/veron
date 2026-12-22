@@ -8,6 +8,7 @@ layout(location=4) in vec4 weights;
 layout(location=0) out vec3 facing;
 layout(location=1) out vec3 standing;
 layout(location=2) out vec2 uv;
+layout(location=3) out vec3 toward;
 layout(std140,binding=8) uniform Bones {
     // Three rows for each: from the model at rest to where they stand.
     vec4 rows[768];
@@ -33,5 +34,8 @@ void main(){
     gl_Position=vec4(dot(p.clip[0],v),dot(p.clip[1],v),dot(p.clip[2],v),dot(p.clip[3],v));
     facing=vec3(dot(p.view[0].xyz,n),dot(p.view[1].xyz,n),dot(p.view[2].xyz,n));
     standing=n;
+    // The eye is where clip space has no place across, up or ahead.
+    vec3 a=p.clip[0].xyz, b=p.clip[1].xyz, c=p.clip[3].xyz, bc=cross(b,c);
+    toward=-(p.clip[0].w*bc+p.clip[1].w*cross(c,a)+p.clip[3].w*cross(a,b))/dot(a,bc)-at;
     uv=texcoord;
 }

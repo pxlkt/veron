@@ -283,6 +283,7 @@ impl Painter<'_> {
                         Style::Toon => 1.,
                         Style::Glow => 2.,
                         Style::Fuzzy => 3.,
+                        Style::Shiny => 4.,
                     };
                     let extra = [
                         style,

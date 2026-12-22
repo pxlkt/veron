@@ -41,7 +41,7 @@ export interface Limbs {
   foot?: string;
 }
 export const FINGERS = ["thumb", "index", "middle", "ring", "little"] as const;
-export const STYLES = ["plain", "toon", "glow", "fuzzy"] as const;
+export const STYLES = ["plain", "toon", "glow", "fuzzy", "shiny"] as const;
 export interface Look {
   picture?: string;
   color: Point;

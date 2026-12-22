@@ -109,7 +109,7 @@ One for each material, of the body here and of something worn in its item:
 | --- | --- |
 | `picture` | a PNG or JPEG |
 | `color` | `[r, g, b]` from 0 to 1 as on a screen, over the picture or alone |
-| `look` | `plain`, `toon` (an edge between light and shadow), `glow` (its own light) or `fuzzy` (brighter toward its edges) |
+| `look` | `plain`, `toon` (an edge between light and shadow), `glow` (its own light), `fuzzy` (brighter toward its edges) or `shiny` (light in it, as metal has, and glass where it is black) |
 | `solid` | 1, and see-through below that; 0 is not drawn |
 | `holes` | the picture has holes where it is see-through |
 | `thin` | seen from its back too, as cloth and strands of hair are |

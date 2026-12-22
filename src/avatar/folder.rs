@@ -117,6 +117,8 @@ pub enum Style {
     Glow,
     /// Brighter toward its edges, as short fur is.
     Fuzzy,
+    /// The room in it, as metal and glass have.
+    Shiny,
 }
 fn white() -> Point {
     [1.; 3]
