@@ -95,7 +95,9 @@ fn out([x, z]: [f32; 2], [a, b]: Area) -> [f32; 2] {
         return [near[0] + dx * k, near[1] + dz * k];
     }
     let ways = [x - a[0], b[0] - x, z - a[1], b[1] - z];
-    let i = (0..4).min_by(|&i, &j| ways[i].total_cmp(&ways[j])).unwrap_or(0);
+    let i = (0..4)
+        .min_by(|&i, &j| ways[i].total_cmp(&ways[j]))
+        .unwrap_or(0);
     match i {
         0 => [a[0] - GIRTH, z],
         1 => [b[0] + GIRTH, z],
@@ -244,7 +246,9 @@ mod tests {
             while let Some(at) = next.pop_front() {
                 for (dx, dz) in [(0.1, 0.), (-0.1, 0.), (0., 0.1), (0., -0.1)] {
                     let to = [at[0] + dx, at[1] + dz];
-                    let Some(clear) = plan.ground.clear(to) else { continue };
+                    let Some(clear) = plan.ground.clear(to) else {
+                        continue;
+                    };
                     if (clear[0] - at[0]).hypot(clear[1] - at[1]) < 0.03 {
                         continue;
                     }
@@ -268,7 +272,12 @@ mod tests {
                     Some(([x, z], *hit))
                 })
                 .collect();
-            assert!(bad.is_empty(), "{world:?}: {} {:?}", bad.len(), &bad[..bad.len().min(12)]);
+            assert!(
+                bad.is_empty(),
+                "{world:?}: {} {:?}",
+                bad.len(),
+                &bad[..bad.len().min(12)]
+            );
             // Every part of it is to be reached, and so is every seat.
             for (i, seat) in plan.seats.iter().enumerate() {
                 let [x, z] = Walk::begin(&plan.ground, world.seat_frame(i)).to;
@@ -300,9 +309,15 @@ mod tests {
         assert!((w.speed() - SPEED).abs() < 1e-3);
         // Up against the wall they stand still, and slide along it.
         go(&mut w, [0., -1.], 3.);
-        assert!((w.at[2] + 2.9 - GIRTH).abs() < 1e-3 && w.speed() < 0.02, "{w:?}");
+        assert!(
+            (w.at[2] + 2.9 - GIRTH).abs() < 1e-3 && w.speed() < 0.02,
+            "{w:?}"
+        );
         go(&mut w, [0.7, -0.7], 3.);
-        assert!(w.at[0] > 2.5 && (w.at[1] - 0.3 - STANDS).abs() < 0.01, "{w:?}");
+        assert!(
+            w.at[0] > 2.5 && (w.at[1] - 0.3 - STANDS).abs() < 0.01,
+            "{w:?}"
+        );
         go(&mut w, [0., 0.], 0.5);
         assert_eq!(w.speed(), 0.)
     }

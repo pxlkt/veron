@@ -334,10 +334,7 @@ impl Theater {
         let ground = &self.room.plan().ground;
         let shown = self.active() && self.immersion.target() > 0.;
         let there = shown && self.amount(now) * self.immersion.value(now) == 1.;
-        if self.seat[0].walk.is_none()
-            && there
-            && walk::pushed(push)
-            && self.blink.value(now) == 1.
+        if self.seat[0].walk.is_none() && there && walk::pushed(push) && self.blink.value(now) == 1.
         {
             let seat = self.room.seat_frame(self.seat[0].seat);
             self.seat[0].walk = Some(Walk::begin(ground, seat))
@@ -823,7 +820,10 @@ pub fn stride(r: &mut Registry, mut sample: Sample, over: Option<Id>) -> Sample 
     let busy = s.radial.engaged
         || sample.radial.contains(&true)
         || sample.grips.contains(&true)
-        || matches!(s.open, Some(Panel::Launcher | Panel::Activity | Panel::Dressing));
+        || matches!(
+            s.open,
+            Some(Panel::Launcher | Panel::Activity | Panel::Dressing)
+        );
     let t = &mut s.theater;
     let [x, y] = sample.sticks[0];
     let push = [x, -y];
@@ -886,7 +886,10 @@ fn hang(d: &Desktop, aspect: f32) -> Hang {
     let screen = t.room.plan().parts[part].screen;
     let [half_width, half_height] = screen.half;
     let (hall, blink) = match t.world(now, l.stands()) {
-        Some(room) => (room.frame, 1. - (1. - room.blink * room.amount) * (1. - gone)),
+        Some(room) => (
+            room.frame,
+            1. - (1. - room.blink * room.amount) * (1. - gone),
+        ),
         None => (l.frame(), 0.),
     };
     let ambient = l.room(stance(0., RISE, DEPTH, 0.));
@@ -1584,7 +1587,11 @@ mod tests {
                 }
                 t.seat[0].walk.map(|w| w.at)
             };
-            assert_eq!(go(&mut t, [0.; 2], 9), None, "a stick at rest walks nowhere");
+            assert_eq!(
+                go(&mut t, [0.; 2], 9),
+                None,
+                "a stick at rest walks nowhere"
+            );
             let mut at = go(&mut t, [0., 1.], 90);
             // Every way for long, they stay in the room and on its floor.
             for push in [[1., 0.], [0., -1.], [-1., 0.], [0., 1.], [0.7, 0.7]] {

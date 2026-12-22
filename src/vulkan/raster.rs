@@ -46,18 +46,14 @@ enum Shape {
     /// A `Vertex` mesh, opaque.
     Mesh,
     /// What people wear. `clear` is see-through.
-    Figure {
-        clear: bool,
-    },
+    Figure { clear: bool },
     /// The lake, which is a `Vertex` mesh too.
     Lake,
     /// A room of its own kind, with the vertices of `Geometry::room`.
     Room(i32),
     /// A strip the vertex shader lays out, blended over what is there.
     /// `solid` ones leave their depth behind.
-    Sheet {
-        solid: bool,
-    },
+    Sheet { solid: bool },
     /// A solid sheet that is the real world: it takes alpha away, which
     /// tells it from every other green.
     Real,
@@ -874,7 +870,11 @@ impl Viewport {
                     bind(p.worlds[w.world]);
                     show(w.film);
                     for (i, view) in w.views.iter().enumerate() {
-                        let sampler = if view.repeated { g.repeating } else { g.sampler };
+                        let sampler = if view.repeated {
+                            g.repeating
+                        } else {
+                            g.sampler
+                        };
                         show_at(2 + i as u32, &view.image, sampler)
                     }
                     let mut words = w.clip.as_flattened().to_vec();

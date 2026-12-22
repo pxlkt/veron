@@ -167,7 +167,15 @@ fn eyes(world: World) -> Vec<V3> {
     let plan = world.plan();
     let mut all: Vec<V3> = plan.seats.iter().map(|s| s.eye).collect();
     if world == World::Penthouse {
-        let walks = [[0., 2.6], [-4.5, 2.4], [-2., 5.], [-2.3, 9.4], [1.5, 6.], [3.2, 6.], [5.6, 7.]];
+        let walks = [
+            [0., 2.6],
+            [-4.5, 2.4],
+            [-2., 5.],
+            [-2.3, 9.4],
+            [1.5, 6.],
+            [3.2, 6.],
+            [5.6, 7.],
+        ];
         all.extend(walks.map(|at| {
             let [x, z] = at;
             [x, plan.ground.floor(at) + walk::STANDS, z]
@@ -216,10 +224,13 @@ fn sheets(world: World, mesh: &Builder) -> Vec<Sheet> {
     let highest = eyes.iter().map(|e| e[1]).fold(f32::MIN, f32::max) + 0.4;
     let lowest = eyes.iter().map(|e| e[1]).fold(f32::MAX, f32::min) - 0.4;
     for p in &mesh.patches {
-        let vertex = |i: usize, j: usize| {
-            mesh.vertices[p.base_vertex as usize + j * (p.cols + 1) + i]
-        };
-        let push = |out: &mut Vec<Sheet>, grid: Vec<Vertex>, cols: usize, rows: usize, disc: Option<[f32; 3]>| {
+        let vertex =
+            |i: usize, j: usize| mesh.vertices[p.base_vertex as usize + j * (p.cols + 1) + i];
+        let push = |out: &mut Vec<Sheet>,
+                    grid: Vec<Vertex>,
+                    cols: usize,
+                    rows: usize,
+                    disc: Option<[f32; 3]>| {
             let mut min = [f32::INFINITY; 3];
             let mut max = [f32::NEG_INFINITY; 3];
             let mut n = [0.; 3];
@@ -254,10 +265,13 @@ fn sheets(world: World, mesh: &Builder) -> Vec<Sheet> {
             };
             let finish = Finish::of(world, p.material, &lie);
             let r = ((min[0] + max[0]) / 2.).hypot((min[2] + max[2]) / 2.);
-            let far = r > FAR
-                || matches!(finish.kind, Kind::Sky | Kind::Tower | Kind::Streets);
+            let far = r > FAR || matches!(finish.kind, Kind::Sky | Kind::Tower | Kind::Streets);
             let worth = worth(&eyes, &finish, min, max);
-            let want = if far { [0.; 2] } else { size.map(|s| s * worth) };
+            let want = if far {
+                [0.; 2]
+            } else {
+                size.map(|s| s * worth)
+            };
             let drapes = p.material == Mist as u8 && p.cols == 48;
             out.push(Sheet {
                 material: p.material,
@@ -281,7 +295,9 @@ fn sheets(world: World, mesh: &Builder) -> Vec<Sheet> {
             // A drum: its side, and those of its ends that any eye is over or
             // under, which lie flat in the pictures.
             let rows = |a: usize, b: usize| {
-                (a..=b).flat_map(|j| (0..=32).map(move |i| (i, j))).map(|(i, j)| vertex(i, j))
+                (a..=b)
+                    .flat_map(|j| (0..=32).map(move |i| (i, j)))
+                    .map(|(i, j)| vertex(i, j))
             };
             let (hub, rim) = (vertex(0, 3), vertex(0, 2));
             let r = (rim[0] - hub[0]).hypot(rim[2] - hub[2]).max(0.001);
@@ -321,7 +337,13 @@ fn pack(sheets: &mut [Sheet], scale: f32, atlas: u32) -> bool {
     let mut order: Vec<_> = (sheets.iter().enumerate())
         .filter(|(_, s)| s.want[0] > 0.)
         // What is high is laid down.
-        .map(|(i, s)| (i, even(s.want[0].max(s.want[1])), even(s.want[0].min(s.want[1]))))
+        .map(|(i, s)| {
+            (
+                i,
+                even(s.want[0].max(s.want[1])),
+                even(s.want[0].min(s.want[1])),
+            )
+        })
         .collect();
     order.sort_by_key(|&(i, w, h)| (std::cmp::Reverse((h, w)), i));
     // How high it is filled, from each x to the next.
@@ -335,7 +357,10 @@ fn pack(sheets: &mut [Sheet], scale: f32, atlas: u32) -> bool {
             if x + w > atlas {
                 break;
             }
-            let over = (line[k..].iter()).take_while(|l| l.0 < x + w).map(|l| l.1).max();
+            let over = (line[k..].iter())
+                .take_while(|l| l.0 < x + w)
+                .map(|l| l.1)
+                .max();
             let y = over.unwrap();
             if best.is_none_or(|b| y < b.0) {
                 best = Some((y, k))
@@ -371,21 +396,30 @@ impl Sheet {
     /// Where on the grid a share of its width and height is, and how far into
     /// that cell.
     fn cell(shares: &[f32], x: f32) -> (usize, f32) {
-        let i = shares.partition_point(|&s| s <= x).clamp(1, shares.len() - 1) - 1;
+        let i = shares
+            .partition_point(|&s| s <= x)
+            .clamp(1, shares.len() - 1)
+            - 1;
         let k = (x - shares[i]) / (shares[i + 1] - shares[i]);
         (i, k.clamp(0., 1.))
     }
     fn spot(&self, u: f32, v: f32) -> (V3, V3) {
         if let Some([x, z, r]) = self.disc {
             let end = &self.grid[0];
-            return ([x + (2. * u - 1.) * r, end[1], z + (2. * v - 1.) * r], normal(end));
+            return (
+                [x + (2. * u - 1.) * r, end[1], z + (2. * v - 1.) * r],
+                normal(end),
+            );
         }
         let ((i, a), (j, b)) = (Self::cell(&self.across, u), Self::cell(&self.down, v));
         let row = self.cols + 1;
         let corner = |di, dj| &self.grid[(j + dj) * row + i + di];
         let mix = |f: fn(&Vertex) -> V3| {
             let [top, low] = [0, 1].map(|dj| {
-                add(scaled(f(corner(0, dj)), 1. - a), scaled(f(corner(1, dj)), a))
+                add(
+                    scaled(f(corner(0, dj)), 1. - a),
+                    scaled(f(corner(1, dj)), a),
+                )
             });
             add(scaled(top, 1. - b), scaled(low, b))
         };
@@ -458,7 +492,10 @@ impl Sheet {
                 [v * h / tile + dice[0], u * w / tile + dice[1]],
                 [down, along],
             ),
-            Grain::Long => ([u * w / tile + dice[0], v * h / tile + dice[1]], [along, down]),
+            Grain::Long => (
+                [u * w / tile + dice[0], v * h / tile + dice[1]],
+                [along, down],
+            ),
         }
     }
 }
@@ -514,9 +551,7 @@ fn encode(world: World, sheets: &[Sheet], atlas: u32) -> Vec<u8> {
             .sum::<f32>();
         sum / all.len() as f32
     };
-    groups.sort_by(|a, b| {
-        (a.0.0.cmp(&b.0.0)).then(distance(&a.1).total_cmp(&distance(&b.1)))
-    });
+    groups.sort_by(|a, b| (a.0.0.cmp(&b.0.0)).then(distance(&a.1).total_cmp(&distance(&b.1))));
     let mut out = Streams::default();
     let mut indices: Vec<u32> = vec![];
     let mut clusters = vec![];
@@ -529,10 +564,13 @@ fn encode(world: World, sheets: &[Sheet], atlas: u32) -> Vec<u8> {
                 min[a] = min[a].min(s.min[a]);
                 max[a] = max[a].max(s.max[a])
             }
-            let slot = slots.iter().position(|&l| l == s.finish.layer).unwrap_or_else(|| {
-                slots.push(s.finish.layer);
-                slots.len() - 1
-            });
+            let slot = slots
+                .iter()
+                .position(|&l| l == s.finish.layer)
+                .unwrap_or_else(|| {
+                    slots.push(s.finish.layer);
+                    slots.len() - 1
+                });
             let mut dice = Dice::new(i as u64);
             let dice = [dice.roll(), dice.roll()];
             let base = out.place.len() as u32;
@@ -550,8 +588,10 @@ fn encode(world: World, sheets: &[Sheet], atlas: u32) -> Vec<u8> {
                     let [place, along] = ROOM_UNITS;
                     out.place.push(at(v).map(|x| (x * place).round() as i32));
                     out.normal.push([n[0], n[1], n[2], v[7]].map(short));
-                    out.along.push([u[0], u[1], u[2], side].map(|x| (x * 127.).round() as i8));
-                    out.picture.push(picture.map(|x| (x * along).round() as i32));
+                    out.along
+                        .push([u[0], u[1], u[2], side].map(|x| (x * 127.).round() as i8));
+                    out.picture
+                        .push(picture.map(|x| (x * along).round() as i32));
                     out.light.push(light.map(|x| (x * 65535.).round() as u16));
                     let [r, g, b] = s.finish.tint.map(|c| byte(c.sqrt()));
                     out.tint.push([r, g, b, byte(s.finish.metal)]);
@@ -596,7 +636,11 @@ fn encode(world: World, sheets: &[Sheet], atlas: u32) -> Vec<u8> {
     each(&mut file, &out.along, 1);
     each(&mut file, &out.tint, 1);
     each(&mut file, &out.make, 1);
-    each(&mut file, &indices.iter().map(|&i| [i]).collect::<Vec<_>>(), 4);
+    each(
+        &mut file,
+        &indices.iter().map(|&i| [i]).collect::<Vec<_>>(),
+        4,
+    );
     file
 }
 /// Writes the first number of every one of `all`, then every second one, each
@@ -643,7 +687,11 @@ fn triangles(s: &Sheet) -> Vec<[u32; 3]> {
                     Kind::Sky => scaled(at(v[0]), -1.),
                     _ => mean,
                 };
-                out.push(if dot(face, mean) < 0. { [a, c, b] } else { [a, b, c] })
+                out.push(if dot(face, mean) < 0. {
+                    [a, c, b]
+                } else {
+                    [a, b, c]
+                })
             }
         }
     }
@@ -700,15 +748,24 @@ impl Tree {
         }
     }
     /// Fill in node `at` with `order`, whose first is triangle `first`.
-    fn split(bounds: &[[V3; 2]], order: &mut [usize], first: usize, nodes: &mut Vec<Node>, at: usize) {
+    fn split(
+        bounds: &[[V3; 2]],
+        order: &mut [usize],
+        first: usize,
+        nodes: &mut Vec<Node>,
+        at: usize,
+    ) {
         let around = |all: &[usize]| {
-            all.iter().fold([[f32::INFINITY; 3], [f32::NEG_INFINITY; 3]], |[a, b], &i| {
-                let [c, d] = bounds[i];
-                [
-                    std::array::from_fn(|k| a[k].min(c[k])),
-                    std::array::from_fn(|k| b[k].max(d[k])),
-                ]
-            })
+            all.iter().fold(
+                [[f32::INFINITY; 3], [f32::NEG_INFINITY; 3]],
+                |[a, b], &i| {
+                    let [c, d] = bounds[i];
+                    [
+                        std::array::from_fn(|k| a[k].min(c[k])),
+                        std::array::from_fn(|k| b[k].max(d[k])),
+                    ]
+                },
+            )
         };
         let area = |[a, b]: [V3; 2]| {
             let d = sub(b, a);
@@ -716,7 +773,15 @@ impl Tree {
         };
         let [min, max] = around(order);
         if nodes.len() <= at {
-            nodes.resize(at + 1, Node { min, max, first: 0, count: 0 })
+            nodes.resize(
+                at + 1,
+                Node {
+                    min,
+                    max,
+                    first: 0,
+                    count: 0,
+                },
+            )
         }
         nodes[at] = Node {
             min,
@@ -731,14 +796,21 @@ impl Tree {
         let middle = |i: usize, axis: usize| bounds[i][0][axis] + bounds[i][1][axis];
         let mut best = (f32::INFINITY, 0, 0.);
         for axis in 0..3 {
-            let low = order.iter().map(|&i| middle(i, axis)).fold(f32::INFINITY, f32::min);
-            let high = order.iter().map(|&i| middle(i, axis)).fold(f32::NEG_INFINITY, f32::max);
+            let low = order
+                .iter()
+                .map(|&i| middle(i, axis))
+                .fold(f32::INFINITY, f32::min);
+            let high = order
+                .iter()
+                .map(|&i| middle(i, axis))
+                .fold(f32::NEG_INFINITY, f32::max);
             if high - low < 1e-6 {
                 continue;
             }
             const BINS: usize = 12;
             let mut bins = [([[f32::INFINITY; 3], [f32::NEG_INFINITY; 3]], 0usize); BINS];
-            let bin = |i| (((middle(i, axis) - low) / (high - low) * BINS as f32) as usize).min(BINS - 1);
+            let bin =
+                |i| (((middle(i, axis) - low) / (high - low) * BINS as f32) as usize).min(BINS - 1);
             for &i in order.iter() {
                 let (around, count) = &mut bins[bin(i)];
                 for k in 0..3 {
@@ -755,9 +827,10 @@ impl Tree {
             };
             for cut in 1..BINS {
                 let side = |all: &[([V3; 2], usize)]| {
-                    all.iter().fold(([[f32::INFINITY; 3], [f32::NEG_INFINITY; 3]], 0), |(a, n), (b, m)| {
-                        (join(a, *b), n + m)
-                    })
+                    all.iter().fold(
+                        ([[f32::INFINITY; 3], [f32::NEG_INFINITY; 3]], 0),
+                        |(a, n), (b, m)| (join(a, *b), n + m),
+                    )
                 };
                 let ((a, n), (b, m)) = (side(&bins[..cut]), side(&bins[cut..]));
                 if n == 0 || m == 0 {
@@ -779,7 +852,15 @@ impl Tree {
             return;
         }
         let child = nodes.len();
-        nodes.resize(child + 2, Node { min, max, first: 0, count: 0 });
+        nodes.resize(
+            child + 2,
+            Node {
+                min,
+                max,
+                first: 0,
+                count: 0,
+            },
+        );
         nodes[at].first = child as u32;
         nodes[at].count = 0;
         let (a, b) = order.split_at_mut(left);
@@ -788,11 +869,20 @@ impl Tree {
     }
     /// The nearest thing along a ray, or with `any` whichever comes first.
     fn cast(&self, from: V3, way: V3, reach: f32, any: bool) -> Option<Hit> {
-        let over = way.map(|x| if x.abs() < 1e-9 { 1e9f32.copysign(x) } else { 1. / x });
+        let over = way.map(|x| {
+            if x.abs() < 1e-9 {
+                1e9f32.copysign(x)
+            } else {
+                1. / x
+            }
+        });
         let enter = |n: &Node, reach: f32| {
             let (mut near, mut far) = (0f32, reach);
             for a in 0..3 {
-                let (t, s) = ((n.min[a] - from[a]) * over[a], (n.max[a] - from[a]) * over[a]);
+                let (t, s) = (
+                    (n.min[a] - from[a]) * over[a],
+                    (n.max[a] - from[a]) * over[a],
+                );
                 near = near.max(t.min(s));
                 far = far.min(t.max(s))
             }
@@ -965,7 +1055,8 @@ impl Stage {
                 let row = s.cols + 1;
                 let lit = tri.map(|i| {
                     let i = i as usize;
-                    s.lit_at(s.share(i % row, i / row), atlas).map(|x| x * atlas as f32)
+                    s.lit_at(s.share(i % row, i / row), atlas)
+                        .map(|x| x * atlas as f32)
                 });
                 let (ab, ac) = (sub(p[1], p[0]), sub(p[2], p[0]));
                 let face = cross(ab, ac);
@@ -1056,7 +1147,12 @@ impl Stage {
                 }
                 if much > 0. {
                     sum += much;
-                    out.push(Piece { corners, area, lamp: k as u32, odds: sum })
+                    out.push(Piece {
+                        corners,
+                        area,
+                        lamp: k as u32,
+                        odds: sum,
+                    })
                 }
             }
         }
@@ -1107,7 +1203,9 @@ impl Stage {
         for k in 0..if all > 0. { rays } else { 0 } {
             let (p, n) = self.stand(spot, dice);
             let pick = (k as f32 + dice.roll()) / rays as f32 * all;
-            let i = pieces.partition_point(|p| p.odds <= pick).min(pieces.len() - 1);
+            let i = pieces
+                .partition_point(|p| p.odds <= pick)
+                .min(pieces.len() - 1);
             let piece = &pieces[i];
             let lamp = &self.lamps[piece.lamp as usize];
             let odds = (piece.odds - if i > 0 { pieces[i - 1].odds } else { 0. }) / all;
@@ -1127,14 +1225,21 @@ impl Stage {
             }
         }
         // The sun, or the moon, which are not points.
-        for (group, sun) in SUNS.iter().enumerate().filter(|_| self.world != World::Cinema) {
+        for (group, sun) in SUNS
+            .iter()
+            .enumerate()
+            .filter(|_| self.world != World::Cinema)
+        {
             let toward = unit(sun.toward);
             let [a, b] = beside(toward);
             for k in 0..rays {
                 let (p, n) = self.stand(spot, dice);
                 let share = (k as f32 + dice.roll()) / rays as f32;
                 let (r, t) = (share.sqrt() * sun.wide, dice.roll() * 2. * PI);
-                let way = unit(add(toward, add(scaled(a, r * t.cos()), scaled(b, r * t.sin()))));
+                let way = unit(add(
+                    toward,
+                    add(scaled(a, r * t.cos()), scaled(b, r * t.sin())),
+                ));
                 let much = dot(way, n);
                 if much > 0. && self.tree.clear(p, way, 1e4) {
                     out.add(group, scaled(sun.light, much / rays as f32), way)
@@ -1231,7 +1336,10 @@ fn spread<T: Sync, R: Send>(all: &[T], f: impl Fn(usize, &T) -> R + Sync) -> Vec
                 })
             })
             .collect();
-        threads.into_iter().flat_map(|t| t.join().unwrap()).collect()
+        threads
+            .into_iter()
+            .flat_map(|t| t.join().unwrap())
+            .collect()
     });
     parts.sort_by_key(|p| p.0);
     parts.into_iter().flat_map(|p| p.1).collect()
@@ -1240,7 +1348,13 @@ fn spread<T: Sync, R: Send>(all: &[T], f: impl Fn(usize, &T) -> R + Sync) -> Vec
 /// Evens out what few rays left uneven within each surface, but no more than
 /// that can explain: the edge of a shadow stays. `doubt` is how far off each
 /// may be, and `buried` how much of each is inside something.
-fn smooth(stage: &Stage, spots: &[Spot], rough: &[(Tally, f32)], rays: usize, reach: i32) -> Vec<Gathered> {
+fn smooth(
+    stage: &Stage,
+    spots: &[Spot],
+    rough: &[(Tally, f32)],
+    rays: usize,
+    reach: i32,
+) -> Vec<Gathered> {
     let size = (stage.atlas * stage.atlas) as usize;
     let mut place = vec![u32::MAX; size];
     for (i, s) in spots.iter().enumerate() {
@@ -1250,11 +1364,17 @@ fn smooth(stage: &Stage, spots: &[Spot], rough: &[(Tally, f32)], rays: usize, re
     // One's own doubt is itself in doubt: that of those round it helps.
     let near = |s: &Spot, reach: i32, f: &mut dyn FnMut(usize, i32)| {
         let [x, y, w, h] = stage.sheets[s.sheet as usize].rect.map(|k| k as i32);
-        let (i, j) = ((s.pixel % stage.atlas) as i32, (s.pixel / stage.atlas) as i32);
+        let (i, j) = (
+            (s.pixel % stage.atlas) as i32,
+            (s.pixel / stage.atlas) as i32,
+        );
         for b in (j - reach).max(y)..=(j + reach).min(y + h - 1) {
             for a in (i - reach).max(x)..=(i + reach).min(x + w - 1) {
                 let far = (a - i).pow(2) + (b - j).pow(2);
-                f(place[b as usize * stage.atlas as usize + a as usize] as usize, far)
+                f(
+                    place[b as usize * stage.atlas as usize + a as usize] as usize,
+                    far,
+                )
             }
         }
     };
@@ -1299,7 +1419,8 @@ fn light(stage: &Stage, detail: f32) -> Vec<Gathered> {
     let spots = stage.spots();
     let many = |n: f32| ((n * detail) as usize).max(4);
     let begun = std::time::Instant::now();
-    let squares: Vec<&[Spot]> = (spots.chunk_by(|a, b| (a.sheet, a.square) == (b.sheet, b.square))).collect();
+    let squares: Vec<&[Spot]> =
+        (spots.chunk_by(|a, b| (a.sheet, a.square) == (b.sheet, b.square))).collect();
     let rays = many(64.);
     let straight: Vec<(Tally, f32)> = spread(&squares, |i, square| {
         let pieces = stage.odds(square);
@@ -1354,9 +1475,7 @@ fn bleed(stage: &Stage, lit: &mut [Gathered], buried: &[f32]) {
         let index = |i: i32, j: i32| (j * n + i) as usize;
         let mut good: Vec<bool> = (y0..y1)
             .flat_map(|j| (x0..x1).map(move |i| (i, j)))
-            .map(|(i, j)| {
-                i >= x && j >= y && i < x + w && j < y + h && buried[index(i, j)] < 0.25
-            })
+            .map(|(i, j)| i >= x && j >= y && i < x + w && j < y + h && buried[index(i, j)] < 0.25)
             .collect();
         if !good.contains(&true) {
             for (k, g) in good.iter_mut().enumerate() {
@@ -1374,7 +1493,16 @@ fn bleed(stage: &Stage, lit: &mut [Gathered], buried: &[f32]) {
                     }
                     let mut sum = Gathered::default();
                     let mut count = 0.;
-                    for (di, dj) in [(-1, 0), (1, 0), (0, -1), (0, 1), (-1, -1), (1, 1), (-1, 1), (1, -1)] {
+                    for (di, dj) in [
+                        (-1, 0),
+                        (1, 0),
+                        (0, -1),
+                        (0, 1),
+                        (-1, -1),
+                        (1, 1),
+                        (-1, 1),
+                        (1, -1),
+                    ] {
                         let (a, b) = (i + di, j + dj);
                         if a < x0 || b < y0 || a >= x1 || b >= y1 {
                             continue;
@@ -1421,8 +1549,10 @@ fn raised(world: World, p: V3) -> [f32; GROUPS] {
 fn kept_light(c: V3) -> [u8; 3] {
     c.map(|c| ((c / MOST).clamp(0., 1.).sqrt() * 255.).round() as u8)
 }
+/// Where light mostly comes from. In the dark that is noise, which nobody sees
+/// but which takes up much of a compressed picture, so it fades out.
 fn kept_way(light: V3, way: V3) -> [u8; 3] {
-    let way = scaled(way, 1. / luma(light).max(1e-7));
+    let way = scaled(way, 1. / (luma(light) + 1e-3));
     way.map(|x| ((x.clamp(-1., 1.) * 0.5 + 0.5) * 255.).round() as u8)
 }
 /// Half the size of a picture of light.
@@ -1496,7 +1626,11 @@ fn bake() -> Result<()> {
                 let x = ((k as u32 % AROUND) as f32 + dice.roll()) / AROUND as f32;
                 let y = ((row % (AROUND / 2)) as f32 + dice.roll()) / (AROUND / 2) as f32;
                 let (turn, down) = ((x - 0.5) * 2. * PI, y * PI);
-                let way = [turn.sin() * down.sin(), down.cos(), -turn.cos() * down.sin()];
+                let way = [
+                    turn.sin() * down.sin(),
+                    down.cos(),
+                    -turn.cos() * down.sin(),
+                ];
                 if let Some((light, _)) = stage.seen(from, way, &lit, true) {
                     for (sum, light) in sum.iter_mut().zip(light) {
                         *sum = add(*sum, scaled(light, 1. / LOOKS as f32))
@@ -1536,7 +1670,10 @@ fn bake() -> Result<()> {
                 // The screen is where it is: room.frag can tell.
                 continue;
             }
-            let pixels: Vec<_> = small.iter().map(|l| kept_way(l.light[g], l.way[g])).collect();
+            let pixels: Vec<_> = small
+                .iter()
+                .map(|l| kept_way(l.light[g], l.way[g]))
+                .collect();
             ppm(&out.join(format!("way-{g}.ppm")), [ATLAS / 2; 2], &pixels)?
         }
     }
@@ -1548,7 +1685,11 @@ fn bake() -> Result<()> {
 #[test]
 fn the_rooms_are_lit_as_they_are_built() {
     for world in [World::Cinema, World::Penthouse] {
-        let path = format!("{}/rooms/{}/mesh.gz", env!("CARGO_MANIFEST_DIR"), folder(world));
+        let path = format!(
+            "{}/rooms/{}/mesh.gz",
+            env!("CARGO_MANIFEST_DIR"),
+            folder(world)
+        );
         let kept = zune_inflate::DeflateDecoder::new(&std::fs::read(path).unwrap())
             .decode_gzip()
             .unwrap();

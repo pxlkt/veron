@@ -49,7 +49,7 @@ def main() -> None:
         most, quality = {
             "materials": (MATERIAL, 80),
             "light": (LIGHT, 82),
-            "way": (WAY, 60),
+            "way": (WAY, 87),
             "around": (WAY, 75),
         }[folder if folder == "materials" else name.split("-")[0]]
         out = OUT / ("materials" if folder == "materials" else f"rooms/{folder}") / f"{name}.avif"

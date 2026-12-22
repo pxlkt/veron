@@ -1,11 +1,12 @@
 //! What people look like. An avatar is a folder with avatar.json in it, a
 //! body and what it wears; docs/AVATARS.md is for whoever makes one. `closet`
 //! has the ones there are, `rig` is one as it is dressed, and `figure` moves
-//! it. The browser has the same in web/src/avatar.
+//! it, with `gait` for how it walks. The browser has the same in web/src/avatar.
 pub mod closet;
 pub mod dressed;
 pub mod figure;
 pub mod folder;
+pub mod gait;
 pub mod model;
 pub mod photo;
 pub mod rig;

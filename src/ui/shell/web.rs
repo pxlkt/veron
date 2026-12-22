@@ -632,7 +632,7 @@ fn call(people: usize, more: Value) -> Step {
             json!({
                 "name": (["Ada", "Bo", "Cy", "Dee", "Eli", "Flo"][i % 6]),
                 "speaking": i == 1, "muted": i == 2,
-                "picture": if i == 0 { "thumbnails/Living.png" } else { "" },
+                "picture": if i == 0 { "thumbnails/Penthouse.png" } else { "" },
             })
         })
         .collect();
@@ -680,9 +680,7 @@ fn cases() -> Vec<(&'static str, Vec<Step>)> {
             Look(Some(name)),
             Press(Btn::Side(Side::Seats)),
             At(7001),
-            Look(Some(
-                ["cinema-seats", "penthouse-seats", "lake-seats"][i],
-            )),
+            Look(Some(["cinema-seats", "penthouse-seats", "lake-seats"][i])),
         ]);
         let mut time = 7010;
         let seats = world.plan().seats.len();
@@ -950,7 +948,7 @@ fn cases() -> Vec<(&'static str, Vec<Step>)> {
             screen(json!({ "volume": false })),
             player(
                 2,
-                json!({ "skips": true, "art": "thumbnails/Living.png", "volume": true }),
+                json!({ "skips": true, "art": "thumbnails/Penthouse.png", "volume": true }),
             ),
             player(
                 3,
@@ -1391,7 +1389,7 @@ fn export_web() -> Result<()> {
         set_in(FONT)?,
         "{FONT} is not installed, and another font would be measured"
     );
-    let art = "thumbnails/Living.png";
+    let art = "thumbnails/Penthouse.png";
     for size in [30., 84., 28.] {
         crate::icons::wait(art, art_size([size; 2]))
     }

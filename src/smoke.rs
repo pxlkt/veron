@@ -591,6 +591,11 @@ fn fullscreen_roundtrip() -> Result<()> {
     tick(&mut app, 2000)?;
     assert!(app.server.registry.windows[&id].width_m() > 1.2);
     tick(&mut app, 3100)?;
+    // Its pictures are unpacked on a thread, in a time of its own.
+    while app.backend.world().room.is_none() && start.elapsed() < Duration::from_secs(20) {
+        std::thread::sleep(Duration::from_millis(50));
+        tick(&mut app, 3100)?
+    }
     let scene = app.backend.world();
     let room = scene.sky.room.expect("the theater's room");
     assert_eq!((room.world, room.amount), (environment::World::Cinema, 1.));
@@ -2932,6 +2937,11 @@ fn two_verons_watch_together() -> Result<()> {
                 let mut hands = [hand(-0.2), hand(0.2)];
                 if let Some(to) = aim.get().filter(|_| i == 1) {
                     hands[1] = Some(pointing(Pose(hands[1].unwrap()).origin(), to))
+                }
+                // A stick scrolls what its laser is on. This one is to walk.
+                if i == 1 && push.get() != [0.; 2] {
+                    let [x, y, z] = Pose(hands[0].unwrap()).origin();
+                    hands[0] = Some(pointing([x, y, z], [x, y - 1., z - 0.2]))
                 }
                 let sample = input::Sample {
                     poses: hands,

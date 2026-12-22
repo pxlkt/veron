@@ -175,6 +175,7 @@ impl Finish {
             _ if is(Stone) => solid(Concrete, 2.2, [0.43, 0.41, 0.375]),
             _ if is(Material::Linen) && flat => dull(Layer::Plaster, 1., [0.72, 0.68, 0.60]),
             _ if is(Material::Linen) => cloth(Layer::Linen, 0.36, [0.68, 0.625, 0.535], 0.25),
+            _ if is(Soil) => dull(Concrete, 0.35, [0.050, 0.032, 0.021]),
             _ if is(Jade) => cloth(Layer::Wool, 0.36, [0.022, 0.125, 0.118], 0.4),
             _ if is(Material::Leaf) => Self {
                 rough: 0.9,

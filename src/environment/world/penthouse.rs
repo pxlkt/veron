@@ -233,7 +233,7 @@ fn lantern(b: &mut Builder, x: f32, y: f32, z: f32) {
 #[cfg(test)]
 fn plant(b: &mut Builder, x: f32, z: f32, height: f32) {
     drum(b, Stone, [x, FLOOR, z], 0.41, 0.61);
-    drum(b, Metal, [x, -0.39, z], 0.37, 0.02);
+    drum(b, Soil, [x, -0.39, z], 0.37, 0.02);
     for k in 0..37 {
         let (s, c) = (k as f32 * 2.4 + x).sin_cos();
         let a = k as f32 / 37.;
@@ -358,7 +358,11 @@ fn facade(b: &mut Builder) {
                 b.block(Metal, [x, 0.5, FRONT - 0.115], [0.048, 2.94, 0.04]);
             }
             for y in [-0.955, 1.95] {
-                b.block(Metal, [edge + side * 0.5, y, FRONT - 0.115], [1., 0.05, 0.04]);
+                b.block(
+                    Metal,
+                    [edge + side * 0.5, y, FRONT - 0.115],
+                    [1., 0.05, 0.04],
+                );
             }
             b.block(
                 Metal,

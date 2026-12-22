@@ -232,7 +232,7 @@ fn suite(b: &mut Builder, plan: &Plan) {
     for x in [BED - 0.72, BED + 0.72] {
         b.block(Metal, [x, 2.35, 9.49], [0.19, 0.07, 0.62]);
         b.block(Bronze, [x, 2.23, 9.48], [0.09, 0.22, 0.12]);
-        b.block(Metal, [x, 2.15, 9.46], [0.16, 0.105, 0.18]);
+        b.block(Metal, [x, 2.19, 9.42], [0.16, 0.105, 0.18]);
     }
     b.rounded(Wool, [BED, -0.98, 9.06], [3.76, 0.04, 3.44], 0.017, 0.);
     b.block(Metal, [BED, -0.87, 9.42], [2.08, 0.23, 2.32]);

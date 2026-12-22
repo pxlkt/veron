@@ -232,7 +232,8 @@ vec3 solid(vec3 V){
     float rough=touch.x*.6;
 #else
     vec3 relief=texture(reliefs,vec3(uv.xy,float(what.x))).rgb;
-    vec2 slope=relief.rg*2.-1.;
+    // Brushed metal has light torn to shreds, so it has less of its relief.
+    vec2 slope=(relief.rg*2.-1.)*(1.-.65*tint.a);
     vec3 N=normalize(T*slope.x+B*slope.y+flatN*sqrt(max(.05,1.-dot(slope,slope))));
     float rough=clamp(relief.b*touch.x,.07,1.);
 #endif
@@ -274,7 +275,7 @@ vec3 solid(vec3 V){
         seen*=min(1.,3.2*shade/(bright(seen)+.6*shade+1e-5));
         c+=seen*gives*(1.-.55*rough);
         float one=length(from);
-        c+=light*PI*one*one*glint(N,V,from/max(one,.01),max(rough,.16))*gives*.8;
+        c+=light*PI*one*one*glint(N,V,from/max(one,.01),max(rough,.24))*gives*.8;
         vec4 m=mirrored(here,R,rough);
         c+=m.rgb*m.a*gives*(1.-.6*rough)*min(1.,gets*30.)*much*.45;
     }

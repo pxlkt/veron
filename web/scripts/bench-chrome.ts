@@ -5,8 +5,8 @@ import { join, resolve } from "node:path";
 import { deflateSync } from "node:zlib";
 import { MATERIALS, readMesh } from "../src/render/hall.ts";
 
-export const SCRATCH_DIR =
-  "/var/tmp/claude-1000/-home-pxlkt--t3-scratch-2026-12-20-how-much-work-is-this-6c417c1d/17f72c34-831e-481c-9f59-560cc0bce4c0/scratchpad/web-rooms";
+/** What these scripts make for themselves, and may find again. */
+export const SCRATCH_DIR = "/var/tmp/veron-web";
 
 const CHROME_BIN = "/usr/bin/google-chrome-stable";
 

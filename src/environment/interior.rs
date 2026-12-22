@@ -4,11 +4,7 @@
 use super::{FRAME, Room, Sky, World, hall::Standing};
 use crate::vulkan::{Geometry, Gpu, Image, Kernel, Texture, View};
 use anyhow::{Context, Result};
-use std::{
-    sync::Arc,
-    thread::JoinHandle,
-    time::Instant,
-};
+use std::{sync::Arc, thread::JoinHandle, time::Instant};
 use zune_jpeg::{
     JpegDecoder,
     zune_core::{bytestream::ZCursor, colorspace::ColorSpace, options::DecoderOptions},
@@ -92,7 +88,9 @@ impl Square {
         for y in 0..half {
             for x in 0..half {
                 for c in 0..4 {
-                    let at = |i: usize, j: usize| u32::from(self.rgba[((2 * y + j) * n + 2 * x + i) * 4 + c]);
+                    let at = |i: usize, j: usize| {
+                        u32::from(self.rgba[((2 * y + j) * n + 2 * x + i) * 4 + c])
+                    };
                     rgba.push(((at(0, 0) + at(1, 0) + at(0, 1) + at(1, 1) + 2) / 4) as u8)
                 }
             }
@@ -113,7 +111,9 @@ impl Square {
                 let (i, h) = (x / 2, (x / 2 + if x % 2 == 0 { n - 1 } else { 1 }) % n);
                 for c in 0..4 {
                     let at = |x: usize, y: usize| u32::from(self.rgba[(y * n + x) * 4 + c]);
-                    rgba.push(((9 * at(i, j) + 3 * (at(h, j) + at(i, k)) + at(h, k) + 8) / 16) as u8)
+                    rgba.push(
+                        ((9 * at(i, j) + 3 * (at(h, j) + at(i, k)) + at(h, k) + 8) / 16) as u8,
+                    )
                 }
             }
         }
@@ -193,7 +193,8 @@ impl Parts {
                 layers.iter().copied().map(one).collect::<Vec<_>>()
             });
             fn join<T>(t: std::thread::ScopedJoinHandle<Result<T>>) -> Result<T> {
-                t.join().map_err(|_| anyhow::anyhow!("a picture was lost"))?
+                t.join()
+                    .map_err(|_| anyhow::anyhow!("a picture was lost"))?
             }
             let wait = |all: [Option<_>; GROUPS]| -> Result<[Arc<Image>; GROUPS]> {
                 let mut out = [(); GROUPS].map(|_| blank.clone());
@@ -254,7 +255,14 @@ impl Interior {
     /// `small` has all pictures at half their size, as the browser does.
     pub fn new(g: &Arc<Gpu>, world: World, small: bool) -> Result<Self> {
         let size = LIGHT >> u32::from(small);
-        let mut heavens = Texture::new(g, if world.has_daylight() { HEAVENS } else { [1; 2] })?;
+        let mut heavens = Texture::new(
+            g,
+            if world.has_daylight() {
+                HEAVENS
+            } else {
+                [1; 2]
+            },
+        )?;
         if world.has_daylight() {
             heavens.run(kernel!("heavens", 2, 0), &[], &WEST.map(f32::to_bits))?
         } else {
@@ -304,7 +312,11 @@ impl Interior {
             }
         }
         let params = [self.world as u32, now[0].to_bits(), now[1].to_bits()];
-        let light: Vec<_> = parts.light.iter().chain([&parts.films[room.part]]).collect();
+        let light: Vec<_> = parts
+            .light
+            .iter()
+            .chain([&parts.films[room.part]])
+            .collect();
         (self.light).draw(kernel!("room-light", 3, 5), &light, &params)?;
         let way: Vec<_> = parts.light.iter().chain(&parts.way).collect();
         (self.way).draw(kernel!("room-way", 3, 8), &way, &params)?;
@@ -341,7 +353,12 @@ impl Interior {
             }
             std::thread::sleep(std::time::Duration::from_millis(2))
         }
-        for t in [&mut self.light, &mut self.way, &mut self.around, &mut self.heavens] {
+        for t in [
+            &mut self.light,
+            &mut self.way,
+            &mut self.around,
+            &mut self.heavens,
+        ] {
             t.wait()?
         }
         Ok(())

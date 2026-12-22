@@ -5,6 +5,7 @@
 //! All of it is worked out as the model has its axes, y up and facing +z,
 //! from where the seat's eyes are.
 use super::{
+    gait::Gait,
     rig::{Arm, Chain, Leg, Rig, Shift},
     turn::*,
 };
@@ -64,19 +65,18 @@ pub struct Figure {
     swings: Vec<Swing>,
     /// The body faces this way while they stand.
     yaw: f32,
-    feet: [Foot; 2],
+    gait: Gait,
+    /// Where their own head was.
+    was: Point,
+    /// How they were before they sat down or got up, where their head was
+    /// then, and how far they are from there.
+    before: Option<(Posed, Point, f32)>,
+    sits: bool,
     face: Face,
     fresh: bool,
 }
 /// Where the ends of a chain's bones are, and how fast.
 struct Swing(Vec<[Point; 2]>);
-#[derive(Clone, Copy, Default)]
-struct Foot {
-    at: Point,
-    from: Point,
-    /// How far through its step it is.
-    step: f32,
-}
 struct Face {
     mouth: [f32; 3],
     /// How long until the next blink, below 0 while there is one.
@@ -109,11 +109,15 @@ const CURL: [f32; 3] = [1.25, 1.6, 1.1];
 const THUMB: [f32; 3] = [0.35, 0.5, 0.8];
 /// A body turns once the head has gone this far round.
 const ROUND: f32 = 0.7;
-/// A foot steps once it is this far from where it belongs, for this long, and
-/// this high.
-const STRAY: f32 = 0.16;
-const STEP: f32 = 0.26;
-const LIFT: f32 = 0.07;
+/// The hips go round with a leg that is ahead by this much, and the chest the
+/// other way.
+const TWIST: f32 = 0.13;
+/// How far arms swing against the legs, in arm's lengths.
+const ARMS: f32 = 0.42;
+/// How long it takes to sit down or to get up.
+const RISE: f32 = 0.45;
+/// How long the legs would be of someone who has none, for how high the eyes are.
+const LEGS: f32 = 0.7;
 /// A tail behind someone who sits goes round to the side: at its root, and
 /// along the rest of it.
 const ASIDE: [f32; 2] = [1.3, 1.2];
@@ -121,6 +125,8 @@ const ASIDE: [f32; 2] = [1.3, 1.2];
 const RATE: f32 = 120.;
 /// Swings a second, for a chain that is limp and for one that hardly gives.
 const SWINGS: [f32; 2] = [0.9, 6.];
+/// The share of a walk that what swings does without lagging behind.
+const ALONG: f32 = 0.8;
 /// Further than this in one go is no movement, but another place.
 const JUMP: f32 = 0.7;
 const SHUT: f32 = 0.16;
@@ -204,7 +210,10 @@ impl Figure {
                 .map(|c| Swing(vec![[[0.; 3]; 2]; c.links.len()]))
                 .collect(),
             yaw: 0.,
-            feet: Default::default(),
+            gait: Gait::default(),
+            was: [0.; 3],
+            before: None,
+            sits: false,
             fresh: true,
             face,
             rig,
@@ -223,6 +232,7 @@ impl Figure {
         self.face(now, since, &mut goal, &mut set);
         goal.follow(&self.rig, &set);
         let far = length(sub(goal.at[self.rig.head], before)) > JUMP;
+        self.settle(now, since, self.fresh || far, &mut goal);
         // Nothing that swings goes through what they lie or stand on.
         let ground = match now.stance {
             Stance::Shown => f32::MIN,
@@ -232,6 +242,35 @@ impl Figure {
         };
         self.swing(goal, ground, since, self.fresh || far);
         self.fresh = false
+    }
+    /// Nobody sits one moment and stands the next.
+    fn settle(&mut self, now: &Now, since: f32, fresh: bool, goal: &mut Posed) {
+        let sits = matches!(now.stance, Stance::Seated(_));
+        let (here, _) = placed(now.head);
+        let last = std::mem::replace(&mut self.was, here);
+        if fresh || now.stance == Stance::Shown {
+            self.before = None
+        } else if sits != self.sits {
+            self.before = Some((self.posed.clone(), last, 0.))
+        }
+        self.sits = sits;
+        let Some((was, then, t)) = &mut self.before else {
+            return;
+        };
+        *t += since / RISE;
+        if *t >= 1. {
+            self.before = None;
+            return;
+        }
+        let k = *t * *t * (3. - 2. * *t);
+        // All of them comes along with their head, which looks where it does.
+        let moved = sub(here, *then);
+        for i in 0..goal.at.len() {
+            goal.at[i] = lerp(add(was.at[i], moved, 1.), goal.at[i], k);
+            if i != self.rig.head {
+                goal.turns[i] = mix(was.turns[i], goal.turns[i], k)
+            }
+        }
     }
     /// Bones above their children keep what was chosen for them, and all
     /// others go along.
@@ -266,12 +305,26 @@ impl Figure {
             }
             _ => {}
         }
+        let legs = rig.legs.iter().flatten();
+        let legs =
+            legs.map(|l| length(rig.way(l.upper, l.lower)) + length(rig.way(l.lower, l.foot)));
+        let legs = legs.reduce(f32::max);
+        let long_legs = legs.unwrap_or(rig.eyes[1] * LEGS).max(0.05);
+        if let Stance::Standing { .. } = now.stance {
+            let (at, has) = (eyes, legs.is_some());
+            self.gait.go(at, self.yaw, long_legs, has, since)
+        } else {
+            self.gait.stop()
+        }
+        let stride = self.gait.now;
+        eyes[1] += stride.up;
         let head = sub(eyes, turn(look, to_eyes));
         // They face where the head does, seen from above. Of one that looks
         // straight up or down, its top says where.
         let (nose, top) = (turn(look, AHEAD), turn(look, UP));
         let facing = add(nose, top, -nose[1]);
         let yaw = facing[0].atan2(facing[2]);
+        let yaw = yaw + stride.round(yaw);
         let seated = matches!(now.stance, Stance::Seated(_)) && rig.hips.is_some();
         if seated {
             self.yaw = 0.
@@ -280,7 +333,8 @@ impl Figure {
         } else {
             let off = crate::geom::wrap(yaw - self.yaw);
             let past = off - off.clamp(-ROUND, ROUND);
-            self.yaw += past + (off - past) * (1. - (-since * 1.5).exp())
+            let soon = 1.5 + 5. * stride.much;
+            self.yaw += past + (off - past) * (1. - (-since * soon).exp())
         }
         let body = about(UP, self.yaw);
 
@@ -304,6 +358,10 @@ impl Figure {
             }
             Stance::Shown => return,
         };
+        // Feet belong under where the hips would be without a step in them.
+        let still = hips;
+        let hips = add(hips, stride.lean, -1.);
+        let hips = add(hips, turn(body, [1., 0., 0.]), stride.sway);
         let line = sub(head, hips);
         let trunk = if rig.trunk.is_empty() {
             look
@@ -322,6 +380,16 @@ impl Figure {
             };
             goal.at[b] = add(hips, turn(trunk, rig.way(first, b)), stretch);
             goal.turns[b] = then(trunk, mix(NONE, turned, share));
+            if stride.much > 0. {
+                let by = if Some(b) == rig.hips {
+                    -stride.swing()
+                } else if share > 0. {
+                    stride.swing()
+                } else {
+                    0.
+                };
+                goal.turns[b] = then(about(UP, by * TWIST), goal.turns[b])
+            }
             set[b] = true
         }
         goal.at[rig.head] = head;
@@ -348,11 +416,13 @@ impl Figure {
                     let palm = frame(turn(turned, AHEAD), turn(turned, [-side, 0., 0.]));
                     (wrist, then(palm, back(arm.palm)))
                 });
-                reach(rig, arm, side, hand, [hips, line], seated, chest, goal, set);
+                // They hang, and swing against the legs.
+                let swing = (!seated).then_some([-side * stride.swing(), stride.much]);
+                reach(rig, arm, side, hand, [hips, line], swing, chest, goal, set);
                 self.curl(arm, rig.grips[i].unwrap_or(now.curls[i]), goal, set)
             }
         }
-        self.stand(now.stance, hips, since, goal, set);
+        self.stand(now.stance, still, long_legs, since, goal, set);
         if seated {
             self.tuck(goal, set)
         }
@@ -375,13 +445,13 @@ impl Figure {
         &mut self,
         stance: Stance,
         hips: Point,
+        long: f32,
         since: f32,
         goal: &mut Posed,
         set: &mut [bool],
     ) {
         let rig = &self.rig;
         let body = about(UP, self.yaw);
-        let speed = |a: Foot, home: Point| length(sub([home[0], a.at[1], home[2]], a.at));
         for (i, leg) in rig.legs.iter().enumerate() {
             let Some(leg) = leg else { continue };
             let side = if i == 0 { 1. } else { -1. };
@@ -416,28 +486,8 @@ impl Figure {
                     let first = rig.hips.unwrap_or(rig.head);
                     let home = add(hips, turn(body, rig.way(first, leg.foot)), 1.);
                     let home = [home[0], ankle - floor, home[2]];
-                    let [mut foot, other] = [self.feet[i], self.feet[1 - i]];
-                    if self.fresh || speed(foot, home) > JUMP {
-                        foot = Foot {
-                            at: home,
-                            from: home,
-                            step: 1.,
-                        }
-                    } else if foot.step < 1. {
-                        foot.step = (foot.step + since / STEP).min(1.);
-                        let t = foot.step;
-                        let mut at = lerp(foot.from, home, t * t * (3. - 2. * t));
-                        at[1] = home[1] + LIFT * (PI * t).sin();
-                        foot.at = at
-                    } else if speed(foot, home) > STRAY && other.step >= 1. {
-                        foot = Foot {
-                            from: foot.at,
-                            step: 0.,
-                            ..foot
-                        }
-                    }
-                    self.feet[i] = foot;
-                    (foot.at, turn(body, [side * 0.08, 0., 1.]), body)
+                    let (at, sole) = self.gait.foot(i, home, self.yaw, long, since);
+                    (at, turn(body, [side * 0.08, 0., 1.]), sole)
                 }
                 Stance::Shown => return,
             };
@@ -561,6 +611,7 @@ impl Figure {
                 loose[link.bone] = Some((c, l))
             }
         }
+        let got = self.gait.got(since);
         let steps = ((since * RATE).round() as usize).clamp(1, 12);
         let h = since / steps as f32;
         // The body itself is where it is to be, so it can be bumped into.
@@ -588,6 +639,8 @@ impl Figure {
             };
             if fresh {
                 *state = [add(pull.from, pull.goal(), pull.long), [0.; 3]]
+            } else {
+                state[0] = add(state[0], got, ALONG)
             }
             for _ in 0..steps {
                 pull.step(state, h)
@@ -681,7 +734,7 @@ fn reach(
     side: f32,
     hand: Option<(Point, Turn)>,
     [hips, line]: [Point; 2],
-    seated: bool,
+    swing: Option<[f32; 2]>,
     chest: Turn,
     goal: &mut Posed,
     set: &mut [bool],
@@ -690,7 +743,12 @@ fn reach(
     let long: f32 = ways.into_iter().map(length).sum();
     let from = goal.at[arm.upper];
     let to = hand.map(|h| h.0).unwrap_or_else(|| {
-        if seated {
+        if let Some([ahead, much]) = swing {
+            // Bent a little as it comes forward, and hardly as it goes back.
+            let by = [side * 0.22, -1., 0.1 + 0.04 * much + ARMS * ahead];
+            let bent = 0.96 - 0.03 * much - 0.09 * ahead.max(0.);
+            add(from, turn(chest, unit(by)), long * bent)
+        } else {
             // On the thighs, or beside them if those lie flat.
             let ahead = unit(add(
                 AHEAD,
@@ -699,9 +757,6 @@ fn reach(
             ));
             let on = add(hips, ahead, long * 0.55);
             [on[0] + side * 0.15, on[1] + rig.seat * 0.3, on[2]]
-        } else {
-            let by = turn(chest, unit([side * 0.22, -1., 0.1]));
-            add(from, by, long * 0.96)
         }
     });
     let mut from = from;

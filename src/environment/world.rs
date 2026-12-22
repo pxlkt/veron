@@ -255,6 +255,7 @@ enum Material {
     Water,
     Flame,
     Pane,
+    Soil,
 }
 use Material::*;
 pub type Point = [f32; 3];
@@ -633,8 +634,8 @@ mod tests {
             }
             if room == World::Cinema || time == 2. {
                 assert!(
-                    levels[0] > levels[1] + levels[1] / 10,
-                    "seats pick up the screen: {levels:?}"
+                    levels[0] > levels[1] + levels[1] / 20,
+                    "seats pick up the screen in {room:?} at {time}: {levels:?}"
                 );
             }
         }

@@ -135,9 +135,20 @@ fn penthouse_views() -> Result<()> {
                 ];
                 if i == 1 {
                     match name {
-                        "Bed" => views.push(("preview", [2.62, 0.04, 6.91], 2.58, 0.31)),
-                        "Living" => views.push(("preview", [-1.44, 0.82, 9.87], -1.01, -0.17)),
+                        "Bed" => views.extend([
+                            ("preview", [2.62, 0.04, 6.91], 2.58, 0.31),
+                            ("living", [2.5, 0.6, 5.8], -FRAC_PI_2, -0.1),
+                            ("deck", [4.6, 0.6, 7.2], -0.2, -0.05),
+                        ]),
+                        "Living" => views.extend([
+                            ("preview", [-1.44, 0.82, 9.87], -1.01, -0.17),
+                            ("deck", [-1.2, 0.6, 7.6], -0.2, -0.05),
+                            ("bed", [-0.4, 0.6, 5.8], 1.7, -0.1),
+                            ("door", [-2., 0.6, 4.], PI + 0.5, -0.1),
+                        ]),
                         _ => views.extend([
+                            ("inside", [-0.9, 0.6, 2.3], PI, -0.08),
+                            ("glass", [2.8, 0.6, 1.6], PI - 0.35, -0.08),
                             ("outside", [-10.8, 6., -10.8], 2.45, -0.39),
                             ("city", [-4.6, 0.4, -5.2], -0.54, 0.04),
                         ]),
@@ -150,7 +161,7 @@ fn penthouse_views() -> Result<()> {
                     if name == "Deck"
                         && !matches!(
                             label,
-                            "outside" | "back" | "city" | "left" | "right" | "screen"
+                            "outside" | "back" | "city" | "inside" | "glass" | "screen"
                         )
                     {
                         continue;
@@ -170,11 +181,7 @@ fn penthouse_views() -> Result<()> {
                     };
                     draw(&mut viewport, &view, &scene, 0., &[], &[])?;
                     let pixels = viewport.texture.pixels()?;
-                    png(
-                        &format!("{name}-{}-{phase}-{label}", i + 1),
-                        size,
-                        &pixels,
-                    )?;
+                    png(&format!("{name}-{}-{phase}-{label}", i + 1), size, &pixels)?;
 
                     if label == "ahead" && time == 2. && std::env::var_os("VERON_FILM").is_none() {
                         // Below the screen: the duvet or the coffee tables,
@@ -190,10 +197,7 @@ fn penthouse_views() -> Result<()> {
                         scene.sky.glow = None;
                         draw(&mut viewport, &view, &scene, 0., &[], &[])?;
                         let dark = reflected(&viewport.texture.pixels()?);
-                        assert!(
-                            reflected(&pixels) > dark + dark / 10,
-                            "{name} screen spill"
-                        );
+                        assert!(reflected(&pixels) > dark + dark / 10, "{name} screen spill");
                         scene.sky.glow = sky.glow;
                     }
                 }

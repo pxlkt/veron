@@ -183,7 +183,12 @@ mod tests {
         let mut out = std::fs::File::create(path)?;
         write!(out, "P5\n{} {}\n255\n", LAND[0], LAND[1] * 4)?;
         for channel in 0..4 {
-            let plane: Vec<u8> = pixels.as_chunks::<4>().0.iter().map(|p| p[channel]).collect();
+            let plane: Vec<u8> = pixels
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|p| p[channel])
+                .collect();
             out.write_all(&plane)?
         }
         Ok(())

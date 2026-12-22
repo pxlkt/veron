@@ -7,11 +7,11 @@ use ash::{
     vk::{self, Handle},
 };
 pub use figure::{Figure, Shape, Skin, Wear, Worn};
+#[cfg(test)]
+pub use raster::ROOM_UNITS;
 pub use raster::{
     Draw, Fill, Geometry, Mesh, Picture, Raster, Sheet, Sky, Vertex, View, Viewport, WorldDraw,
 };
-#[cfg(test)]
-pub use raster::ROOM_UNITS;
 use scopeguard::{ScopeGuard, guard};
 use smithay::{
     backend::{
@@ -182,9 +182,11 @@ impl Gpu {
             extensions.dedup();
             let names: Vec<_> = extensions.iter().map(|e| e.as_ptr()).collect();
             // Floors are seen at a slant.
-            let slanted = instance.get_physical_device_features(physical).sampler_anisotropy;
-            let features = vk::PhysicalDeviceFeatures::default()
-                .sampler_anisotropy(slanted == vk::TRUE);
+            let slanted = instance
+                .get_physical_device_features(physical)
+                .sampler_anisotropy;
+            let features =
+                vk::PhysicalDeviceFeatures::default().sampler_anisotropy(slanted == vk::TRUE);
             let device = guard(
                 instance.create_device(
                     physical,
@@ -209,7 +211,9 @@ impl Gpu {
             let push = ash::khr::push_descriptor::Device::new(&instance, &device);
             let linear = vk::SamplerCreateInfo::default()
                 .mag_filter(vk::Filter::LINEAR)
-                .min_filter(vk::Filter::LINEAR);
+                .min_filter(vk::Filter::LINEAR)
+                .mipmap_mode(vk::SamplerMipmapMode::LINEAR)
+                .max_lod(vk::LOD_CLAMP_NONE);
             let edge = vk::SamplerAddressMode::CLAMP_TO_EDGE;
             let sampler = guard(
                 device.create_sampler(&linear.address_mode_u(edge).address_mode_v(edge), None)?,
@@ -217,8 +221,6 @@ impl Gpu {
             );
             let repeating = device.create_sampler(
                 &linear
-                    .mipmap_mode(vk::SamplerMipmapMode::LINEAR)
-                    .max_lod(vk::LOD_CLAMP_NONE)
                     .anisotropy_enable(slanted == vk::TRUE)
                     .max_anisotropy(8.),
                 None,
@@ -663,7 +665,13 @@ impl Image {
                     depth: 1,
                 });
             unsafe {
-                (g.device).cmd_copy_buffer_to_image(cmd, store.buffer, image.image, copied.0, &[copy])
+                (g.device).cmd_copy_buffer_to_image(
+                    cmd,
+                    store.buffer,
+                    image.image,
+                    copied.0,
+                    &[copy],
+                )
             }
             image.shrink(cmd, copied)
         })?;
