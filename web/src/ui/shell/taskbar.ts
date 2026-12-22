@@ -4,7 +4,7 @@ import { Tween } from "../anim.ts";
 import { type Matrix, type Pair } from "../geom.ts";
 import type { Desktop, Spec } from "../mod.ts";
 import type { Registry } from "../registry.ts";
-import { Canvas, GLASS, HI, type Rect, UNIT } from "./canvas.ts";
+import { Canvas, GLASS, HI, type Rect, UNIT, place } from "./canvas.ts";
 import { type Panel, type Shell, clockTime, localDate } from "./mod.ts";
 import type { Entry } from "./pins.ts";
 
@@ -52,6 +52,16 @@ export function pressOf(
   const first =
     windows.find((id) => id === focused) ?? windows.find(minimized) ?? windows[0]!;
   return { Show: [first, ...windows.filter((id) => id !== first)] };
+}
+/** Where the icon of the app that this window is of stands, and how wide it
+ *  is. */
+export function iconOf(d: Desktop, id: number): [Matrix, number] | null {
+  const { pins } = d.shell;
+  const entry = pins.entries.find((e) => e.windows.includes(id));
+  const slot = entry && pins.slots.find((s) => s.key === entry.key);
+  if (!slot) return null;
+  const center: Pair = [ICONS + slot.x.value(d.now) + SLOT[2] / 2, HEIGHT / 2];
+  return [place(pose(d), size(d.shell, d.now, pins.span.value(d.now)), center), ICON * UNIT];
 }
 export function pose(d: Desktop): Matrix {
   const a = d.shell.bar.show.value(d.now);

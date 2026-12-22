@@ -1,6 +1,6 @@
 //! src/layout.rs, as far as theater goes by it: where the desktop stands
 //! round the user. Windows are not arranged here.
-import { CENTER, type Matrix, type Pair, type Point, Pose, aimed, clamp } from "./geom.ts";
+import { CENTER, type Matrix, type Pair, type Point, Pose, aimed, clamp, wrap } from "./geom.ts";
 
 /** A new window opens this far from the eyes, its middle this far below
  *  their level, as an angle. */
@@ -29,16 +29,19 @@ export class Facing {
   }
   /** The world's frame when it stands like this. */
   frame(): Matrix {
+    const { azimuth, tilt } = this.lean;
+    if (tilt === 0) return this.upright();
+    return Pose(this.upright()).about(this.center, [Math.cos(azimuth), 0, Math.sin(azimuth)], tilt);
+  }
+  /** The same if it did not lean. */
+  upright(): Matrix {
     const [s, c] = [Math.sin(this.heading), Math.cos(this.heading)];
     const [x, y, z] = this.center;
-    const upright: Matrix = [
+    return [
       [c, 0, -s, x],
       [0, 1, 0, y],
       [s, 0, c, z],
     ];
-    if (this.lean.tilt === 0) return upright;
-    const { azimuth, tilt } = this.lean;
-    return Pose(upright).about(this.center, [Math.cos(azimuth), 0, Math.sin(azimuth)], tilt);
   }
 }
 const LEAN: Pair = [0.2, 0.4];
@@ -68,10 +71,19 @@ export class Layout {
   remove(id: number): void {
     this.sizes.delete(id);
   }
+  /** Turn the world round someone's head: they see it go past, and are where
+   *  they were in it. */
+  turn(by: number, [x, , z]: Point): void {
+    const [s, c] = [Math.sin(by), Math.cos(by)];
+    const [a, y, b] = [this.center[0] - x, this.center[1], this.center[2] - z];
+    this.center = [x + a * c - b * s, y, z + a * s + b * c];
+    this.heading = wrap(this.heading + by);
+  }
   frame(): Matrix {
     return this.stands().frame();
   }
-  /** The same without the lean: environments, rooms and whoever is in them stand in it. */
+  /** The same without the lean: environments, rooms and whoever is in them
+   *  stand in it. */
   ground(): Matrix {
     return this.stands().upright();
   }

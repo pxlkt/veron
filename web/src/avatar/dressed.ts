@@ -24,7 +24,7 @@ export class Dressed {
   ) {}
   /** Gets all that is worn. */
   static async of(avatar: Avatar, worn: string[], seed: number): Promise<Dressed> {
-    const rig = rigOf(avatar.folder, await avatar.models(worn), worn);
+    const rig = rigOf(avatar.folder, await avatar.models(worn), worn, await controllers());
     const skin = async (look: Style): Promise<Skin> => ({
       look,
       picture: look.picture == null ? null : await avatar.picture(look.picture),

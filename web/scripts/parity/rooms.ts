@@ -203,9 +203,10 @@ function buildParityViews(): ParityViewSpec[] {
     const seat = info.plan.seats[seatIdx]!;
     const seatEye = opts.at ?? seat.eye;
     const part = opts.part ?? seat.part;
-    const { screen, level } = info.plan.parts[seat.part]!;
+    const { screen } = info.plan.parts[seat.part]!;
     const baseYaw = screen.angles[0];
-    const basePitch = level ? screen.angles[1] * 0.65 : -0.045;
+    // One that hangs overhead is looked up at.
+    const basePitch = screen.angles[1] > 0.5 ? screen.angles[1] * 0.65 : -0.045;
     const yaw = baseYaw + (opts.yawOffset ?? 0);
     const pitch = opts.pitch ?? basePitch;
     const shift = opts.shift ?? [0, 0, 0];

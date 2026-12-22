@@ -1,6 +1,7 @@
 //! src/ui/shell/lobby.rs, of which a browser has the guest's side: the way
 //! into a lobby, and once they are in one who is there. Everyone else has a
 //! page, with how loud they are to us.
+import { gesture } from "../../avatar/figure.ts";
 import { type Matrix, type Pair, Pose, clamp } from "../geom.ts";
 import type { Glyph } from "../glyph.ts";
 import type { Desktop } from "../mod.ts";
@@ -273,7 +274,8 @@ export function body(d: Desktop, hands: tags.Body["hands"], curls: tags.Body["cu
   return {
     head: within(head),
     hands: [within(hands[0]), within(hands[1])],
-    curls,
+    // The controllers are in their hands as they are, or nobody sees them.
+    curls: theater.menu ? curls : [gesture(curls[0]), gesture(curls[1])],
     stands: theater.stood(),
     left: theater.seat[0].left,
     jumps: theater.jumps(),

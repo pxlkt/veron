@@ -54,6 +54,8 @@ export type Item =
   | { Box: [Rect, number, Color] }
   | { Text: Text }
   | { Icon: [Rect, string, number] }
+  /** The pill of a window: its app and its title. */
+  | { Pill: [Rect, string, string] }
   | { Preview: [Rect, string] }
   /** Corner radius, picture, opacity. */
   | { Art: [Rect, number, string, number, Fit] }
@@ -119,6 +121,10 @@ export class Canvas {
   }
   icon(r: Rect, app: string, alpha: number): void {
     this.items.push({ Icon: [r, app, alpha] });
+  }
+  /** A window's pill, without what its buttons do. */
+  pill(r: Rect, [app, title]: [string, string]): void {
+    this.items.push({ Pill: [r, app, title] });
   }
   /** A picture file, filling `r`. Returns whether it has loaded; until then
    *  nothing is drawn. */
@@ -265,6 +271,9 @@ export class Canvas {
         const [glyph, [x, y, w, h], size, ink] = item.Glyph;
         c.fillStyle = inked(ink);
         drawGlyph(glyph, c, x + w / 2, y + h / 2, size);
+      } else if ("Pill" in item) {
+        const [r, app, title] = item.Pill;
+        chrome.pillIn(c, r, [app, title]);
       } else if ("Box" in item) {
         const [r, radius, color] = item.Box;
         round(r, radius);

@@ -1,6 +1,6 @@
 //! src/ui/shell/mod.rs: what the surfaces share: which panel is open, pointer
 //! routing, and the per-frame update.
-import { type Matrix, PI, type Pair, type Point, Pose, clamp, toRadians, wrap } from "../geom.ts";
+import { type Matrix, type Pair, type Point, Pose, clamp, toRadians, wrap } from "../geom.ts";
 import { Glide, PANEL, QUICK, Tween } from "../anim.ts";
 import * as chrome from "../chrome.ts";
 import { ENVIRONMENTS, type Environment } from "../environment.ts";
@@ -41,8 +41,12 @@ const PANEL_GAP = 0.045;
 const PAGE: Pair = [900, 640];
 const RAISED = 0.045;
 const MIDDLE = taskbar.TOP + 0.2;
-const TURN = PI / 6;
-const TURN_TIME = 0.15;
+/** Radians a second that the stick turns by, and how soon it does. */
+const TURNS = 2.2;
+const SPINS = 12;
+/** The stick turns past the first of these to the side, and is at rest below
+ *  the other. */
+const PUSH = [0.5, 0.3] as const;
 /** Holding the face button this long brings the desktop round. */
 const FACE_HOLD = 0.5;
 /** After a longer wait than this, in seconds, what moves goes on as from
@@ -95,6 +99,8 @@ export type Btn =
   | { Close: number }
   /** This small window and theater's screen trade places. */
   | { Swap: number }
+  /** It goes into its icon on the taskbar. */
+  | { Minimize: number }
   /** Show this window to the app that asks for one, or none. */
   | { Pick: share.What }
   | "Decline"
@@ -108,13 +114,18 @@ export function same(a: Btn | null, b: Btn | null): boolean {
 /** Handles are held, not pressed, so they never light up. */
 const lights = (b: Btn): boolean =>
   b !== "Grip" && !(typeof b === "object" && "Surface" in b);
-/** Snap turns and facing the user move the world and everything in it; both
+/** Turning and facing the user move the world and everything in it; both
  *  ease. */
 interface View {
   heading: Tween | null;
   center: Tween[] | null;
   /** Azimuth and tilt of the lean. */
   lean: [Tween, Tween] | null;
+  /** How much the stick turns the user now, to the right, and how fast they
+   *  turn from it. */
+  turns: number;
+  spin: number;
+  /** The stick does something else until it rests. */
   latched: boolean;
   /** When the face button went down, until it has acted or come up. */
   facing: number | null;
@@ -133,7 +144,7 @@ export class Shell {
   panels = Object.fromEntries(PANELS.map((p) => [p, Tween.at()])) as Record<Panel, Tween>;
   /** 0 to 1 while a panel is open. */
   dim = 0;
-  view: View = { heading: null, center: null, lean: null, latched: false, facing: null };
+  view: View = { heading: null, center: null, lean: null, turns: 0, spin: 0, latched: false, facing: null };
   pressed = false;
   bar = new taskbar.State();
   now = new now.State();
@@ -258,7 +269,7 @@ export function update(r: Registry, time: number): void {
     }
   }
   const s = d.shell;
-  look(s.view, d.layout, now_);
+  look(s, d.layout, now_, since);
   theater.update(r, since);
   dressing.update(d, since);
   s.lobby.update(d, since);
@@ -286,11 +297,18 @@ export function update(r: Registry, time: number): void {
   r.arrange();
 }
 /** Turn and move the world as far as it has come. */
-function look(view: View, l: Layout, now: number): void {
+function look({ view, head }: Shell, l: Layout, now: number, since: number): void {
   const { heading, center, lean } = view;
   if (heading) {
     l.heading = wrap(heading.value(now));
     if (heading.settled(now)) view.heading = null;
+  }
+  view.spin += (view.turns * TURNS - view.spin) * (1 - Math.exp(-since * SPINS));
+  if (view.turns === 0 && Math.abs(view.spin) < 0.01) view.spin = 0;
+  if (view.spin !== 0) {
+    // The world turns the other way, round whoever looks at it.
+    view.heading = null;
+    l.turn(-view.spin * since, head && !center ? Pose(head).origin() : l.center);
   }
   if (center) {
     l.center = center.map((t) => t.value(now)) as Point;
@@ -362,9 +380,11 @@ export function click(r: Registry, b: Btn): void {
     if (!entry) return;
     const press = taskbar.pressOf(entry, focused, (id) => r.windows.get(id)?.minimized ?? false);
     const ids = "Show" in press ? press.Show : press.Minimize;
-    // In theater an app already open comes down beside the screen rather than
-    // minimizing.
-    if (s.theater.active()) theater.pull(r, ids);
+    // In theater its windows come down beside the screen, or go from there.
+    // What is on the screen stays on it.
+    if (s.theater.active()) {
+      if ("Show" in press || !theater.putAway(r, ids)) theater.pull(r, ids);
+    }
     else if ("Show" in press) {
       for (const id of ids) r.minimize(id, false);
       r.command({ Focus: ids[0]! });
@@ -391,6 +411,7 @@ export function click(r: Registry, b: Btn): void {
   else if ("Unshare" in b) share.stop(s, b.Unshare);
   else if ("Close" in b) r.command({ Close: b.Close });
   else if ("Swap" in b) theater.swap(r, b.Swap);
+  else if ("Minimize" in b) theater.putAway(r, [b.Minimize]);
 }
 /** What the clocks go by: Unix time, and whether they count to 12, as the
  *  user's language does. */
@@ -479,25 +500,20 @@ export function shortcuts(router: Router, r: Registry, sample: Sample): void {
     if (left) d.cues.push(["press", 0, left]);
   }
   const [x, y] = sample.scroll;
-  if (Math.abs(x) < 0.3) view.latched = false;
+  if (Math.abs(x) < PUSH[1]) view.latched = false;
   // In the Dressing Room it scrolls what there is to wear, and turns who wears
   // it.
   if (s.open === "Dressing") {
     s.dressing.stick(now, [x, y]);
-    view.latched ||= Math.abs(x) >= 0.3;
+    view.latched ||= Math.abs(x) >= PUSH[1];
   }
   const up = s.open === "Activity" && Math.abs(y) > Math.abs(x);
   s.activity.stick(now, up ? y : 0);
   // A scroll that drifts sideways is not a turn.
-  if (Math.abs(x) > 0.7 && Math.abs(x) > Math.abs(y) && !view.latched) {
-    view.latched = true;
-    // Turn the world opposite to the requested view rotation.
-    const from = d.layout.heading;
-    const target = view.heading?.target() ?? from;
-    view.heading = Tween.at(from);
-    const to = from + wrap(target - from) - Math.sign(x) * TURN;
-    view.heading.set(now, to, TURN_TIME, "Out");
-  }
+  const begins = Math.abs(x) > PUSH[0] && Math.abs(x) > Math.abs(y);
+  const turns = Math.abs(x) > PUSH[1] && !view.latched && (begins || view.turns !== 0);
+  const far = clamp((Math.abs(x) - PUSH[1]) / (1 - PUSH[1]), 0, 1);
+  view.turns = turns ? Math.sign(x) * far ** 1.5 : 0;
   if (sample.taskbar && !router.last.taskbar && s.theater.active()) {
     if (left) d.cues.push(["press", 0, left]);
     if (s.theater.menu) {

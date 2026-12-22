@@ -3,6 +3,7 @@
 import { expect, test } from "bun:test";
 import { type Point, aimed } from "../ui/geom.ts";
 import { Figure, RELAXED, type Stance } from "./figure.ts";
+import { SHUT } from "./hold.ts";
 import type { Rig } from "./rig.ts";
 import { NONE, length, sub } from "./turn.ts";
 import walk from "./walk.json";
@@ -15,6 +16,7 @@ const arm = (upper: number) => ({
   fingers: [[], [], [], [], []],
   palm: NONE,
   reach: [0, 0],
+  closed: SHUT,
 });
 const leg = (upper: number) => ({ upper, lower: upper + 1, foot: upper + 2 });
 const nothing = { morphs: [], turns: [] };
@@ -24,7 +26,6 @@ const rig = {
   eyes: [0, 1.5, 0.08],
   top: 0.12,
   head: 2,
-  front: 0,
   crown: [],
   near: [],
   trunk: [0, 1],

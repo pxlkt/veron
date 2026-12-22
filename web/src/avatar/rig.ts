@@ -1,6 +1,7 @@
 //! src/avatar/rig.rs: an avatar as it is dressed now, the bones of its body
 //! and of all that is worn as one skeleton.
-import { type Point, cross, dot, toRadians } from "../ui/geom.ts";
+import { type Point, clamp, cross, toRadians } from "../ui/geom.ts";
+import { STANDS } from "../ui/walk.ts";
 import {
   type Capsule,
   type Change,
@@ -12,19 +13,22 @@ import {
   type Spring,
   seen,
 } from "./folder.ts";
-import { BONES, type Bone, CORNER, type Model, REST } from "./model.ts";
+import { type Closed, MOVES, SHUT, closed, joints, lift, surface, wrist } from "./hold.ts";
+import { BONES, type Bone, CORNER, type Model } from "./model.ts";
 import {
   ACROSS,
   type Turn,
   UP,
   about,
   add,
+  back,
   frame,
   length,
   nearest,
   scale,
   sub,
   then,
+  turn,
   unit,
 } from "./turn.ts";
 
@@ -35,13 +39,10 @@ export interface Rig {
   eyes: Point;
   /** How far the body goes on over its eyes. */
   top: number;
-  /** How far their neck, chest and what is on them are ahead of the bone of the
-   *  head. */
-  front: number;
   head: number;
   /** Which bones are the head and what goes with it. */
   crown: boolean[];
-  /** The same for their lower arms. */
+  /** The same for all of them above the waist, arms and all. */
   near: boolean[];
   /** From the hips up to the neck, those of them there are. */
   trunk: number[];
@@ -60,8 +61,17 @@ export interface Rig {
   /** How far the top of a thigh is from its middle. */
   thigh: number;
   /** How the fingers of each hand hold something they have on. */
-  grips: [number[] | null, number[] | null];
+  grips: [Grip | null, Grip | null];
 }
+/** Fingers are curled like this, whatever they do, or they close round it this
+ *  far, and no further. */
+export type Grip = { Still: number[] } | { Round: Closed };
+/** People's eyes are about this high. Someone in a smaller body reaches less
+ *  far with it. */
+export const TALL = STANDS;
+/** How large someone is whose eyes are this high, for one as tall as people
+ *  are. */
+export const small = (eyes: Point): number => clamp(eyes[1] / TALL, 0.2, 1);
 /** A hand that is closed like this has something in it, which it puts away for
  *  a controller. A glove is only on it. */
 export const full = (grip?: number[] | null): boolean => !!grip?.some((v) => v > 0);
@@ -75,6 +85,8 @@ export interface Worn {
   morphs: number[];
   /** Whether it is in the left hand, and in the right. */
   held: [boolean, boolean];
+  /** How far it is from where it was made, to lie in the palm. */
+  moved: Point;
 }
 export interface Arm {
   shoulder: number | null;
@@ -85,9 +97,11 @@ export interface Arm {
   fingers: [number, Point][][];
   /** The hand at rest: y along it, x out of the palm. */
   palm: Turn;
-  /** How far it goes along it to where the fingers begin, and out of it to what
-   *  they hold. */
+  /** How far it goes along it to where the fingers begin, and out of it to
+   *  where a controller's handle is. */
   reach: [number, number];
+  /** How far they close round that. */
+  closed: Closed;
 }
 export interface Leg {
   upper: number;
@@ -138,7 +152,7 @@ export interface Face {
 const SEAT = 0.09;
 
 /** `models` has the body's and that of each thing worn. */
-export function rigOf(folder: Folder, models: Map<string, Model>, worn: string[]): Rig {
+export function rigOf(folder: Folder, models: Map<string, Model>, worn: string[], controllers: Model): Rig {
   const items = seen(folder, worn);
   const bones: Bone[] = [];
   const names = new Map<string, number>();
@@ -172,6 +186,7 @@ export function rigOf(folder: Folder, models: Map<string, Model>, worn: string[]
       }),
       morphs: model.morphs.map(() => 0),
       held: [full(grip.left), full(grip.right)],
+      moved: [0, 0, 0],
     });
   }
   if (bones.length > BONES) throw new Error("too many bones, dressed like this");
@@ -207,12 +222,21 @@ export function rigOf(folder: Folder, models: Map<string, Model>, worn: string[]
   const shift = (c: Change): Shift => shiftOf(c, bodies, get);
   const { mouth, blink, expressions } = folder.face;
   const springs = [...folder.springs, ...items.flatMap((i) => i.springs)];
-  const arm = (l: Limbs) => armOf(l, bones, maybe, bodies[0]!);
+  const arm = (l: Limbs) => armOf(l, bones, maybe);
   const leg = (l: Limbs): Leg | null => {
     const [upper, lower, foot] = [maybe(l.upper_leg), maybe(l.lower_leg), maybe(l.foot)];
     return upper === null || lower === null || foot === null ? null : { upper, lower, foot };
   };
   const arms: [Arm | null, Arm | null] = [arm(s.left), arm(s.right)];
+  const gripOf = (hand: 0 | 1): Grip | null => {
+    const arm = arms[hand];
+    const round = arm && holds(arm, hand, small(folder.eyes), bones, bodies, controllers);
+    if (round) return { Round: round };
+    const side = hand === 0 ? "left" : "right";
+    const still = items.findLast((i) => i.grip[side])?.grip[side];
+    return still ? { Still: still } : null;
+  };
+  const grips: Rig["grips"] = [gripOf(0), gripOf(1)];
   // Things worn over each other can hang from the same bones: the first counts.
   const roots = new Set<string>();
   const chains = springs
@@ -227,18 +251,11 @@ export function rigOf(folder: Folder, models: Map<string, Model>, worn: string[]
     return all;
   };
   const crown = below([head]);
-  // As far down as a collar goes, for people of their size.
-  const [from, size] = [bones[head]!.at, folder.eyes[1] / 1.6];
-  let front = 0;
-  for (const body of bodies)
-    for (const [corner, bone] of corners(body)) {
-      const [x, y, z] = scale(sub(corner, from), 1 / size);
-      if (Math.abs(x) < 0.12 && y >= -0.14 && y < 0.02 && !crown[bone]) front = Math.max(front, z * size);
-    }
+  const waist = trunk[1];
+  const both = arms.flatMap((arm) => (arm ? [arm.shoulder ?? arm.upper] : []));
   return {
-    front,
     crown,
-    near: below(arms.flatMap((arm) => (arm ? [arm.lower] : []))),
+    near: below(waist === undefined ? both : [waist]),
     bones,
     models: bodies,
     eyes: folder.eyes,
@@ -266,33 +283,55 @@ export function rigOf(folder: Folder, models: Map<string, Model>, worn: string[]
     seat: thick(1),
     back: thick(2),
     thigh: capsules.find((c) => c.bone === maybe(s.left.upper_leg))?.radius ?? thick(1) * 0.5,
-    grips: [
-      items.findLast((i) => i.grip.left)?.grip.left ?? null,
-      items.findLast((i) => i.grip.right)?.grip.right ?? null,
-    ],
+    grips,
   };
 }
 /** From one bone to another, at rest. */
 export const way = (rig: Rig, from: number, to: number): Point =>
   sub(rig.bones[to]!.at, rig.bones[from]!.at);
 
-/** Where all of its corners are at rest, and the bone that has the most of
- *  each. */
-function* corners({ model, bones }: Worn): Generator<[Point, number]> {
-  for (const { corners, rest } of model.parts)
-    for (let i = 0; i * CORNER < corners.length; i++) {
-      let most = 0;
-      for (let k = 1; k < 4; k++)
-        if (rest[i * REST + 12 + k]! >= rest[i * REST + 12 + most]!) most = k;
-      const o = i * CORNER;
-      yield [[corners[o]!, corners[o + 1]!, corners[o + 2]!], bones[rest[i * REST + 8 + most]!]!];
-    }
+/** How a hand holds a controller, and how far its fingers close round what is
+ *  worn in it, which goes to its palm. */
+function holds(
+  arm: Arm,
+  hand: 0 | 1,
+  small: number,
+  bones: Bone[],
+  [body, ...worn]: Worn[],
+  controllers: Model,
+): Closed | null {
+  if (!body) return null;
+  const at = bones[arm.hand]!.at;
+  const has = new Set([arm.hand, ...arm.fingers.flat().map(([bone]) => bone)]);
+  const skin = surface(body.model, (b) => has.has(body.bones[b]!)).map(([b, p]): [number, Point] => [
+    body.bones[b]!,
+    p,
+  ]);
+  const palm = skin.filter(([b]) => b === arm.hand).map(([, p]) => p);
+  const fingers = arm.fingers.map((finger) => joints(finger, bones, skin));
+  const handle = surface(controllers, (b) => b === hand);
+  const placed = () => {
+    const [from, turned] = wrist(arm, hand, 1, small);
+    return handle.map(([, p]) => add(at, turn(back(turned), scale(sub(p, from), small)), 1));
+  };
+  arm.reach[1] = lift(arm, bones, palm, placed()) ?? 0;
+  arm.closed = closed(fingers, placed());
+
+  const held = worn.findLast((w) => w.held[hand]);
+  if (!held) return null;
+  let thing = surface(held.model, () => true).map(([, p]) => p);
+  const by = held.held[1 - hand] ? null : lift(arm, bones, palm, thing);
+  if (by !== null && Math.abs(by) < MOVES) {
+    const moved = turn(arm.palm, [by, 0, 0]);
+    held.moved = moved;
+    thing = thing.map((p) => add(p, moved, 1));
+  }
+  return closed(fingers, thing);
 }
 function armOf(
   l: Limbs,
   rig: Bone[],
   maybe: (name?: string | null) => number | null,
-  body: Worn,
 ): Arm | null {
   const [upper, lower, hand] = [maybe(l.upper_arm), maybe(l.lower_arm), maybe(l.hand)];
   if (upper === null || lower === null || hand === null) return null;
@@ -318,14 +357,9 @@ function armOf(
       const toward = i === 0 ? unit(add(palm, across, -6)) : palm;
       return [bone, unit(cross(way, toward))];
     });
-  // Hands are as thick as they are: some have paws.
-  let deep = 0;
-  for (const [corner, bone] of corners(body)) {
-    const from = sub(corner, at(hand));
-    if (bone === hand && dot(from, along) > far / 2) deep = Math.max(deep, dot(from, palm));
-  }
   return {
-    reach: [far, deep],
+    reach: [far, 0],
+    closed: SHUT,
     shoulder: maybe(l.shoulder),
     upper,
     lower,

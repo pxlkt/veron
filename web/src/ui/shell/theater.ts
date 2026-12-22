@@ -4,7 +4,7 @@
 //! lobby's card.
 import type { Stance } from "../../avatar/figure.ts";
 import type { Glow } from "../../contract.ts";
-import { Glide, PANEL as PANEL_TIME, Tween } from "../anim.ts";
+import { Glide, PANEL as PANEL_TIME, Tween, ease } from "../anim.ts";
 import * as chrome from "../chrome.ts";
 import {
   ENVIRONMENTS,
@@ -38,7 +38,6 @@ import {
   sum,
   tenths,
 } from "../geom.ts";
-import type { Glyph } from "../glyph.ts";
 import type { Facing } from "../layout.ts";
 import { type Desktop, type Sample, type Spec, scrolls, touch } from "../mod.ts";
 import { type Registry, placement } from "../registry.ts";
@@ -96,11 +95,15 @@ const GLOW_REACH = 1.5;
 export const MINI_WIDTH = 0.8;
 const MINI_PITCH = 0.83;
 export const MINI_SIZE: Pair = [1024, 640];
-const MINI_BOTTOM = taskbar.TOP + 0.015;
+const MINI_BOTTOM = taskbar.TOP + 0.035;
 const MINI_BEHIND = 0.3;
 const MINI_TILT = 16;
-/** The pill under one, in mockup pixels. */
-const MINI_PILL = 260;
+/** The pill under one, in mockup pixels, and how far its middle is below the
+ *  window. */
+const MINI_PILL = 290;
+const MINI_DROP = 0.042;
+/** `stage::MINIMIZE` in Rust. */
+const MINIMIZE = 0.8;
 /** A window pulled down from the desktop flies to its spot this long. */
 const PULL = 0.6;
 /** A seat is left once they are this far from its edges, and one this near is
@@ -174,7 +177,11 @@ export interface Mini {
   pulled: boolean;
   /** 0 at its spot on the desktop, 1 above the taskbar. */
   down: Tween;
+  /** 1 once it has gone into its icon on the taskbar: minimized. */
+  away: Tween;
 }
+/** How much of its place beside the others it takes. */
+const takes = (m: Mini, now: number): number => 1 - clamp(m.away.value(now), 0, 1);
 export class Theater {
   daylight = Tween.at(phase("Sunset"));
   screen: number | null = null;
@@ -549,6 +556,8 @@ export function swap(r: Registry, id: number): void {
     w.transform,
     w.geometry[0] * M * w.scale,
   ]);
+  // It leaves from where it is, also when that is the taskbar.
+  r.minimize(id, false);
   const l = r.desktop.layout;
   const came = t.mini[i]!;
   t.mini[i] = {
@@ -556,6 +565,7 @@ export function swap(r: Registry, id: number): void {
     normal: l.logicalSize(before) ?? off.geometry,
     pulled: true,
     down: Tween.at(1),
+    away: Tween.at(),
   };
   t.screen = id;
   const along = Tween.at();
@@ -574,26 +584,45 @@ export function swap(r: Registry, id: number): void {
 /** A window that opened in theater: it stands above the taskbar, laid out
  *  small. `size` is the size it opened at. */
 export function opened(r: Registry, id: number, size: Pair): void {
-  const mini = { id, normal: size, pulled: false, down: Tween.at(1) };
+  const mini = { id, normal: size, pulled: false, down: Tween.at(1), away: Tween.at() };
   r.desktop.shell.theater.mini.push(mini);
   r.requestSize(id, ...MINI_SIZE);
 }
+/** Minimize windows that stand beside the screen: each goes into its icon on the
+ *  taskbar, and is minimized on the desktop too. Whether any did. */
+export function putAway(r: Registry, ids: number[]): boolean {
+  const { theater: t } = r.desktop.shell;
+  const going = t.mini.filter((m) => ids.includes(m.id));
+  going.sort((a, b) => ids.indexOf(a.id) - ids.indexOf(b.id));
+  for (const m of going) {
+    m.away.set(r.desktop.now, 1, MINIMIZE, "InOut");
+    r.minimize(m.id, true);
+  }
+  if (going.length && r.focused() === null) r.command({ Focus: t.screen });
+  return going.length > 0;
+}
 /** Bring an app's windows open on the desktop down into theater beside the
- *  screen, and focus the first of them, or the screen if that is all the app
- *  has. */
+ *  screen, and those back that were minimized there. The first of them has the
+ *  focus, or the screen if that is all the app has. */
 export function pull(r: Registry, ids: number[]): void {
   const now = r.desktop.now;
   const t = r.desktop.shell.theater;
   const coming = ids.filter((id) => t.screen !== id && !t.isMini(id));
   const first = ids.find((id) => t.screen !== id) ?? t.screen;
   if (first === null) return;
+  for (const id of ids) {
+    const m = t.mini.find((m) => m.id === id);
+    if (!m) continue;
+    m.away.set(now, 0, MINIMIZE, "InOut");
+    r.minimize(id, false);
+  }
   for (const id of coming) {
     const normal = r.desktop.layout.logicalSize(id);
     if (!normal) continue;
     r.minimize(id, false);
     const down = Tween.at();
     down.set(now, 1, PULL, "InOut");
-    t.mini.push({ id, normal, pulled: true, down });
+    t.mini.push({ id, normal, pulled: true, down, away: Tween.at() });
     r.requestSize(id, ...MINI_SIZE);
   }
   r.command({ Focus: first });
@@ -728,7 +757,9 @@ export function apply(r: Registry): void {
       }
     } else if (mini >= 0) {
       const m = t.mini[mini]!;
-      const offset = mini - (t.mini.length - 1) / 2;
+      // The others close up when one is minimized.
+      const all = (m: Mini[]) => m.reduce((sum, m) => sum + takes(m, now), 0);
+      const offset = all(t.mini.slice(0, mini)) + (takes(m, now) - all(t.mini)) / 2;
       const depth = taskbar.DEPTH + MINI_BEHIND;
       const height = (w.geometry[1] * M * MINI_WIDTH) / natural;
       const shelf = s.stand(
@@ -746,6 +777,14 @@ export function apply(r: Registry): void {
       // The stage's own scale is the window's arrival and leaving.
       w.scale *= 1 + (MINI_WIDTH / natural - 1) * k;
       w.opacity *= 1 - (1 - shelfAlpha) * k;
+      const away = m.away.value(now);
+      if (away > 0) {
+        // Into its icon whole, where the desktop has only its pill go.
+        const [to, wide] = taskbar.iconOf(d, id) ?? [shelf, 0];
+        w.transform = Pose(w.transform).blend(to, away);
+        w.scale = (MINI_WIDTH + (wide - MINI_WIDTH) * away) / natural;
+        w.opacity = shelfAlpha * (1 - ease("Out", (away - 0.7) / 0.3));
+      }
       w.order = "Raised";
     } else {
       w.transform = Pose(w.transform).translateLocal(0, -SINK[0] * a, -SINK[1] * a);
@@ -788,29 +827,26 @@ export function extras(r: Registry, out: Spec[]): void {
     if (t.asking.target() === 0) prompt.regions = [];
     out.push(prompt);
   }
-  for (const { id } of t.mini) {
+  for (const m of t.mini) {
+    const { id } = m;
     const w = r.windows.get(id);
     if (!w || w.opacity <= 0) continue;
-    const [app, title] = chrome.label(w);
-    const c = new Canvas(MINI_PILL, 30);
-    c.fill([0, 0, MINI_PILL, 30], 15, GLASS);
-    c.icon([8, 5, 20, 20], app, 1);
-    c.line([36, 0, MINI_PILL - 108, 30], title, 13, "Bright");
-    for (const [x, glyph, b] of [
-      [64, "Seat", { Swap: id }],
-      [32, "Close", { Close: id }],
-    ] as [number, Glyph, Btn][]) {
-      const r: Rect = [MINI_PILL - x, 0, 30, 30];
-      c.fill(r, 15, HI);
-      c.glyph(glyph, r, 17, "Bright");
-      c.hit(r, 15, b);
+    // The same pill as on the desktop.
+    const [wide, high] = [MINI_PILL, (chrome.PILL[1] / chrome.PILL[0]) * MINI_PILL];
+    const c = new Canvas(wide, high);
+    c.pill([0, 0, wide, high], chrome.label(w));
+    for (const [control, r] of chrome.pillButtons(wide)) {
+      const does: Btn =
+        control === "Minimize" ? { Minimize: id } : control === "Theater" ? { Swap: id } : { Close: id };
+      c.hit(r, r[3] / 2, does);
     }
-    const below = (w.geometry[1] * M * w.scale) / 2 + chrome.PILL_GAP / 2;
+    const below = (w.geometry[1] * M * w.scale) / 2 + MINI_DROP;
     const pose = Pose(w.transform).translateLocal(0, -below, 0.005);
-    // It comes once its window is there.
-    const there = t.trade ? t.trade.along.value(d.now) ** 4 : 1;
+    // It comes once its window is there, and goes before that does.
+    const there = (t.trade ? t.trade.along.value(d.now) ** 4 : 1) * takes(m, d.now) ** 4;
     const pill = c.finish(`mini.${id}`, pose, w.opacity * there);
     pill.owner = id;
+    if (w.minimized) pill.regions = [];
     out.push(pill);
   }
   chairs(r, out);

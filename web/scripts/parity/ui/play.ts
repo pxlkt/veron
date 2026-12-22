@@ -74,7 +74,6 @@ export function* play(
       last = JSON.stringify(step).slice(0, 80);
     if (step === "Menu") {
       shell.shortcuts(new Router(), r, { ...IDLE, taskbar: true });
-      d.shell.view.latched = false;
     } else if (step === "Tap" || step === "Jump") {
       const router = new Router();
       const pressed = { ...IDLE, face: step === "Tap", jump: step === "Jump" };
@@ -86,10 +85,9 @@ export function* play(
     else if ("Hover" in step) d.highlights.hover = step.Hover;
     else if ("Tell" in step) d.shell.told(step.Tell);
     else if ("Head" in step) d.shell.head = step.Head;
-    else if ("Turn" in step) {
+    else if ("Turn" in step)
       shell.shortcuts(new Router(), r, { ...IDLE, scroll: [step.Turn, 0] });
-      d.shell.view.latched = false;
-    } else if ("Walk" in step) theater.stride(d, { ...IDLE, sticks: [step.Walk, [0, 0]] }, false);
+    else if ("Walk" in step) theater.stride(d, { ...IDLE, sticks: [step.Walk, [0, 0]] }, false);
     else if ("Run" in step)
       theater.stride(d, { ...IDLE, sticks: [step.Run, [0, 0]], run: true }, false);
     else if ("Point" in step) theater.stride(d, { ...IDLE, poses: step.Point }, false);

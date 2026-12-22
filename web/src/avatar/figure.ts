@@ -5,10 +5,10 @@
 //! All of it is worked out as the model has its axes, y up and facing +z,
 //! from where the seat's eyes are.
 import { type Matrix, type Point, Pose, TAU, clamp, dot, wrap } from "../ui/geom.ts";
-import { STANDS } from "../ui/walk.ts";
 import { Gait, round, swing } from "./gait.ts";
+import { type Closed, SHUT, most, wrist } from "./hold.ts";
 import { CORNER, REST } from "./model.ts";
-import { type Arm, type Chain, type Leg, type Rig, full, way } from "./rig.ts";
+import { type Arm, type Chain, type Leg, type Rig, TALL, full, small as smallOf, way } from "./rig.ts";
 import {
   ACROSS,
   NONE,
@@ -113,20 +113,29 @@ interface Posed {
   turns: Turn[];
 }
 const STRAIGHT = 0.995;
-const TALL = STANDS;
-const HANDLE = [0.0255, -0.02, -0.07] as const;
-const THICK = 0.004;
-const TILT = 0.45;
-const CLEAR = 0.09;
-const OVER = 0.1;
-const GRIP = [0.35, 0.42, 0.72, 0.74, 0.76];
+const KEEPS = [0, 0, 0.75, 0.8, 0.8];
 const CLOSES = 12;
+const CURLS = 20;
 const ELBOW: Point = [0.35, -0.8, -0.45];
 const SHRUG = 0.14;
 const FOLLOW = [0.22, 0.55] as const;
 export const RELAXED = [0.15, 0.2, 0.25, 0.3, 0.35];
-const CURL = [1.25, 1.6, 1.1];
-const THUMB = [0.35, 0.5, 0.8];
+/** What fingers do whose controller only guesses at them, from what of it is
+ *  touched and held: the thumb rests on it, the index finger on its trigger and
+ *  the others hold it. Together those mean what they do in VRChat, so that who
+ *  knows it there can wave, point and more here. */
+export function gesture(curls: number[]): number[] {
+  const [thumb, pulls] = [curls[0]! > 0.5, curls[1]! > 0.75];
+  const [holds, points] = [curls[2]! > 0.5, curls[1]! < 0.2];
+  // Pointing or a finger gun, a thumbs up, and a fist.
+  if (holds && points) return [thumb ? 1 : 0, 0, 1, 1, 1];
+  if (holds && !thumb) return [0, 1, 1, 1, 1];
+  if (holds && pulls) return [1, 1, 1, 1, 1];
+  // Victory or an open hand, and rock and roll.
+  if (!holds && points) return thumb ? [1, 0, 0, 1, 1] : [0, 0, 0, 0, 0];
+  if (!holds && thumb && pulls) return [1, 0, 1, 1, 0];
+  return curls;
+}
 const ROUND = 0.7;
 const TWIST = 0.13;
 const ARMS = 0.42;
@@ -146,7 +155,7 @@ const RATE = 120;
 const SWINGS = [0.9, 6] as const;
 const ALONG = 0.8;
 const JUMP = 0.7;
-const SHUT = 0.16;
+const SHUTS = 0.16;
 const SIGHT = [0.16, 0.1] as const;
 const CHANGE = 7;
 const LIPS = 22;
@@ -212,14 +221,13 @@ export class Figure {
   private sits = false;
   /** How much of the way their hands have closed round the controllers. */
   private holds = 0;
+  /** How much each bone of each finger is curled. */
+  private curls = [0, 1].map((): Closed => Array.from({ length: 5 }, () => [0, 0, 0]));
   /** Where those are, how they are turned and how large they are. */
   held: [Held | null, Held | null] = [null, null];
-  /** Whether whoever this is looks out of it. Then it has no head, and is
-   *  further back than its eyes the more they look down: nobody sees into
-   *  their own collar. */
+  /** Whether whoever this is looks out of it. Then its head is not seen, and
+   *  all of it goes by where that is. */
   own = false;
-  /** How far ahead of where they would be its eyes are for that. */
-  private ahead: Point = [0, 0, 0];
   private mouth = [0, 0, 0];
   private blink = 1.5;
   private look = [0, 0];
@@ -299,21 +307,12 @@ export class Figure {
         set[arm.upper] = true;
         follow(goal, this.rig, set);
       }
-      this.curl(arm, RELAXED, goal, set);
+      this.curl(arm, this.closes(i, SHUT, RELAXED, 0), goal, set);
     }
   }
   /** How large they are for someone as tall as people are. */
   small(): number {
-    return clamp(this.rig.eyes[1] / TALL, 0.2, 1);
-  }
-  /** From the neck of someone upright to where they look out of themselves. It
-   *  goes with the trunk rather than the head, so that nobody sees into their
-   *  own collar, and their body stays where it is as they look around. */
-  private perch(small: number, seated: boolean): Point {
-    const { rig } = this;
-    const [, up, ahead] = sub(rig.eyes, rig.bones[rig.head]!.at);
-    const over = OVER * small;
-    return [0, seated ? over : Math.max(up, over), Math.max(ahead, rig.front + CLEAR * small)];
+    return smallOf(this.rig.eyes);
   }
   private sit(
     now: Now,
@@ -362,16 +361,14 @@ export class Figure {
       this.yaw += past + (off - past) * (1 - Math.exp(-since * (1.5 + 5 * stride.much)));
     }
     const body = about(UP, this.yaw);
-    const perch = this.own ? this.perch(small, seated) : null;
-    if (perch) head = sub(eyes, turn(body, perch));
-
     const under = sub(head, turn(body, spine));
     let hips = under;
     if (rig.hips !== null && rest) {
       const thick: [number, number] = [rig.seat, rig.back];
-      if (perch) {
+      if (this.own) {
         eyes = scale(eyes, small);
-        [hips, head] = slouch(rest, torso, thigh, thick, perch, eyes);
+        head = sub(eyes, turn(look, toEyes));
+        hips = slouch(rest, torso, thigh, thick, head);
       } else {
         // How far their head is from where it is as they lean back.
         const leant = turn(about(ACROSS, -rest.lean), toEyes);
@@ -391,7 +388,6 @@ export class Figure {
     hips = add(add(hips, stride.lean, -1), turn(body, ACROSS), stride.sway);
     const along = (line: Point) =>
       rig.trunk.length ? then(between(unit(turn(body, spine)), unit(line)), body) : look;
-    this.ahead = sub(eyes, add(head, turn(look, toEyes), 1));
     const line = sub(head, hips);
     const trunk = along(line);
     const stretch = torso > 1e-3 ? length(line) / torso : 1;
@@ -422,25 +418,18 @@ export class Figure {
       let hand: [Point, Turn] | null = null;
       if (now.hands[i]) {
         const [at, turned] = placed(now.hands[i]!);
-        // The palms face each other.
-        const palm = frame(AHEAD, [-side, 0, 0]);
-        const tilt = then(about(ACROSS, TILT * this.holds), palm);
-        const turns = then(tilt, back(arm.palm));
-        // The handle lies in the palm, where the fingers begin.
-        const [along, deep] = [arm.reach[0] / small, arm.reach[1] / small];
-        const [x, y, z] = HANDLE;
-        const wrist = add([side * x, y, z], turn(tilt, [deep + THICK, along, 0]), -1);
-        const far = sub(add(at, turn(turned, wrist), 1), here);
+        const [from, turns] = wrist(arm, i, this.holds, small);
+        const far = sub(add(at, turn(turned, from), 1), here);
         if (now.holds)
-          this.held[i] = { at: turn(back(turns), scale(wrist, -small)), turn: back(turns), size: small };
+          this.held[i] = { at: turn(back(turns), scale(from, -small)), turn: back(turns), size: small };
         hand = [add(eyes, far, small), then(turned, turns)];
       }
       const idle: Idle = rest && seated ? { rest, hips } : [-side * swing(stride), stride.much];
       reach(rig, arm, side, hand, idle, chest, goal, set);
-      const curls =
-        seated && !hand ? SPREAD : now.curls[i]!.map((v, f) => Math.max(v, GRIP[f]! * this.holds));
-      const grip = this.held[i] && full(rig.grips[i]) ? null : rig.grips[i];
-      this.curl(arm, grip ?? curls, goal, set);
+      const to = this.closes(i, arm.closed, seated && !hand ? SPREAD : now.curls[i]!, this.holds);
+      const k = this.fresh ? 1 : 1 - Math.exp(-since * CURLS);
+      this.curls[i] = this.curls[i]!.map((all, f) => all.map((v, b) => v + (to[f]![b]! - v) * k));
+      this.curl(arm, this.curls[i]!, goal, set);
     }
     if (rest && seated) this.tuck((rest.arms?.apart ?? Infinity) < NARROW, goal, set);
     this.drape(goal, set);
@@ -462,12 +451,23 @@ export class Figure {
     }
     follow(goal, this.rig, set);
   }
-  private curl(arm: Arm, curls: number[], goal: Posed, set: boolean[]): void {
+  /** How much each bone of a hand's fingers is curled that would be like
+   *  `curls` with nothing in it. It is `closed` this much round a controller. */
+  private closes(hand: number, closed: Closed, curls: number[], holds: number): Closed {
+    const grip = this.rig.grips[hand];
+    const free = !this.held[hand];
+    if (grip && "Still" in grip && (free || !full(grip.Still))) return grip.Still.map((v) => [v, v, v]);
+    if (grip && "Round" in grip && free) [closed, holds] = [grip.Round, 1];
+    return closed.map((most, f) => {
+      const curl = clamp(Math.max(curls[f]!, KEEPS[f]! * holds), 0, 1);
+      return most.map((v) => curl * (1 + (v - 1) * holds));
+    });
+  }
+  private curl(arm: Arm, curls: Closed, goal: Posed, set: boolean[]): void {
     for (const [i, finger] of arm.fingers.entries()) {
-      const most = i === 0 ? THUMB : CURL;
       let by = NONE;
       for (const [k, [bone, axis]] of finger.entries()) {
-        by = then(by, about(axis, most[Math.min(k, 2)]! * clamp(curls[i]!, 0, 1)));
+        by = then(by, about(axis, most(i)[Math.min(k, 2)]! * curls[i]![Math.min(k, 2)]!));
         this.hang(goal, bone);
         goal.turns[bone] = then(goal.turns[arm.hand]!, by);
         set[bone] = true;
@@ -560,13 +560,13 @@ export class Figure {
   private express(now: Now, since: number, goal: Posed, set: boolean[]): void {
     const { rig } = this;
     this.blink -= since;
-    if (this.blink < -SHUT) this.blink = 1.2 + 4.5 * this.random();
+    if (this.blink < -SHUTS) this.blink = 1.2 + 4.5 * this.random();
     this.still -= since;
     if (this.still < 0) {
       this.still = 0.4 + 2.6 * this.random();
       this.look = [this.random() - 0.5, this.random() - 0.5];
     }
-    const shut = this.blink < 0 ? Math.sin((-this.blink / SHUT) * Math.PI) : 0;
+    const shut = this.blink < 0 ? Math.sin((-this.blink / SHUTS) * Math.PI) : 0;
     this.mouth = this.mouth.map(
       (m, i) => m + (clamp(now.mouth[i]!, 0, 1) - m) * (1 - Math.exp(-since * LIPS)),
     );
@@ -655,7 +655,7 @@ export class Figure {
         continue;
       }
       const [x, y, z, w] = this.posed.turns[bone]!;
-      const at = sub(this.posed.at[bone]!, turn([x, y, z, w], rest));
+      const at = sub(this.posed.at[bone]!, turn([x, y, z, w], sub(rest, m.moved)));
       const o = i * 12;
       out[o] = -(1 - 2 * (y * y + z * z));
       out[o + 1] = -2 * (x * y - z * w);
@@ -713,7 +713,7 @@ export class Figure {
   /** Between their eyes, as the desktop has its axes. */
   eyes(): Matrix {
     const { rig, posed } = this;
-    const at = flip(add(point(posed, rig, rig.head, rig.eyes), this.ahead, 1));
+    const at = flip(point(posed, rig, rig.head, rig.eyes));
     const axis = (v: Point) => flip(turn(posed.turns[rig.head]!, v));
     const [x, y, z] = [axis([-1, 0, 0]), axis(UP), axis([0, 0, -1])];
     return [0, 1, 2].map((i) => [x[i], y[i], z[i], at[i]]) as Matrix;
@@ -748,27 +748,18 @@ function seat(
   const flat = Math.cos(aside);
   return [hips, add(hips, [Math.sin(aside), Math.cos(back) * flat, -Math.sin(back) * flat], far)];
 }
-/** The same for our own, whose eyes are where ours are, and `perch` from the
- *  neck. Where those are closer to the cushion than our back is long, we lie
- *  farther down in the seat. */
-function slouch(
-  rest: Rest,
-  long: number,
-  thigh: number,
-  [below, behind]: [number, number],
-  perch: Point,
-  eyes: Point,
-): [Point, Point] {
+/** Where the hips of our own are, whose head has to be where ours is: they stay
+ *  where the seat has them as far as their back lets them. Whoever is lower than
+ *  that slides ahead, and whoever bends over far enough is behind it. */
+function slouch(rest: Rest, long: number, thigh: number, [below, behind]: [number, number], head: Point): Point {
   const up = below - rest.cushion;
-  const slides = (neck: number) => Math.sqrt(Math.max(long * long - (up - neck) ** 2, 0));
-  // The more they lie, the more their chest is under their eyes, and their neck
-  // behind it.
-  const [, low, close] = perch;
-  const lies = slides(-low) / long;
-  const [over, ahead] = [low + close * lies, close + low * lies];
-  let far = Math.max(slides(-over) - ahead, behind - rest.back);
-  if (!rest.lying) far = Math.max(far, rest.front + SHIN - thigh);
-  return [[0, up, far], sub(eyes, [0, over, ahead])];
+  const back = behind - rest.back;
+  const home = rest.lying ? back : Math.max(back, rest.front + SHIN - thigh);
+  const slides = (k: number) => Math.sqrt(Math.max((long * k) ** 2 - (head[1] - up) ** 2, 0));
+  const [least, most] = [slides(SLUMPS), slides(1)];
+  let ahead = home - head[2];
+  ahead = ahead < 0 ? Math.max(least + 2 * ahead, Math.max(ahead, -least)) : Math.max(ahead, least);
+  return [0, up, Math.max(head[2] + clamp(ahead, -most, most), back)];
 }
 function place(leg: Leg, bent: Bent, from: Point, goal: Posed, set: boolean[]): void {
   [goal.at[leg.upper], goal.at[leg.lower], goal.at[leg.foot]] = [from, bent.joint, bent.end];
