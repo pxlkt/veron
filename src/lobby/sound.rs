@@ -24,10 +24,11 @@ const BITRATE: i32 = 128_000;
 /// The samples are taken to follow each other unless they come this much sooner
 /// or later than that, in microseconds: the app has paused.
 const OFF: i64 = 30_000;
-/// PipeWire's clock and ours come apart. With every few samples, their stamp
-/// gets one part in this many of the way to where it should be, and more of it
-/// at the beginning.
-const FOLLOW: i64 = 64;
+/// We hear of samples late if the computer is busy, and never too soon. So their
+/// stamp goes one part in this many of the way to a sooner time each time, but
+/// to a later one only as much as clocks come apart, in microseconds.
+const SOONER: i64 = 8;
+const LATER: i64 = 20;
 /// After this many silent packets, what the encoder still had is out.
 const QUIET: u32 = 3;
 
@@ -159,6 +160,15 @@ impl Graph {
 fn length(samples: usize) -> i64 {
     (samples / CHANNELS) as i64 * 1_000_000 / i64::from(RATE)
 }
+/// How much of it to make up for if samples seem to be this much later than
+/// they should be.
+fn follow(off: i64) -> i64 {
+    match off {
+        _ if off.abs() > OFF => off,
+        ..0 => off / SOONER,
+        _ => off.min(LATER),
+    }
+}
 /// Sound on its way out.
 struct Out {
     hall: Arc<Hall>,
@@ -166,8 +176,6 @@ struct Out {
     heard: VecDeque<f32>,
     /// When the first of it was heard, on the host's clock.
     first: i64,
-    /// How often some were heard, up to `FOLLOW`.
-    count: i64,
     /// How many packets were silent since the last that was not.
     quiet: u32,
 }
@@ -176,11 +184,7 @@ impl Out {
     fn hear(&mut self, samples: &[f32]) {
         self.heard.extend(samples);
         let off = self.hall.stamp() as i64 - length(self.heard.len()) - self.first;
-        if off.abs() > OFF {
-            self.count = 0
-        }
-        self.count = (self.count + 1).min(FOLLOW);
-        self.first += off / self.count;
+        self.first += follow(off);
         while self.heard.len() >= PACKET * CHANNELS {
             let packet: Vec<f32> = self.heard.drain(..PACKET * CHANNELS).collect();
             let stamp = self.first.max(0) as u64;
@@ -227,7 +231,6 @@ fn run(hall: &Arc<Hall>, orders: pw::channel::Receiver<Order>) -> Result<()> {
         encoder,
         heard: VecDeque::new(),
         first: 0,
-        count: 0,
         quiet: QUIET,
     };
     let graph = Rc::new(RefCell::new(Graph::default()));
@@ -359,6 +362,25 @@ mod tests {
         let _ = child.kill();
         let _ = child.wait();
     }
+    /// We hear of most samples late, and now and then at once. Their clock is
+    /// slower than ours.
+    #[test]
+    fn a_busy_computer_does_not_shift_the_sound() {
+        let mut first = 0;
+        for i in 0..6000 {
+            let late = [22_000, 7_000, 0, 15_000, 3_000][i % 5];
+            let time = 1_000_000 + i as i64 * 10_001;
+            let step = follow(time + late - first);
+            first += step;
+            if i > 100 {
+                assert!(step.abs() < 500, "{i} {step}");
+                assert!((first - time).abs() < 1500, "{i} {}", first - time)
+            }
+            first += 10_000
+        }
+        // It goes on from where it is after a pause.
+        assert_eq!((follow(400_000), follow(-400_000)), (400_000, -400_000));
+    }
     /// A program plays a tone, and a guest hears that and nothing else, for as
     /// long as it plays.
     #[test]
@@ -411,9 +433,9 @@ mod tests {
             loud += ((0.008..0.03).contains(&left.sqrt())) as i32
         }
         eprintln!("{} packets, {loud} with the tone", stamps.len());
-        // When the first were heard is known better with each that follows.
+        // If we heard of the first late, those after them make up for it.
         // Guests do not mind 5 ms.
-        let most = |i: usize| if i < 8 { 5000 } else { 500 };
+        let most = |i: usize| if i < 20 { 5000 } else { 500 };
         let apart = stamps.windows(2).map(|v| v[1].abs_diff(v[0] + 10_000));
         let apart: Vec<_> = apart.enumerate().filter(|v| v.1 >= most(v.0)).collect();
         assert!(apart.is_empty(), "{apart:?}");
