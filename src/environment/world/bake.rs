@@ -673,7 +673,7 @@ fn encode(world: World, sheets: &[Sheet], atlas: u32) -> Vec<u8> {
 /// of so many `bytes`. What is written is how far it is from the one before,
 /// with the sign in the lowest bit, and of all of them the lowest bytes first.
 /// Gzip makes a third of that of what it makes of whole vertices.
-fn each<T: Copy + TryInto<i64, Error: std::fmt::Debug>, const N: usize>(
+pub(super) fn each<T: Copy + TryInto<i64, Error: std::fmt::Debug>, const N: usize>(
     file: &mut Vec<u8>,
     all: &[[T; N]],
     bytes: u32,

@@ -21,10 +21,13 @@ pub struct Standing {
 }
 impl Hall {
     pub fn new(g: &Arc<Gpu>, world: World) -> Result<Self> {
+        Self::made(g, world, false)
+    }
+    fn made(g: &Arc<Gpu>, world: World, small: bool) -> Result<Self> {
         let kind = if world == World::Lake {
-            Kind::Lake(Arc::new(lakeside(g)?), Box::new(Valley::new(g)?))
+            Kind::Lake(Arc::new(lakeside(g)?), Box::new(Valley::new(g, small)?))
         } else {
-            Kind::Room(Box::new(Interior::new(g, world, false)?))
+            Kind::Room(Box::new(Interior::new(g, world, small)?))
         };
         Ok(Self { kind })
     }
@@ -39,7 +42,7 @@ impl Hall {
         match &self.kind {
             Kind::Lake(geometry, valley) => Some(Standing {
                 geometry: geometry.clone(),
-                views: valley.views().into(),
+                views: valley.views()?.into(),
             }),
             Kind::Room(room) => room.standing(),
         }
@@ -47,12 +50,7 @@ impl Hall {
     /// The same in as little detail as the browser's client has it.
     #[cfg(test)]
     pub fn small(g: &Arc<Gpu>, world: World) -> Result<Self> {
-        if world == World::Lake {
-            return Self::new(g, world);
-        }
-        Ok(Self {
-            kind: Kind::Room(Box::new(Interior::new(g, world, true)?)),
-        })
+        Self::made(g, world, true)
     }
     /// All of it as it is at this moment, for a picture. `settled` is after a
     /// while of it, for what follows the film slowly.

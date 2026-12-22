@@ -18,6 +18,7 @@ const ROOM_SOURCES = [
   "src/environment/world/lake.rs",
   "src/environment/world/walk.rs",
   "src/environment/world/export.rs",
+  "src/environment/world/bake.rs",
 ];
 
 const SHADER_SOURCES = [
@@ -46,6 +47,7 @@ const SHADER_SOURCES = [
   "src/deck.glsl",
   "src/lake.glsl",
   "src/lake.frag",
+  "src/environment/valley.rs",
   "src/heavens.comp",
   "src/aurora.comp",
   "src/mirror.comp",
@@ -236,21 +238,25 @@ export function swatchToTwoPassEs3(): { reduce: string; blur: string } {
  * beyond them get a program each, in which nothing else is left to choose.
  * The deck is lit at its vertices, of which there are far fewer than pixels.
  */
-function lakeShaders(): { times: number[][]; shaders: Record<string, string> } {
+function lakeShaders(): { times: number[][]; made: number[]; shaders: Record<string, string> } {
   const lakeVert = glsl450ToEs3("lake.vert", "vert").replace(
     must("layout(location=2) in vec2 surface;"),
     "layout(location=2) in vec2 aPacked;\n#define surface vec2(round(aPacked.x*255.),aPacked.y)",
   );
-  // What is near is drawn twice, for its depth and then for its look, and has
-  // to be in the same place both times.
   const nearVert = lakeVert
-    .replace(must("out vec3 at;"), "invariant gl_Position;\nout vec3 at;\nout vec3 given;")
+    .replace(must("out vec3 at;"), "out vec3 at;\nout vec3 given;")
     .replace(
       must("uniform Params p;"),
       `uniform Params p;\nuniform sampler2D aurora;\n${inlineIncludes('#include "valley.glsl"\n#include "deck.glsl"')}`,
     )
     .replace(must(/\}\s*$/), "    given=lighted(at,n);\n}");
-  const all = glsl450ToEs3("lake.frag", "frag");
+  // All rooms share one stack of materials here, in which they are elsewhere.
+  const valley = readFileSync(join(SRC, "environment/valley.rs"), "utf8").match(/const MADE: \[u8; \d+\] = \[([\d, ]+)\];/);
+  if (!valley) throw new Error("valley.rs: what the deck is made of was not found");
+  const made = valley[1]!.split(",").map(Number);
+  const all = glsl450ToEs3("lake.frag", "frag").replace(must(/const int DECK=0,[^;]*;/), (line) =>
+    line.replace(/=(\d+)/g, (_, i: string) => `=${made[Number(i)]!}`),
+  );
   const only = (name: string) =>
     all.replace(must("flat in int material;"), `const int material=${name};`);
   const numbers = readFileSync(join(SRC, "lake.glsl"), "utf8");
@@ -312,7 +318,7 @@ function lakeShaders(): { times: number[][]; shaders: Record<string, string> } {
     if (!shaders[name]!.includes("uTimes[")) continue;
     shaders[name] = shaders[name]!.replace(must("uniform Params p;"), `uniform Params p;\nuniform vec3 uTimes[${times.length}];`);
   }
-  return { times, shaders };
+  return { times, made, shaders };
 }
 
 export function buildShadersModule(): string {
@@ -351,7 +357,8 @@ export function buildShadersModule(): string {
   for (const [name, src] of Object.entries(map)) {
     lines.push(`export const ${name} = ${JSON.stringify(src)};`);
   }
-  lines.push(`export const lakeTimes = ${JSON.stringify(lake.times)};`, "");
+  lines.push(`export const lakeTimes = ${JSON.stringify(lake.times)};`);
+  lines.push(`export const lakeMade = ${JSON.stringify(lake.made)};`, "");
   return lines.join("\n");
 }
 
@@ -402,6 +409,8 @@ export async function sync(): Promise<void> {
     if (code !== 0) {
       throw new Error(`Room export failed with exit code ${code}`);
     }
+    const mesh = join(OUT, "lake.bin");
+    writeFileSync(mesh, Bun.gzipSync(readFileSync(mesh), { level: 9 }));
   }
 
   if (needShaders) {

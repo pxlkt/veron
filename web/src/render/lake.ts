@@ -6,6 +6,7 @@ import {
   auroraFrag,
   lakeBeyondFrag,
   lakeFlameFrag,
+  lakeMade,
   lakeNearFrag,
   lakeNearVert,
   lakeTimes,
@@ -21,9 +22,16 @@ import {
   linkProgram,
 } from "./gl.ts";
 import { drawHeavens, fill } from "./heavens.ts";
+import { type Materials } from "./materials.ts";
 import { type Fov, clipMatrix, within } from "./math.ts";
+import { meshFile, weaver } from "./meshes.ts";
 import { WORLDS } from "./worlds.ts";
 
+const MAGIC = 0x56525032; // VRP2
+/** Bytes ahead of the vertices: the magic and five counts. */
+const HEADER = 24;
+/** What a meter is in there. */
+const PLACES = 4096;
 const MESH_URL = new URL("../../generated/lake.bin", import.meta.url).href;
 /** In the order of the channels land.comp keeps them in. */
 const LAND_URLS = [
@@ -53,7 +61,7 @@ const PASSES = [
   ["lake beyond", lakeVert, lakeBeyondFrag],
 ] as const;
 /** The textures of lake.frag, each at the unit of its place here. */
-const SAMPLERS = ["film", "mirror", "aurora", "heavens", "land"] as const;
+const SAMPLERS = ["film", "mirror", "aurora", "heavens", "land", "colors", "reliefs"] as const;
 
 /** The same gray in every channel, of which colorMask lets one through. */
 const GRAY_FRAG = `#version 300 es
@@ -107,6 +115,8 @@ export class LakeRenderer {
     heavens: RenderTarget2D;
     land: RenderTarget2D;
   } | null = null;
+  /** Whether what the deck is made of is there. */
+  private dressed = false;
   private lastMs = -Infinity;
   /** The strip of the aurora that is due, and when each was last drawn. */
   private strip = 0;
@@ -118,7 +128,12 @@ export class LakeRenderer {
   /** The colors of this time of day. */
   private readonly times = new Float32Array(lakeTimes.length * 3);
 
-  constructor(gl: WebGL2RenderingContext, emptyVao: WebGLVertexArrayObject, reversedZ: boolean) {
+  constructor(
+    gl: WebGL2RenderingContext,
+    emptyVao: WebGLVertexArrayObject,
+    reversedZ: boolean,
+    private readonly materials: Materials,
+  ) {
     this.gl = gl;
     this.emptyVao = emptyVao;
     this.reversedZ = reversedZ;
@@ -145,20 +160,20 @@ export class LakeRenderer {
         return r.blob();
       }),
     );
-    const mesh = fetch(MESH_URL).then((r) => {
-      if (!r.ok) throw new Error(`Failed to fetch the lake: ${r.status}`);
-      return r.arrayBuffer();
-    });
+    const mesh = meshFile(MESH_URL, MAGIC);
+    const made = this.materials.load(lakeMade);
     // Whichever of them fails first is told of below.
-    for (const part of land) part.catch(() => {});
+    for (const part of [...land, made]) part.catch(() => {});
     this.build(await mesh);
+    await made;
+    this.dressed = true;
     for (const [channel, part] of land.entries()) await this.showLand(channel, await part);
   }
 
   private build(buffer: ArrayBuffer): void {
     const gl = this.gl;
     const view = new DataView(buffer);
-    if (view.getUint32(0) !== 0x56525031) throw new Error("The lake's mesh is not VRP1");
+    if (view.getUint32(0) !== MAGIC) throw new Error("The lake's mesh is not VRP2");
     const vertices = view.getUint32(4, true);
     const counts = [8, 12, 16, 20].map((at) => view.getUint32(at, true));
 
@@ -196,7 +211,7 @@ export class LakeRenderer {
         start,
         count: counts[i]!,
       };
-      start += counts[i]! * 2;
+      start += counts[i]! * 4;
       return pass;
     });
 
@@ -212,24 +227,27 @@ export class LakeRenderer {
 
     this.vao = gl.createVertexArray()!;
     gl.bindVertexArray(this.vao);
-    const positions = gl.createBuffer()!;
-    gl.bindBuffer(gl.ARRAY_BUFFER, positions);
-    gl.bufferData(gl.ARRAY_BUFFER, new Uint8Array(buffer, 24, vertices * 12), gl.STATIC_DRAW);
+    const woven = weaver(buffer, HEADER);
+    const upload = (kind: number, data: ArrayBufferView<ArrayBuffer>) => {
+      const made = gl.createBuffer()!;
+      gl.bindBuffer(kind, made);
+      gl.bufferData(kind, data, gl.STATIC_DRAW);
+      return made;
+    };
+    const positions = upload(gl.ARRAY_BUFFER, woven(new Float32Array(vertices * 3), 3, PLACES));
     gl.enableVertexAttribArray(0);
-    gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 12, 0);
-    const looks = gl.createBuffer()!;
-    gl.bindBuffer(gl.ARRAY_BUFFER, looks);
-    gl.bufferData(gl.ARRAY_BUFFER, new Uint8Array(buffer, 24 + vertices * 12, vertices * 8), gl.STATIC_DRAW);
+    gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0);
+    const normals = upload(gl.ARRAY_BUFFER, woven(new Int16Array(vertices * 4), 4));
     gl.enableVertexAttribArray(1);
     gl.vertexAttribPointer(1, 3, gl.SHORT, true, 8, 0);
+    const looks = upload(gl.ARRAY_BUFFER, woven(new Uint8Array(vertices * 4), 4));
     gl.enableVertexAttribArray(2);
-    gl.vertexAttribPointer(2, 2, gl.UNSIGNED_BYTE, true, 8, 6);
-    const indices = gl.createBuffer()!;
-    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, indices);
-    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint8Array(buffer, 24 + vertices * 20), gl.STATIC_DRAW);
+    gl.vertexAttribPointer(2, 2, gl.UNSIGNED_BYTE, true, 4, 0);
+    const total = counts.reduce((a, b) => a + b);
+    const indices = upload(gl.ELEMENT_ARRAY_BUFFER, woven(new Uint32Array(total), 1));
     gl.bindVertexArray(null);
     gl.bindBuffer(gl.ARRAY_BUFFER, null);
-    this.buffers = [positions, looks, indices];
+    this.buffers = [positions, normals, looks, indices];
   }
 
   private end(): void {
@@ -237,9 +255,9 @@ export class LakeRenderer {
     this.gl.bindFramebuffer(this.gl.FRAMEBUFFER, null);
   }
 
-  private bind(unit: number, texture: WebGLTexture): void {
+  private bind(unit: number, texture: WebGLTexture, kind: number = this.gl.TEXTURE_2D): void {
     this.gl.activeTexture(this.gl.TEXTURE0 + unit);
-    this.gl.bindTexture(this.gl.TEXTURE_2D, texture);
+    this.gl.bindTexture(kind, texture);
   }
 
   /** One channel of the land, which came as a gray picture of its own. */
@@ -342,6 +360,9 @@ export class LakeRenderer {
       }
     }
 
+    const [colors, reliefs] = this.dressed ? this.materials.full : this.materials.bare;
+    this.bind(5, colors, gl.TEXTURE_2D_ARRAY);
+    this.bind(6, reliefs, gl.TEXTURE_2D_ARRAY);
     this.bind(0, film);
     this.bind(1, targets.mirror.texture);
     this.bind(2, targets.aurora.texture);
@@ -357,7 +378,7 @@ export class LakeRenderer {
     gl.useProgram(this.depthProg);
     gl.uniform4fv(this.depthClip, clip);
     gl.colorMask(false, false, false, false);
-    gl.drawElements(gl.TRIANGLES, near.count, gl.UNSIGNED_SHORT, near.start);
+    gl.drawElements(gl.TRIANGLES, near.count, gl.UNSIGNED_INT, near.start);
     gl.colorMask(true, true, true, true);
     for (const pass of this.passes) {
       gl.useProgram(pass.program);
@@ -367,7 +388,7 @@ export class LakeRenderer {
       gl.uniform4f(pass.eye, seen[3]!, seen[7]!, seen[11]!, sky.seconds);
       gl.uniform4f(pass.orientation, angles[0], angles[1], angles[2], half[1]);
       gl.uniform3fv(pass.times, this.times);
-      gl.drawElements(gl.TRIANGLES, pass.count, gl.UNSIGNED_SHORT, pass.start);
+      gl.drawElements(gl.TRIANGLES, pass.count, gl.UNSIGNED_INT, pass.start);
     }
     gl.bindVertexArray(null);
     gl.activeTexture(gl.TEXTURE0);

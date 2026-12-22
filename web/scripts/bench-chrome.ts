@@ -3,7 +3,9 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { deflateSync } from "node:zlib";
-import { MATERIALS, readMesh } from "../src/render/hall.ts";
+import { readMesh } from "../src/render/hall.ts";
+import { MATERIALS } from "../src/render/materials.ts";
+import { lakeMade } from "../generated/shaders.ts";
 
 /** What these scripts make for themselves, and may find again. */
 export const SCRATCH_DIR = "/var/tmp/veron-web";
@@ -432,9 +434,10 @@ export function roomFiles(world: string): string[] {
   const room = world.toLowerCase();
   const all = (folder: string) =>
     [...new Bun.Glob("*.avif").scanSync(join(WEB_DIR, "assets", folder))].map((f) => join(WEB_DIR, "assets", folder, f));
-  if (world === "Lake") return [join(WEB_DIR, "generated/lake.bin"), ...all("land")];
+  const materials = (layers: number[]) =>
+    layers.flatMap((l) => ["", "-relief"].map((kind) => join(WEB_DIR, "assets/materials", `${MATERIALS[l]}${kind}.avif`)));
+  if (world === "Lake") return [join(WEB_DIR, "generated/lake.bin"), ...all("land"), ...materials(lakeMade)];
   const mesh = join(WEB_DIR, "../rooms", room, "mesh.gz");
   const { layers } = readMesh(new Uint8Array(Bun.gunzipSync(readFileSync(mesh))).buffer);
-  const materials = layers.flatMap((l) => ["", "-relief"].map((kind) => `${MATERIALS[l]}${kind}.avif`));
-  return [mesh, ...all(`rooms/${room}`), ...materials.map((f) => join(WEB_DIR, "assets/materials", f))];
+  return [mesh, ...all(`rooms/${room}`), ...materials(layers)];
 }

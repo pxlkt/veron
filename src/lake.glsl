@@ -1,6 +1,8 @@
 // See world::Material.
 const int DOME=14,TEAK=17,METAL=18,STONE=19,LINEN=20,LED=23,SLATS=25,BEZEL=26,
-          BRONZE=31,WOOL=30,THROW=35,PILLOW=37,WATER=38,FLAME=39,PANE=40;
+          BRONZE=31,THROW=35,PILLOW=37,WATER=38,FLAME=39,PANE=40,BEAM=42,PLANK=43,BENT=44;
+// Which of the rooms' materials that is, as MADE in environment/valley.rs.
+const int DECK=0,WALNUT=1,FLAX=2,HERRINGBONE=3,ROCK=4,BRUSHED=5;
 #include "deck.glsl"
 
 // The air itself: what the sky is where nothing is in it.
@@ -202,29 +204,61 @@ vec3 behind(vec3 v){
 float smoke(vec3 q){
     return mix(noise2(q.xy+q.z*1.7),noise2(q.zy+q.x*1.3+5.),.5);
 }
+// Stones in the bowl, `q` from its middle, that glow where they lie on the
+// embers under them.
+vec3 embers(vec2 q,float side){
+    vec2 cell=q*17.+side*7.,id=floor(cell);
+    vec3 near=vec3(9.,9.,0.);
+    vec2 to=vec2(0.);
+    for(int k=0;k<9;k++){
+        vec2 at=id+vec2(k%3-1,k/3-1);
+        vec2 d=at+.5+.7*(vec2(hash(at+3.),hash(at-5.))-.5)-cell;
+        float far=dot(d,d);
+        if(far<near.x){near=vec3(far,near.x,hash(at+11.));to=d;}
+        else if(far<near.y)near.y=far;
+    }
+    float gap=sqrt(near.y)-sqrt(near.x);
+    // Each is round, and catches what light there is from above.
+    vec3 N=normalize(vec3(-to.x,.75,-to.y));
+    vec3 sky=timed(vec3(.42,.52,.66),vec3(.17,.10,.12),vec3(.0062,.0095,.0165))*(.5+.5*N.y)
+        +timed(vec3(1.5,1.38,1.15),vec3(.20,.06,.02),vec3(.030,.040,.060))*max(0.,dot(N,HIGH));
+    vec3 c=(.035+.045*near.z)*sky*smoothstep(0.,.3,gap);
+    float t=p.eye.w,much=exp2(-7.*dot(q,q)*7.);
+    float glow=(1.-smoothstep(.02,.42,gap))*(.7+.3*sin(t*1.7+near.z*6.3+q.x*9.));
+    c+=(vec3(1.,.26,.035)*glow*2.6+vec3(1.,.36,.07)*.16*(.4+.6*N.y))*much*lamps()*min(1.,lamps()*1.6);
+    return c*(1.-.7*smoothstep(.12,.17,dot(q,q)));
+}
 // Flames in a column over a bowl, summed along the ray through it.
 vec3 flame(){
     float side=sign(at.x),t=p.eye.w;
     vec3 v=normalize(at-p.eye.xyz);
     vec3 from=p.eye.xyz-FIRE*vec3(side,1.,1.);
-    // Over the rim, the far side of the bowl and the embers stand behind them.
-    vec2 rim=from.xz+v.xz*(-from.y/v.y);
-    vec3 c=v.y<0.&&dot(rim,rim)<.19 ? vec3(.012,.011,.010)*timed(vec3(9.),vec3(2.4),vec3(.4))
-        +WARM*lamps()*.5*exp2(-9.*dot(rim,rim)) : behind(v);
+    // What goes in over the lip of the bowl ends on the stones, or on the far
+    // side of the lip.
+    vec2 lip=from.xz+v.xz*((.010-from.y)/v.y),bed=from.xz+v.xz*((-.012-from.y)/v.y);
+    vec3 c;
+    if(v.y>=0.||dot(lip,lip)>.2134)c=behind(v);
+    else if(dot(bed,bed)<.176)c=embers(bed,side);
+    else{
+        vec3 to=vec3(lip.x,.01,lip.y);
+        c=vec3(.105,.100,.096)*lighted(FIRE*vec3(side,1.,1.)+to,normalize(vec3(-lip.x,.45,-lip.y)));
+    }
     float near=-dot(from.xz,v.xz)/dot(v.xz,v.xz);
     vec2 by=from.xz+v.xz*near;
     if(dot(by,by)>.11)return c;
     float sum=0.,core=0.;
     const int STEPS=9;
+    // Steps that start elsewhere in each pixel do not show as layers.
+    float start=fract(52.98*fract(dot(gl_FragCoord.xy,vec2(.0671,.00584))))-4.5;
     for(int i=0;i<STEPS;i++){
-        vec3 q=from+v*(near+(float(i)-4.)*.075);
+        vec3 q=from+v*(near+(float(i)+start)*.075);
         float up=q.y/.56;
         if(up<0.||up>1.)continue;
         vec3 swirl=vec3(q.x*5.2+side*9.,q.y*4.3-t*2.6,q.z*5.2);
         float lick=smoke(swirl)*.65+smoke(swirl*2.1+vec3(0.,-t*1.9,3.))*.35;
         float wide=.30*pow(1.-up,.75)*(.45+up*1.3*(1.-up)+.6*lick);
         float r=length(q.xz+vec2(lick-.5,.5-lick)*.22*up);
-        float dense=smoothstep(wide,wide*.35,r)*smoothstep(.95,.2,up-.55*(lick-.5));
+        float dense=smoothstep(wide,wide*.35,r)*smoothstep(.95,.2,up-.55*(lick-.5))*smoothstep(0.,.14,up);
         sum+=dense;
         core+=dense*dense*(1.-up);
     }
@@ -235,64 +269,126 @@ float seam(float distance,float width){
     float pixel=max(.0005,fwidth(distance));
     return (1.-smoothstep(width*.5,width+pixel,abs(distance)))*min(1.,width/pixel);
 }
-vec3 cedar(vec2 uv,float boards){
-    float board=uv.y*boards;
-    float id=hash(vec2(floor(board),31.));
-    float grain=noise2(vec2(uv.x*1.3+id*40.,uv.y*boards*9.+.5*sin(uv.x*2.1+id*9.)));
-    float fine=noise2(vec2(uv.x*7.,uv.y*boards*46.));
-    float close=1.-smoothstep(.15,.7,fwidth(board)*6.);
-    vec3 c=mix(vec3(.17,.072,.030),vec3(.33,.165,.078),mix(.5,.65*grain+.35*fine,close));
-    c*=.74+.5*id;
-    return c*(1.-.86*seam(abs(fract(board)-.5)-.5,.05));
+// What a surface is made of where it is seen: its color, and the way it faces
+// there with its relief.
+struct Made{vec3 dye;vec3 N;};
+// `uv` is in meters along `T` and `B`, which one picture has `tile` of.
+Made made(int layer,float tile,vec2 uv,vec3 T,vec3 B,vec3 N){
+    vec3 at=vec3(uv/tile,float(layer));
+    vec3 c=texture(colors,at).rgb;
+    vec2 slope=texture(reliefs,at).rg*2.-1.;
+    return Made(c*c*8.,normalize(T*slope.x+B*slope.y+N*sqrt(max(.05,1.-dot(slope,slope)))));
+}
+const vec3 X=vec3(1.,0.,0.),Y=vec3(0.,1.,0.),Z=vec3(0.,0.,1.);
+// Each side of a thing has the picture straight on, with its grain along z, or
+// `across` along x, and up what stands.
+Made faced(int layer,float tile,vec3 N,bool across,vec2 off){
+    vec3 a=abs(N);
+    if(a.y>max(a.x,a.z)){
+        if(across)return made(layer,tile,at.xz+off,X,Z,N);
+        return made(layer,tile,at.zx+off,Z,X,N);
+    }
+    if(a.x>a.z)return made(layer,tile,at.zy+off,Z,Y,N);
+    return made(layer,tile,at.xy+off,X,Y,N);
+}
+Made upright(int layer,float tile,vec3 N){
+    vec3 a=abs(N);
+    if(a.y>max(a.x,a.z))return made(layer,tile,at.xz,X,Z,N);
+    // No two boards beside each other are of one piece.
+    vec2 off=floor((at.xz+at.zx*.37)*5.)*.31;
+    if(a.x>a.z)return made(layer,tile,at.yz+off,Y,Z,N);
+    return made(layer,tile,at.yx+off,Y,X,N);
+}
+// Boards that follow the rim of the deck.
+Made bent(vec3 N){
+    vec2 q=at.xz-vec2(0.,3.9);
+    float r=length(q);
+    vec3 out_=vec3(q.x,0.,q.y)/r,round_=vec3(out_.z,0.,-out_.x);
+    float along=atan(q.x,-q.y)*6.;
+    if(abs(N.y)<.7){
+        float board=floor(at.y/.14);
+        Made m=made(WALNUT,.9,vec2(along,at.y)+hash(vec2(board,5.))*3.,-round_,Y,N);
+        m.dye*=1.-.8*seam((fract(at.y/.14)-.5)*.14-.07,.004);
+        return m;
+    }
+    float board=floor(r/.145);
+    Made m=made(WALNUT,1.1,vec2(along,r)+hash(vec2(board,9.))*3.,-round_,out_,N);
+    float into=abs(fract(r/.145)-.5)-.5;
+    m.dye*=(1.-.85*seam(into*.145,.005))*(.85+.3*hash(vec2(board,2.)));
+    return m;
+}
+// Boards laid across the jetty and what else is narrow.
+Made planks(vec3 N){
+    if(N.y<.7||at.z<10.)return faced(WALNUT,.9,N,true,vec2(0.,floor(at.z*9.)*.37));
+    const float WIDE=.145;
+    float board=floor(at.z/WIDE),id=hash(vec2(board,31.));
+    // One of the 27 boards that the picture has beside each other.
+    Made m=made(DECK,1.,vec2((floor(id*27.)+fract(at.z/WIDE))/27.,at.x*.27+id*7.),Z,X,N);
+    float into=abs(fract(at.z/WIDE)-.5)-.5;
+    m.dye*=(1.-.9*seam(into*WIDE,.006))*(.8+.4*hash(vec2(board,7.)));
+    return m;
 }
 vec3 stillwater(){
     vec3 v=normalize(at-p.eye.xyz);
     if(material==DOME)return scenery(v);
     if(material==WATER)return water(at);
     if(material==FLAME)return flame();
-    if(material==LED)return WARM*(1.15*lamps()+.05);
+    if(material==LED)return WARM*(1.15*lamps()+.05)*(.7+.45*abs(dot(normalize(n),v)));
     if(material==PANE)return vec3(1.,.55,.21)*(1.1*lamps()+.03);
     vec3 N=normalize(n);
     if(dot(N,v)>0.)N=-N;
     float rim=1.-max(0.,-dot(N,v)),ao=openness;
-    vec3 base=vec3(.03);
-    float gloss=0.;
+    float gloss=0.,nap=0.;
+    vec3 dye=vec3(.0035);
+    Made m=Made(vec3(1.),N);
     if(material==TEAK){
-        bool planks=N.y>.7;
-        base=cedar(planks?at.zx:abs(N.y)>.7?at.zx:vec2(at.x+at.z,at.y),planks?6.9:4.2);
+        dye=vec3(.330,.158,.074);
         gloss=.05;
-    }
-    if(material==SLATS)base=cedar(vec2(at.y,at.x+at.z),2.3)*.9;
-    if(material==STONE)base=vec3(.075,.072,.070)*(.75+.5*noise2((at.xy+at.zx)*21.));
-    if(material==METAL)base=vec3(.022);
-    if(material==BRONZE){base=vec3(.30,.15,.06);gloss=.35;}
-    if(material==BEZEL){base=vec3(.0035);gloss=.045;}
-    if(material==LINEN)base=vec3(.42,.38,.33);
-    if(material==WOOL)base=vec3(.13,.15,.17);
-    if(material==PILLOW)base=vec3(.50,.20,.075);
-    if(material==THROW)base=vec3(.045,.13,.16);
-    if(material==LINEN||material==PILLOW||material==WOOL||material==THROW){
-        vec2 weave=vec2(at.x+at.z*.31,at.y+at.z)*(material==LINEN?150.:85.);
-        float close=1.-smoothstep(.12,.5,length(fwidth(weave)));
-        base*=.95+.1*noise2((at.xz+at.y*vec2(.7,-.8))*27.)+.13*close*sin(weave.x*6.28)*sin(weave.y*6.28);
-        if(material==THROW)base+=vec3(.30,.24,.15)*seam(abs(fract(at.x*7.)-.5)-.33,.05);
-        base*=1.+1.1*rim*rim;
-    }
+        if(N.y>.7)m=made(DECK,2.3,at.xz,X,Z,N);
+        else m=faced(WALNUT,.9,N,false,vec2(0.));
+    }else if(material==BENT){dye=vec3(.270,.130,.062);gloss=.05;m=bent(N);}
+    else if(material==PLANK){dye=vec3(.290,.140,.067);gloss=.05;m=planks(N);}
+    else if(material==BEAM){dye=vec3(.250,.120,.057);gloss=.05;m=faced(WALNUT,.9,N,false,vec2(0.));}
+    else if(material==SLATS){dye=vec3(.240,.116,.055);gloss=.03;m=upright(WALNUT,1.4,N);}
+    else if(material==STONE){dye=vec3(.105,.100,.096);m=faced(ROCK,1.1,N,false,vec2(0.));}
+    else if(material==METAL){dye=vec3(.028);gloss=.12;m=faced(BRUSHED,.42,N,false,vec2(0.));}
+    else if(material==BRONZE){dye=vec3(.50,.29,.13);gloss=1.;m=faced(BRUSHED,.42,N,false,vec2(0.));}
+    else if(material==LINEN){dye=vec3(.42,.38,.33);nap=.25;m=faced(FLAX,.36,N,false,vec2(0.));}
+    else if(material==PILLOW){dye=vec3(.47,.185,.068);nap=.3;m=faced(FLAX,.30,N,true,vec2(0.));}
+    else if(material==THROW){
+        dye=vec3(.040,.125,.150);
+        nap=.4;
+        m=faced(HERRINGBONE,.30,N,true,vec2(0.));
+        // Two pale stripes and a thin one, and so on.
+        float stripe=max(seam(fract(at.z*4.6)-.30,.10),max(seam(fract(at.z*4.6)-.48,.03),seam(fract(at.z*4.6)-.12,.03)));
+        dye=mix(dye,vec3(.40,.35,.27),stripe);
+    }else if(material==BEZEL)gloss=.045;
+    vec3 base=dye*m.dye;
+    // Most light is from above. A slope of the relief catches more or less.
+    vec3 from=.6*(HIGH*day()+vec3(SUN.x,.35,SUN.z)*dusk()+Y*night());
+    float turned=(1.+dot(m.N,from))/(1.+dot(N,from));
     vec3 lit=lighted(at,N);
-    vec3 c=base*lit*ao;
+    lit*=turned*turned;
+    float metal=material==BRONZE?1.:0.;
+    vec3 c=base*lit*ao*(1.-.75*metal);
     // The picture is a window of light. Things near it see its nearest part.
     vec2 size=vec2(p.screen.w,p.orientation.w);
     vec2 local=clamp(relative.xy/size,-1.,1.);
     vec3 delta=vec3(.6*size*local,0.)-relative;
     float reach=dot(delta,delta);
-    float facing=max(0.,.2+.8*dot(N,delta*inversesqrt(reach)));
+    float facing=max(0.,.2+.8*dot(m.N,delta*inversesqrt(reach)));
     vec3 spill=squared(textureLod(film,vec2(.5)+vec2(.34*local.x,.12),0.))*(p.light.y*facing*150./(60.+reach));
     c+=spill*(base+.02+.10*rim*rim)*ao*(1.-.75*day());
+    // Cloth is lightest where it curves away.
+    c+=nap*lit*ao*sqrt(base)*(.04+.5*rim*rim*rim);
     if(gloss>0.&&material!=BEZEL){
-        vec3 r=reflect(v,N);
-        float shine=gloss*(.12+.88*pow(rim,4.));
-        c+=shine*ao*(air(r)+.5*over(r,abs(r.y)+.1)*night());
-        c+=filmed(at,r).rgb*shine*.8;
+        vec3 r=reflect(v,m.N);
+        float shine=gloss*mix(.12+.88*pow(rim,4.),1.,metal);
+        // Below the sky there is the deck, in the light it has.
+        vec3 seen=mix(vec3(.13,.065,.03)*lit,air(r)+.5*over(r,abs(r.y)+.1)*night(),smoothstep(-.25,.2,r.y));
+        seen=mix(seen,seen*base*2.+base*WARM*lamps()*.10,metal);
+        c+=shine*ao*seen;
+        c+=filmed(at,r).rgb*shine*mix(vec3(.8),base,metal);
     }
     if(material==BEZEL)c+=air(reflect(v,N))*(.03+.25*pow(rim,4.));
     return c;

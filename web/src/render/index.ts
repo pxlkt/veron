@@ -32,6 +32,7 @@ import {
 } from "./math.ts";
 import { HallRenderer } from "./hall.ts";
 import { LakeRenderer } from "./lake.ts";
+import { Materials } from "./materials.ts";
 import { SurfaceManager } from "./surfaces.ts";
 import { type XrEyeView, XrSessionManager } from "./xr.ts";
 
@@ -170,8 +171,9 @@ export function createRenderer(canvas: HTMLCanvasElement): VeronRenderer {
     picture: gl.getUniformLocation(sheetProg, "picture"),
   };
 
-  const halls = new HallRenderer(gl, emptyVao, reversedZ);
-  const lake = new LakeRenderer(gl, emptyVao, reversedZ);
+  const materials = new Materials(gl);
+  const halls = new HallRenderer(gl, emptyVao, reversedZ, materials);
+  const lake = new LakeRenderer(gl, emptyVao, reversedZ, materials);
   const backdrop = new BackdropPipeline(gl, emptyVao, caps);
   const surfaces = new SurfaceManager(gl, emptyVao);
   const figures = new Figures(gl, caps, configureDepthState);
@@ -770,6 +772,7 @@ export function createRenderer(canvas: HTMLCanvasElement): VeronRenderer {
       xr.dispose();
       halls.dispose();
       lake.dispose();
+    materials.dispose();
       backdrop.dispose();
       surfaces.dispose();
       figures.dispose();

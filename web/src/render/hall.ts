@@ -14,7 +14,9 @@ import {
   linkProgram,
 } from "./gl.ts";
 import { drawHeavens, fill } from "./heavens.ts";
+import { type Materials, picture, plain } from "./materials.ts";
 import { type Fov, clipMatrix, within } from "./math.ts";
+import { meshFile, weaver } from "./meshes.ts";
 import { WORLDS } from "./worlds.ts";
 
 export type HallWorld = Exclude<World, "Lake">;
@@ -30,15 +32,8 @@ const KINDS_OF = (world: HallWorld): number[] => (world === "Cinema" ? [2, 3] : 
 const LIGHT = 1024;
 const WAY = 512;
 const ROUND = 256;
-/** As Layer in src/environment/world/finish.rs. */
-export const MATERIALS = [
-  "velvet", "leather", "quilt", "carpet", "walnut", "parquet", "deck", "plaster", "linen",
-  "teddy", "wool", "concrete", "marble", "metal", "leaf",
-];
-const TILE = 512;
 /** Sky and Beacon of Kind there, between which is all that is far off. */
 const FAR_KINDS = [3, 6] as const;
-const ANISOTROPY = 4;
 /** As in src/environment/interior.rs. */
 const WEST = [-0.584, -0.811] as const;
 /** Milliseconds between two pictures of light that changes. */
@@ -49,21 +44,6 @@ const SAMPLERS = ["film", "lit", "way", "surround", "colors", "reliefs", "heaven
 const meshUrl = (room: string) => new URL(`../../../rooms/${room}/mesh.gz`, import.meta.url).href;
 const roomUrl = (room: string, name: string) =>
   new URL(`../../assets/rooms/${room}/${name}.avif`, import.meta.url).href;
-const materialUrl = (name: string) => new URL(`../../assets/materials/${name}.avif`, import.meta.url).href;
-
-async function ask(url: string): Promise<Response> {
-  const answer = await fetch(url);
-  if (!answer.ok) throw new Error(`Failed to fetch ${url}: ${answer.status}`);
-  return answer;
-}
-
-async function picture(url: string): Promise<ImageBitmap> {
-  return createImageBitmap(await (await ask(url)).blob(), {
-    colorSpaceConversion: "none",
-    premultiplyAlpha: "none",
-  });
-}
-
 const MAGIC = 0x56525232; // VRR2
 /** Bytes ahead of the clusters: the magic, three counts and the slots. */
 const HEADER = 32;
@@ -71,21 +51,6 @@ const HEADER = 32;
  *  src/vulkan/raster.rs. */
 const PLACES = 4096;
 const PICTURES = 2048;
-
-/** Unpacked, unless whoever served it has seen to that. */
-async function meshFile(url: string): Promise<ArrayBuffer> {
-  const file = await (await ask(url)).arrayBuffer();
-  if (new DataView(file).getUint32(0) === MAGIC) return file;
-  return new Response(new Blob([file]).stream().pipeThrough(new DecompressionStream("gzip"))).arrayBuffer();
-}
-
-type Numbers =
-  | Float32Array<ArrayBuffer>
-  | Int16Array<ArrayBuffer>
-  | Uint16Array<ArrayBuffer>
-  | Uint32Array<ArrayBuffer>
-  | Int8Array<ArrayBuffer>
-  | Uint8Array<ArrayBuffer>;
 
 const ROOM_VERT = roomVert.replace("out vec3 at;", "invariant gl_Position;\nout vec3 at;");
 /** Where room.vert has each corner, to the last bit, and no more. */
@@ -148,23 +113,7 @@ export function readMesh(file: ArrayBuffer): HallMesh {
       max: corner(20),
     });
   }
-  // One number of every vertex after the other, as how far it is from the
-  // one before, and of all of them the lowest bytes first.
-  const bytes = new Uint8Array(file);
-  const woven = <T extends Numbers>(out: T, wide: number, unit = 1): T => {
-    const each = unit > 1 ? 4 : out.BYTES_PER_ELEMENT;
-    const count = out.length / wide;
-    for (let part = 0; part < wide; part++, at += count * each) {
-      let last = 0;
-      for (let i = 0; i < count; i++) {
-        let step = 0;
-        for (let b = 0; b < each; b++) step |= bytes[at + b * count + i]! << (8 * b);
-        last = (last + ((step >>> 1) ^ -(step & 1))) | 0;
-        out[i * wide + part] = last / unit;
-      }
-    }
-    return out;
-  };
+  const woven = weaver(file, at);
   const position = woven(new Float32Array(vertices * 3), 3, PLACES);
   const place = woven(new Float32Array(vertices * 2), 2, PICTURES);
   const normal = woven(new Int16Array(vertices * 4), 4);
@@ -199,78 +148,6 @@ export function inView(clip: Float32Array, { min, max }: Cluster): boolean {
     if (sum < 0) return false;
   }
   return true;
-}
-
-/** Pictures go up as they are. */
-function plain(gl: WebGL2RenderingContext): void {
-  gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, 0);
-  gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, 0);
-}
-
-type Stacks = [colors: WebGLTexture, reliefs: WebGLTexture];
-/** What the rooms are made of, one stack of pictures for all of them. */
-class Materials {
-  /** Of one pixel each: the mean of every picture, and flat. */
-  readonly bare: Stacks;
-  readonly full: Stacks;
-  private readonly asked = new Map<number, Promise<void>>();
-
-  constructor(private readonly gl: WebGL2RenderingContext) {
-    this.bare = [this.stack(1), this.stack(1)];
-    for (const [i, gray] of [[90, 90, 90, 255], [128, 128, 160, 255]].entries()) {
-      gl.bindTexture(gl.TEXTURE_2D_ARRAY, this.bare[i]!);
-      const all = new Uint8Array(MATERIALS.flatMap(() => gray));
-      gl.texSubImage3D(gl.TEXTURE_2D_ARRAY, 0, 0, 0, 0, 1, 1, MATERIALS.length, gl.RGBA, gl.UNSIGNED_BYTE, all);
-    }
-    this.full = [this.stack(TILE), this.stack(TILE)];
-  }
-
-  private stack(size: number): WebGLTexture {
-    const { gl } = this;
-    const texture = gl.createTexture()!;
-    gl.bindTexture(gl.TEXTURE_2D_ARRAY, texture);
-    gl.texStorage3D(gl.TEXTURE_2D_ARRAY, Math.log2(size) + 1, gl.RGBA8, size, size, MATERIALS.length);
-    gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
-    gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-    const slanted = gl.getExtension("EXT_texture_filter_anisotropic");
-    if (slanted) gl.texParameterf(gl.TEXTURE_2D_ARRAY, slanted.TEXTURE_MAX_ANISOTROPY_EXT, ANISOTROPY);
-    return texture;
-  }
-
-  /** Done once `full` has all of `layers`. */
-  async load(layers: number[]): Promise<void> {
-    const missing = layers.filter((l) => !this.asked.has(l));
-    if (missing.length > 0) {
-      const batch = this.fetch(missing);
-      for (const layer of missing) this.asked.set(layer, batch);
-      // They can be asked for again.
-      batch.catch(() => missing.forEach((l) => this.asked.delete(l)));
-    }
-    await Promise.all(layers.map((l) => this.asked.get(l)));
-  }
-
-  private async fetch(layers: number[]): Promise<void> {
-    const pictures = await Promise.all(
-      ["", "-relief"].map((kind) => Promise.all(layers.map((l) => picture(materialUrl(MATERIALS[l]! + kind))))),
-    );
-    const { gl } = this;
-    plain(gl);
-    gl.activeTexture(gl.TEXTURE0);
-    this.full.forEach((texture, kind) => {
-      gl.bindTexture(gl.TEXTURE_2D_ARRAY, texture);
-      for (const [i, layer] of layers.entries()) {
-        const from = pictures[kind]![i]!;
-        gl.texSubImage3D(gl.TEXTURE_2D_ARRAY, 0, 0, 0, layer, TILE, TILE, 1, gl.RGBA, gl.UNSIGNED_BYTE, from);
-        from.close();
-      }
-      gl.generateMipmap(gl.TEXTURE_2D_ARRAY);
-    });
-    gl.bindTexture(gl.TEXTURE_2D_ARRAY, null);
-  }
-
-  dispose(): void {
-    for (const t of [...this.bare, ...this.full]) this.gl.deleteTexture(t);
-  }
 }
 
 /** Adds up the kinds of light, as src/room-*.comp do. */
@@ -352,7 +229,6 @@ export class Pace {
 export class HallRenderer {
   private readonly loading = new Map<HallWorld, Promise<void>>();
   private readonly halls = new Map<HallWorld, Hall>();
-  private materials: Materials | null = null;
   private heavens: RenderTarget2D | null = null;
   private depth: { program: WebGLProgram; clip: WebGLUniformLocation | null } | null = null;
   private sums: Record<"light" | "way" | "round", Sum> | null = null;
@@ -368,6 +244,7 @@ export class HallRenderer {
     private readonly gl: WebGL2RenderingContext,
     private readonly emptyVao: WebGLVertexArrayObject,
     private readonly reversedZ: boolean,
+    private readonly materials: Materials,
   ) {
     this.none = createTexture2D(gl, 1, 1);
   }
@@ -404,8 +281,7 @@ export class HallRenderer {
     const films = WORLDS[world].plan.parts.map((_, i) => KINDS + i);
     const every = (name: string, of: number[]) =>
       Promise.all(of.map((k) => picture(roomUrl(room, `${name}-${k}`))));
-    const mesh = meshFile(meshUrl(room)).then(readMesh);
-    this.materials ??= new Materials(this.gl);
+    const mesh = meshFile(meshUrl(room), MAGIC).then(readMesh);
     const { materials } = this;
     const dressed = mesh.then((m) => materials.load(m.layers));
     // Whichever fails first is told of below.
@@ -595,7 +471,7 @@ export class HallRenderer {
     clipMatrix(viewPose, fov, room.frame, this.reversedZ, clip, seen);
     within(viewPose, room.frame, seen);
     const { center, half, angles } = WORLDS[room.world].plan.parts[room.part]!.screen;
-    const [colors, reliefs] = hall.dressed ? this.materials!.full : this.materials!.bare;
+    const [colors, reliefs] = hall.dressed ? this.materials.full : this.materials.bare;
     this.bind(0, film);
     this.bind(1, hall.now.light.texture);
     this.bind(2, hall.now.way.texture);
@@ -663,7 +539,6 @@ export class HallRenderer {
     if (this.heavens) disposeRenderTarget2D(gl, this.heavens);
     if (this.depth) gl.deleteProgram(this.depth.program);
     for (const sum of Object.values(this.sums ?? {})) gl.deleteProgram(sum.program);
-    this.materials?.dispose();
     gl.deleteTexture(this.none);
   }
 }

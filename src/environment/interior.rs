@@ -136,6 +136,32 @@ fn square(jpeg: &[u8]) -> Result<Square> {
     Ok(Square { size, rgba })
 }
 
+/// The colors and the reliefs of these materials, each a stack of pictures to
+/// be repeated. `small` has them as the browser does. It waits, for a thread of
+/// its own.
+pub fn stacks(g: &Arc<Gpu>, layers: &[u8], small: bool) -> Result<[Arc<Image>; 2]> {
+    let size = TILE >> u32::from(small);
+    let unpacked = std::thread::scope(|scope| {
+        let one = |kind: usize, layer: u8| {
+            scope.spawn(move || Ok(square(MATERIALS[layer as usize][kind])?.fit(size).rgba))
+        };
+        let all = [0, 1].map(|kind| {
+            let threads: Vec<_> = layers.iter().map(|&l| one(kind, l)).collect();
+            threads.into_iter()
+        });
+        all.map(|threads| threads.map(join).collect::<Result<Vec<_>>>())
+    });
+    let [colors, reliefs] = unpacked;
+    Ok([
+        Image::pictures(g, [size; 2], &colors?, true)?,
+        Image::pictures(g, [size; 2], &reliefs?, true)?,
+    ])
+}
+fn join<T>(t: std::thread::ScopedJoinHandle<Result<T>>) -> Result<T> {
+    t.join()
+        .map_err(|_| anyhow::anyhow!("a picture was lost"))?
+}
+
 /// What never changes.
 struct Parts {
     geometry: Arc<Geometry>,
@@ -183,19 +209,7 @@ impl Parts {
             let films: Vec<_> = (files.film.iter())
                 .map(|&(_, jpeg)| one(jpeg, Some(LIGHT >> shrink)))
                 .collect();
-            let materials = [0, 1].map(|i| {
-                let one = |layer: u8| {
-                    scope.spawn(move || {
-                        let jpeg = MATERIALS[layer as usize][i];
-                        Ok(square(jpeg)?.fit(TILE >> shrink).rgba)
-                    })
-                };
-                layers.iter().copied().map(one).collect::<Vec<_>>()
-            });
-            fn join<T>(t: std::thread::ScopedJoinHandle<Result<T>>) -> Result<T> {
-                t.join()
-                    .map_err(|_| anyhow::anyhow!("a picture was lost"))?
-            }
+            let materials = scope.spawn(|| stacks(g, &layers, small));
             let wait = |all: [Option<_>; GROUPS]| -> Result<[Arc<Image>; GROUPS]> {
                 let mut out = [(); GROUPS].map(|_| blank.clone());
                 for (out, t) in out.iter_mut().zip(all) {
@@ -205,15 +219,9 @@ impl Parts {
                 }
                 Ok(out)
             };
-            let mut arrays = vec![];
-            for all in materials {
-                let all = all.into_iter().map(join).collect::<Result<Vec<_>>>()?;
-                arrays.push(Image::pictures(g, [TILE >> shrink; 2], &all, true)?)
-            }
-            let [colors, reliefs] = arrays.try_into().ok().expect("two of them");
             Ok(Self {
                 geometry: Arc::new(geometry),
-                materials: [colors, reliefs],
+                materials: join(materials)?,
                 light: wait(light)?,
                 films: films.into_iter().map(join).collect::<Result<_>>()?,
                 way: wait(way)?,

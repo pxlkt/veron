@@ -265,6 +265,11 @@ enum Material {
     Flame,
     Pane,
     Soil,
+    /// Wood along z, wood in boards laid across that, and wood bent round the
+    /// deck of Stillwater.
+    Beam,
+    Plank,
+    Bent,
 }
 use Material::*;
 pub type Point = [f32; 3];
@@ -359,7 +364,6 @@ impl Builder {
     }
     /// A pipe through places that all lie square to `side`, and how thick it is
     /// at each.
-    #[cfg(test)]
     fn tube(&mut self, m: Material, side: Point, path: &[(Point, f32)], cols: usize) {
         self.surface(m, [cols, path.len() - 1], true, |i, j| {
             let (s, c) = ((i % cols) as f32 * std::f32::consts::TAU / cols as f32).sin_cos();
@@ -374,6 +378,39 @@ impl Builder {
             let at = std::array::from_fn(|k| p[k] + r * (c * side[k] - s * other[k]));
             (at, 1.)
         })
+    }
+    /// One pillow, its middle and its size, how far it swells to either side of
+    /// its seam, and how far it is turned up from lying flat, then round.
+    fn pillow(
+        &mut self,
+        m: Material,
+        [x, y, z]: Point,
+        [w, d]: [f32; 2],
+        swell: [f32; 2],
+        [up, round]: [f32; 2],
+    ) {
+        let (s, c) = up.sin_cos();
+        let (sr, cr) = round.sin_cos();
+        for (side, swell) in [1., -1.].into_iter().zip(swell) {
+            self.surface(m, [16, 12], false, |i, j| {
+                // Finer toward the seam, where it curves most.
+                let near = |k: usize, n: f32| ((k as f32 / n - 0.5) * std::f32::consts::PI).sin();
+                let (u, v) = (near(i, 16.), side * near(j, 12.));
+                // Its corners stick out from sides that are drawn in.
+                let a = w / 2. * u * (1. - 0.055 * (1. - v * v));
+                let e = d / 2. * v * (1. - 0.075 * (1. - u * u));
+                let full = ((1. - u.powi(4)) * (1. - v.powi(4))).max(0.).sqrt();
+                let crease = 0.004 * (9. * u + 4. * v + 40. * x).sin() * (7. * v - 3. * u).cos();
+                let h = side * full * (swell + crease);
+                let back = e * c - h * s;
+                let at = [
+                    x + a * cr + back * sr,
+                    y + h * c + e * s,
+                    z + back * cr - a * sr,
+                ];
+                (at, 1.)
+            })
+        }
     }
     fn block(&mut self, m: Material, center: Point, size: Point) {
         self.rounded(m, center, size, 0., 0.);

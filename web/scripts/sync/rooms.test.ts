@@ -2,7 +2,8 @@ import { describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { MATERIALS, readMesh } from "../../src/render/hall.ts";
+import { readMesh } from "../../src/render/hall.ts";
+import { MATERIALS } from "../../src/render/materials.ts";
 import { LAND_DIR, landSources } from "../land.ts";
 import * as shaders from "../../generated/shaders.ts";
 
@@ -71,12 +72,12 @@ describe("sync/rooms", () => {
   });
 
   test("the lake's mesh is as long as it says", () => {
-    const buf = readFileSync(join(GENERATED, "lake.bin"));
-    expect(buf.subarray(0, 4).toString("ascii")).toBe("VRP1");
+    const buf = Buffer.from(Bun.gunzipSync(readFileSync(join(GENERATED, "lake.bin"))));
+    expect(buf.subarray(0, 4).toString("ascii")).toBe("VRP2");
     const [vertices, ...passes] = [4, 8, 12, 16, 20].map((at) => buf.readUInt32LE(at));
     const indices = passes.reduce((a, b) => a + b);
     expect(passes.every((n) => n > 0 && n % 3 === 0)).toBe(true);
-    expect(buf.byteLength).toBe(24 + vertices! * 20 + indices * 2);
+    expect(buf.byteLength).toBe(24 + vertices! * 24 + indices * 4);
   });
 
   test("the land was drawn by the shaders as they are", () => {

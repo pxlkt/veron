@@ -37,7 +37,7 @@ vec3 lighted(vec3 at,vec3 N){
     float ring=length(at.xz-vec2(0.,3.9));
     if(at.z<10.){
         float wall=abs(ring-5.5);
-        float strip=at.z>5.?exp2(-1.9*wall-1.3*abs(at.y+1.0)):0.;
+        float strip=smoothstep(3.4,6.,at.z)*exp2(-1.9*wall-1.3*abs(at.y+1.0));
         lit+=WARM*glow*(1.15*strip+.055);
         lit+=WARM*glow*.34*exp2(-7.*abs(at.y+1.04))*exp2(-3.*abs(at.z-1.83))*step(at.z,1.9);
     }else{

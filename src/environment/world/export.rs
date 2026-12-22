@@ -26,9 +26,9 @@ impl Serialize for Worlds {
     }
 }
 
-/// The lake is drawn by the same shaders there as here, so it goes as it is:
-/// positions, then normals, then materials with their shade, each stream by
-/// itself, and triangles in the order they are drawn in: what is near, the
+/// The lake is drawn by the same shaders there as here. Its mesh is packed as
+/// those of the other rooms are: positions, normals, materials with their
+/// shade, and triangles in the order they are drawn in: what is near, the
 /// flames, the water, and what is beyond it.
 fn encode_plain(mesh: &Builder) -> (Vec<u8>, [usize; 4]) {
     let pass = |triangle: &[u32; 3]| match mesh.vertices[triangle[0] as usize][6] as u8 {
@@ -37,29 +37,32 @@ fn encode_plain(mesh: &Builder) -> (Vec<u8>, [usize; 4]) {
         m if m == SkyDome as u8 => 3,
         _ => 0,
     };
-    let mut passes: [Vec<u32>; 4] = Default::default();
+    let mut passes: [Vec<[u32; 1]>; 4] = Default::default();
     for triangle in mesh.indices.as_chunks::<3>().0 {
-        passes[pass(triangle)].extend(triangle)
+        passes[pass(triangle)].extend(triangle.map(|i| [i]))
     }
-    let count = mesh.vertices.len();
-    assert!(count < 1 << 16, "indices are 16 bits");
-    let mut out = b"VRP1".to_vec();
-    out.extend((count as u32).to_le_bytes());
+    let mut out = b"VRP2".to_vec();
+    out.extend((mesh.vertices.len() as u32).to_le_bytes());
     for part in &passes {
         out.extend((part.len() as u32).to_le_bytes())
     }
-    for v in &mesh.vertices {
-        out.extend(v[..3].iter().flat_map(|x| x.to_le_bytes()))
-    }
-    for v in &mesh.vertices {
-        let long = (v[3] * v[3] + v[4] * v[4] + v[5] * v[5]).sqrt();
-        let short = |x: f32| ((x / long * 32767.).round() as i16).to_le_bytes();
-        out.extend(v[3..6].iter().flat_map(|x| short(*x)));
-        out.extend([v[6] as u8, (v[7].clamp(0., 1.) * 255.).round() as u8])
-    }
-    for i in passes.iter().flatten() {
-        out.extend((*i as u16).to_le_bytes())
-    }
+    let places: Vec<[i32; 3]> = (mesh.vertices.iter())
+        .map(|v| [0, 1, 2].map(|k| (v[k] * 4096.).round() as i32))
+        .collect();
+    let normals: Vec<[i16; 4]> = (mesh.vertices.iter())
+        .map(|v| {
+            let long = (v[3] * v[3] + v[4] * v[4] + v[5] * v[5]).sqrt();
+            let short = |x: f32| (x / long * 32767.).round() as i16;
+            [short(v[3]), short(v[4]), short(v[5]), 0]
+        })
+        .collect();
+    let looks: Vec<[u8; 4]> = (mesh.vertices.iter())
+        .map(|v| [v[6] as u8, (v[7].clamp(0., 1.) * 255.).round() as u8, 0, 0])
+        .collect();
+    bake::each(&mut out, &places, 4);
+    bake::each(&mut out, &normals, 2);
+    bake::each(&mut out, &looks, 1);
+    bake::each(&mut out, &passes.concat(), 4);
     (out, passes.map(|p| p.len() / 3))
 }
 

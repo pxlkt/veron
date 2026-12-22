@@ -1,10 +1,10 @@
 //! What is too far from the deck of Stillwater to be built: the mountains and
 //! the stars, drawn by direction once, and the aurora and the film's mirror
 //! image, drawn as they change. See valley.glsl.
-use super::{FRAME, Film, Sky};
-use crate::vulkan::{Gpu, Kernel, Texture, View};
+use super::{FRAME, Film, Sky, interior::stacks};
+use crate::vulkan::{Gpu, Image, Kernel, Texture, View};
 use anyhow::Result;
-use std::{sync::Arc, time::Instant};
+use std::{sync::Arc, thread::JoinHandle, time::Instant};
 
 /// All the way round, and from under the shore to over the highest peak.
 const LAND: [u32; 2] = [8192, 704];
@@ -28,20 +28,27 @@ macro_rules! kernel {
         )
     };
 }
+/// The materials of the deck: DECK and what follows it in lake.glsl. They are
+/// deck, walnut, linen, wool, concrete and metal of Layer in world/finish.rs.
+const MADE: [u8; 6] = [6, 4, 8, 10, 11, 13];
 /// The pictures lake.frag looks things up in, in the order of its bindings.
-type Views = [View; 4];
+type Views = [View; 6];
 pub struct Valley {
     mirror: Texture,
     /// The one shown, and the one the next is drawn in.
     aurora: [Texture; 2],
     heavens: Texture,
     land: Texture,
+    /// Colors and reliefs. Unpacking them takes a moment.
+    materials: Option<[Arc<Image>; 2]>,
+    unpacks: Option<JoinHandle<Result<[Arc<Image>; 2]>>>,
     /// How many tiles of the land are drawn, over all passes.
     tiles: u32,
     at: Option<Instant>,
 }
 impl Valley {
-    pub fn new(g: &Arc<Gpu>) -> Result<Self> {
+    /// `small` is with materials as the browser has them.
+    pub fn new(g: &Arc<Gpu>, small: bool) -> Result<Self> {
         let mut heavens = Texture::new(g, HEAVENS)?;
         heavens.run(kernel!("heavens", 2, 0), &[], &WEST.map(f32::to_bits))?;
         let blank = |size: [u32; 2]| -> Result<Texture> {
@@ -54,6 +61,13 @@ impl Valley {
             aurora: [blank(AURORA)?, blank(AURORA)?],
             heavens,
             land: blank(LAND)?,
+            materials: None,
+            unpacks: Some({
+                let g = g.clone();
+                std::thread::Builder::new()
+                    .name("deck".into())
+                    .spawn(move || stacks(&g, &MADE, small))?
+            }),
             tiles: 0,
             at: None,
         })
@@ -63,6 +77,9 @@ impl Valley {
     /// Draw what is due: another tile of land, the sky's lights for this
     /// moment, and the film as the lake shows it.
     pub fn update(&mut self, sky: &Sky, film: &Film, screen: Option<&Texture>) -> Result<()> {
+        if let Some(thread) = self.unpacks.take_if(|t| t.is_finished()) {
+            self.unpacked(thread)?
+        }
         if self.tiles < Self::TILES * PASSES && self.land.ready()? {
             self.draw_land()?
         }
@@ -73,6 +90,11 @@ impl Valley {
         let fresh = since.map_or(1., |t| 1. - (-t.as_secs_f32() / FOLLOW).exp());
         self.lights(sky, film, screen, fresh)?;
         self.at = Some(Instant::now());
+        Ok(())
+    }
+    fn unpacked(&mut self, thread: JoinHandle<Result<[Arc<Image>; 2]>>) -> Result<()> {
+        let all = thread.join().map_err(|_| anyhow::anyhow!("no deck"))??;
+        self.materials = Some(all);
         Ok(())
     }
     /// The next tile of the land.
@@ -116,15 +138,21 @@ impl Valley {
         }
         Ok(())
     }
-    pub fn views(&self) -> Views {
+    /// Nothing until the deck has its materials.
+    pub fn views(&self) -> Option<Views> {
+        let [colors, reliefs] = self.materials.clone()?;
         let [mirror, aurora, heavens, land] =
             [&self.mirror, &self.aurora[0], &self.heavens, &self.land]
                 .map(|t| View::new(t.image().expect("drawn when made")));
-        [mirror, aurora, heavens, land]
+        let [colors, reliefs] = [colors, reliefs].map(View::repeated);
+        Some([mirror, aurora, heavens, land, colors, reliefs])
     }
     /// Everything there is to draw, drawn at once, for a picture.
     #[cfg(test)]
     pub fn whole(&mut self, sky: &Sky, film: &Film, screen: Option<&Texture>) -> Result<()> {
+        if let Some(thread) = self.unpacks.take() {
+            self.unpacked(thread)?
+        }
         while self.tiles < Self::TILES * PASSES {
             self.land.wait()?;
             self.update(sky, film, screen)?
@@ -174,7 +202,7 @@ mod tests {
             return Ok(());
         };
         let gpu = Gpu::new()?;
-        let mut valley = Valley::new(&gpu)?;
+        let mut valley = Valley::new(&gpu, true)?;
         while valley.tiles < Valley::TILES * PASSES {
             valley.land.wait()?;
             valley.draw_land()?

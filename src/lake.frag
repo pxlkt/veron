@@ -12,6 +12,8 @@ layout(binding=2) uniform sampler2D mirror;
 layout(binding=3) uniform sampler2D aurora;
 layout(binding=4) uniform sampler2D heavens;
 layout(binding=5) uniform sampler2D land;
+layout(binding=6) uniform sampler2DArray colors;
+layout(binding=7) uniform sampler2DArray reliefs;
 // light: house lights, screen glow, visibility during a blink, time of day.
 // eye.w is the clock.
 layout(push_constant) uniform Params { vec4 clip[4]; vec4 light; vec4 screen; vec4 eye; vec4 orientation; } p;

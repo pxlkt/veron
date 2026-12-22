@@ -31,6 +31,8 @@ pub(super) struct Pipelines {
     skins: vk::Sampler,
     /// One for each world, in their order.
     worlds: [vk::Pipeline; WORLDS],
+    /// How far away the lake's mesh is, before any of it is lit.
+    depth: vk::Pipeline,
     /// Sheets that only glow, and ones that hide what is behind them.
     sheet: [vk::Pipeline; 2],
     real: vk::Pipeline,
@@ -49,6 +51,8 @@ enum Shape {
     Figure { clear: bool },
     /// The lake, which is a `Vertex` mesh too.
     Lake,
+    /// The same for its depth alone.
+    Depth,
     /// A room of its own kind, with the vertices of `Geometry::room`.
     Room(i32),
     /// A strip the vertex shader lays out, blended over what is there.
@@ -96,13 +100,16 @@ impl Pipelines {
                 iris,
                 model,
                 worlds,
+                depth,
                 real,
                 resolve,
                 sheet: [glow, solid],
                 figure: [worn, clear],
                 ..
             } = self;
-            let others = [sky, iris, model, real, resolve, glow, solid, worn, clear];
+            let others = [
+                sky, iris, model, depth, real, resolve, glow, solid, worn, clear,
+            ];
             for p in others.into_iter().chain(worlds) {
                 d.destroy_pipeline(p, None)
             }
@@ -259,6 +266,7 @@ impl Pipelines {
                     pipeline(spv!("lake.vert"), spv!("lake.frag"), Shape::Lake)?
                 }
             }
+            let depth = pipeline(spv!("lake.vert"), spv!("lake.frag"), Shape::Depth)?;
             let model = pipeline(spv!("model.vert"), spv!("model.frag"), Shape::Mesh)?;
             let [worn, clear] = [false, true].map(|clear| {
                 pipeline(
@@ -295,6 +303,7 @@ impl Pipelines {
                 iris,
                 model,
                 worlds,
+                depth,
                 sheet,
                 real,
                 resolve,
@@ -391,7 +400,7 @@ impl Pipelines {
                     .vertex_binding_descriptions(&worn)
                     .vertex_attribute_descriptions(&dressed)
             }
-            if room || matches!(shape, Shape::Mesh | Shape::Lake) {
+            if room || matches!(shape, Shape::Mesh | Shape::Lake | Shape::Depth) {
                 input = input
                     .vertex_binding_descriptions(&buffers)
                     .vertex_attribute_descriptions(&attributes)
@@ -410,7 +419,10 @@ impl Pipelines {
                 })
                 .dst_alpha_blend_factor(vk::BlendFactor::ONE_MINUS_SRC_ALPHA)
                 .alpha_blend_op(vk::BlendOp::ADD)
-                .color_write_mask(vk::ColorComponentFlags::RGBA)];
+                .color_write_mask(match shape {
+                    Shape::Depth => vk::ColorComponentFlags::empty(),
+                    _ => vk::ColorComponentFlags::RGBA,
+                })];
             let dynamic = [vk::DynamicState::VIEWPORT, vk::DynamicState::SCISSOR];
             let assembly = vk::PipelineInputAssemblyStateCreateInfo::default().topology(if sheet {
                 vk::PrimitiveTopology::TRIANGLE_STRIP
@@ -446,6 +458,7 @@ impl Pipelines {
                     shape,
                     Shape::Room(_)
                         | Shape::Lake
+                        | Shape::Depth
                         | Shape::Mesh
                         | Shape::Figure { clear: false }
                         | Shape::Sheet { solid: true }
@@ -455,7 +468,11 @@ impl Pipelines {
             let blend = vk::PipelineColorBlendStateCreateInfo::default().attachments(&blend);
             let dynamic = vk::PipelineDynamicStateCreateInfo::default().dynamic_states(&dynamic);
             let info = vk::GraphicsPipelineCreateInfo::default()
-                .stages(&stages)
+                .stages(if shape == Shape::Depth {
+                    &stages[..1]
+                } else {
+                    &stages
+                })
                 .vertex_input_state(&input)
                 .input_assembly_state(&assembly)
                 .viewport_state(&viewport)
@@ -886,6 +903,13 @@ impl Viewport {
                     words.extend(w.eye);
                     words.extend(w.orientation);
                     d.cmd_push_constants(cmd, p.layout, STAGES, 0, &constants(&bits(&words))?);
+                    // The deck lies over itself a lot, and its light takes a
+                    // while. Only what shows of it is lit.
+                    if w.world + 1 == WORLDS {
+                        bind(p.depth);
+                        w.geometry.draw(d, cmd);
+                        bind(p.worlds[w.world])
+                    }
                     w.geometry.draw(d, cmd);
                 }
                 if let Some((bytes, film)) = &sky {

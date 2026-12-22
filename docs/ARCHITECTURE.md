@@ -366,9 +366,10 @@ it. The materials' pictures come from scripts/materials.py: photographs by
 some it draws.
 
 Stillwater has open sky for light and no rooms to spread it in, so nothing of
-it is baked: src/lake.glsl lights it as it is drawn. Its land and stars are
-drawn by direction when it is first entered, a tile a frame
-(src/environment/valley.rs).
+it is baked: src/lake.glsl lights it as it is drawn, with the same pictures of
+materials. The deck lies over itself a lot, so its depth is drawn first and
+then only what shows is lit. Its land and stars are drawn by direction when it
+is first entered, a tile a frame (src/environment/valley.rs).
 
 ### The panorama
 
