@@ -45,15 +45,16 @@ export class Due {
   }
   /** One slice may be worse than this. What happens once in ten seconds is no
    *  reason to be late all the time, and the first of all waited for the
-   *  connection to get going. Where it stopped altogether, the next slice may
-   *  have had some of that as well. */
+   *  connection to get going. Where it stopped altogether, the slices beside
+   *  that have some of it as well. */
   private wanted(): number {
-    const at = this.worst.lastIndexOf(Math.max(...this.worst));
+    const most = Math.max(...this.worst);
+    const at = this.worst.lastIndexOf(most);
     const but = (near: number) =>
       Math.max(...this.worst.filter((_, i) => Math.abs(i - at) > near));
     const [second, rest] = [but(0), but(1)];
-    if (second === -Infinity) return SPARE + this.worst[at]!;
-    return SPARE + (rest !== -Infinity && second - rest > LATE ? rest : second);
+    if (second === -Infinity) return SPARE + most;
+    return SPARE + (rest !== -Infinity && most - rest > LATE ? rest : second);
   }
   at(stamp: number): number {
     return stamp + this.after;

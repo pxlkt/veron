@@ -61,8 +61,8 @@ impl Due {
     }
     /// One slice may be worse than this. What happens once in ten seconds is
     /// no reason to be late all the time, and the first of all waited for the
-    /// connection to get going. Where it stopped altogether, the next slice
-    /// may have had some of that as well.
+    /// connection to get going. Where it stopped altogether, the slices beside
+    /// that have some of it as well.
     fn wanted(&self) -> i64 {
         let slices = || self.worst.iter().copied().enumerate();
         let Some((at, most)) = slices().max_by_key(|v| v.1) else {
@@ -72,8 +72,8 @@ impl Due {
             let others = slices().filter(|v| v.0.abs_diff(at) > near);
             others.map(|v| v.1).max()
         };
-        let second = but(0).unwrap_or(most);
-        SPARE + but(1).filter(|rest| second - rest > LATE).unwrap_or(second)
+        let rest = but(1).filter(|rest| most - rest > LATE);
+        SPARE + rest.or(but(0)).unwrap_or(most)
     }
     pub fn at(&self, stamp: i64) -> i64 {
         stamp + self.after
@@ -142,5 +142,16 @@ mod tests {
         run(&mut due, t, 11_000, |_| 40);
         assert_eq!(after(&due), 44);
         assert_eq!(due.stamp(due.at(77)), 77)
+    }
+    #[test]
+    fn a_stall_is_forgotten() {
+        // What waited comes within 250 to 850 ms, so that more or less of it
+        // is in the second slice.
+        for faster in 16..=24 {
+            let mut due = Due::default();
+            let t = run(&mut due, 0, 12_000, |_| 40);
+            run(&mut due, t, 2000, |i| (900 - i * faster / 2).max(40));
+            assert_eq!(due.at(0) / MS, 44, "{faster}")
+        }
     }
 }

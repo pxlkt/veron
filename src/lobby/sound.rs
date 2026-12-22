@@ -411,11 +411,12 @@ mod tests {
             loud += ((0.008..0.03).contains(&left.sqrt())) as i32
         }
         eprintln!("{} packets, {loud} with the tone", stamps.len());
-        assert!(
-            stamps
-                .windows(2)
-                .all(|v| v[1].abs_diff(v[0] + 10_000) < 500)
-        );
+        // When the first were heard is known better with each that follows.
+        // Guests do not mind 5 ms.
+        let most = |i: usize| if i < 8 { 5000 } else { 500 };
+        let apart = stamps.windows(2).map(|v| v[1].abs_diff(v[0] + 10_000));
+        let apart: Vec<_> = apart.enumerate().filter(|v| v.1 >= most(v.0)).collect();
+        assert!(apart.is_empty(), "{apart:?}");
         assert!((180..240).contains(&stamps.len()) && loud > 170);
         Ok(())
     }

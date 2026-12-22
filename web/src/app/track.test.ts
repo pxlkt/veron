@@ -42,6 +42,21 @@ test("it waits for nearly all, and no longer", () => {
   expect(due.stamp(due.at(77))).toBeCloseTo(77);
 });
 
+test("a stall is forgotten", () => {
+  // What waited comes within 250 to 850 ms, so that more or less of it is in
+  // the second slice.
+  for (let faster = 8; faster <= 12; faster += 0.5) {
+    const due = new Due();
+    let t = 0;
+    const run = (count: number, took: (i: number) => number) => {
+      for (let i = 0; i < count; i++, t += 16 * MS) due.came(t + took(i) * MS, t);
+    };
+    run(750, () => 40);
+    run(125, (i) => Math.max(900 - i * faster, 40));
+    expect(Math.floor(due.at(0) / MS)).toBe(44);
+  }
+});
+
 const PACKET = RATE / 100;
 const BLOCK = 128;
 const packet = (i: number) => {
