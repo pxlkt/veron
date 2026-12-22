@@ -18,11 +18,18 @@ one, and goes in: see Lobbies in [ARCHITECTURE](ARCHITECTURE.md#lobbies). Any
 other asks for a code and goes to the host's own page, or plays a film of one's
 own or a test pattern.
 
-The pointer is the laser. WASD is the left stick, which stands one up and walks,
-and dragging or the arrows look around. X, or the Menu button, brings up the
-panel, where a seat takes one back. Holding Y brings the world round, and space pauses. In a
-headset it is all as in veron. In a lobby it asks for the microphone; without one
-they are muted and still hear everyone.
+In a room the page takes the mouse, which looks around without a button held.
+Esc gives it back, and a click on the room takes it again. WASD walks, Shift
+runs, space jumps and Y sits down or gets up; held, it brings the world round. The
+view bobs a little with each step, unless the system asks for less motion.
+X, or the Menu button, brings up the panel, where a seat takes one back. Panels
+are flat on the page there, and the mouse is free to be the laser. In a headset it is
+all as in veron.
+
+In a lobby it asks for the microphone; without one they are muted and still hear
+everyone. web/src/app/speech.ts lets only speech through, as veron does (mic.rs), with
+the same RNNoise built for browsers: `@jitsi/rnnoise-wasm`, which is Apache-2.0, as RNNoise
+is BSD-3-Clause. The browser is only left to take out echoes.
 
 ## One source
 
@@ -76,6 +83,7 @@ that leads somewhere wants a step in `cases` of src/ui/shell/web.rs.
 | src/vulkan/figure.rs | web/src/render/figures.ts |
 | src/lobby/guest.rs, player.rs | web/src/app/{lobby,stream}.ts |
 | src/lobby/{due,track}.rs | web/src/app/{due,track}.ts, in worklet.ts for sound |
+| src/lobby/voice/mic.rs | web/src/app/speech.ts |
 | src/lobby/voice, with Web Audio for its mixer | web/src/app/{voice,worklet}.ts |
 | src/main.rs, src/vr.rs | web/src/app |
 

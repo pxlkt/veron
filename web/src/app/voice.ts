@@ -1,9 +1,10 @@
 //! Everyone in a lobby hears each other, as in src/lobby/voice. The browser
-//! has echoes and noise taken out of what the microphone hears, and it goes
-//! out as Opus while someone speaks. What comes in is played from where
+//! takes echoes out of what the microphone hears, speech.ts the noise, and it
+//! goes out as Opus while someone speaks. What comes in is played from where
 //! whoever says it is, in a place that sounds as it looks.
 import { type Matrix, Pose } from "../ui/geom.ts";
 import { ACOUSTICS, type Said, TIMES } from "./wire.ts";
+import { Speech, loud } from "./speech.ts";
 import type { Said as Heard } from "./worklet.ts";
 
 const RATE = 48000;
@@ -17,34 +18,9 @@ const AFTER = 0.18;
 /** The place before goes on for as long as any does. */
 const LINGERS = 2;
 
-/** How loud these samples are. */
-export function loud(samples: Float32Array): number {
-  return Math.sqrt(samples.reduce((sum, v) => sum + v * v, 0) / Math.max(samples.length, 1));
-}
 /** The same as it is shown: 1 is someone speaking up. */
 const shown = (loud: number) => Math.sqrt(Math.min(loud / 0.12, 1));
 
-/** Lets packets through while someone speaks. */
-export class Gate {
-  /** How loud it is while nobody does. */
-  private floor = 0.004;
-  private hold = 0;
-  private lead: Float32Array<ArrayBuffer>[] = [];
-  /** What there is to say, now that this was heard as well. */
-  pass(packet: Float32Array<ArrayBuffer>): Float32Array<ArrayBuffer>[] {
-    const level = loud(packet);
-    const speaks = level > Math.max(this.floor * 3, 0.006);
-    // It gets quieter at once, and louder slowly.
-    this.floor += (level - this.floor) * (level < this.floor ? 0.2 : speaks ? 0.0005 : 0.02);
-    if (speaks) this.hold = 25;
-    else if (this.hold) this.hold--;
-    // The beginning of a word is quiet, and is let out as well.
-    this.lead.push(packet);
-    if (this.hold) return this.lead.splice(0);
-    if (this.lead.length > 6) this.lead.shift();
-    return [];
-  }
-}
 const ENCODER: AudioEncoderConfig = {
   codec: "opus",
   sampleRate: RATE,
@@ -54,7 +30,6 @@ const ENCODER: AudioEncoderConfig = {
 };
 /** Our own microphone. */
 class Mic {
-  private gate = new Gate();
   /** How many packets it heard and how many went out, and when each of those
    *  that are not yet encoded was heard. */
   private packets = 0;
@@ -67,6 +42,7 @@ class Mic {
     private context: AudioContext,
     private stream: MediaStream,
     private node: AudioWorkletNode,
+    private speech: Speech,
     say: (said: Said) => void,
   ) {
     this.encoder = new AudioEncoder({
@@ -93,15 +69,15 @@ class Mic {
     if (typeof AudioEncoder === "undefined" || !(await AudioEncoder.isConfigSupported(ENCODER)).supported)
       throw new Error("this browser does not encode voices");
     const stream = await navigator.mediaDevices.getUserMedia({
-      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 },
+      audio: { echoCancellation: true, noiseSuppression: false, autoGainControl: false, channelCount: 1 },
     });
     try {
-      await ready;
+      const [speech] = await Promise.all([Speech.open(), ready]);
       const node = new AudioWorkletNode(context, "microphone", {
         channelCount: 1,
         channelCountMode: "explicit",
       });
-      return new Mic(context, stream, node, say);
+      return new Mic(context, stream, node, speech, say);
     } catch (error) {
       for (const track of stream.getTracks()) track.stop();
       throw error;
@@ -110,7 +86,7 @@ class Mic {
   private hear(packet: Float32Array<ArrayBuffer>): void {
     this.packets++;
     if (this.encoder.state !== "configured") return;
-    const says = this.gate.pass(packet);
+    const says = this.speech.pass(packet);
     for (const [i, data] of says.entries()) {
       const held = says.length - 1 - i;
       this.times.push({ time: (this.packets - 1 - held) * 2, held });

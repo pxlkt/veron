@@ -13,6 +13,7 @@
     "rooms": "uv run --no-project ../scripts/small.py"
   },
   "dependencies": {
+    "@jitsi/rnnoise-wasm": "0.2.1",
     "marked": "^18.4.2"
   },
   "devDependencies": {

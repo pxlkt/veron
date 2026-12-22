@@ -10,7 +10,11 @@ function page([w, h]: Pair) {
   Object.assign(globalThis, {
     window: all,
     addEventListener: all.addEventListener.bind(all),
+    matchMedia: () => ({ matches: true }),
+    document: { pointerLockElement: null, exitPointerLock: () => lock(null) },
   });
+  const lock = (what: unknown) => Object.assign(document, { pointerLockElement: what });
+  Object.assign(canvas, { requestPointerLock: () => lock(canvas) });
   const at = new Page(canvas as HTMLCanvasElement);
   const send = (to: EventTarget, type: string, what: object) =>
     to.dispatchEvent(Object.assign(new Event(type), what));
@@ -18,6 +22,7 @@ function page([w, h]: Pair) {
     at,
     point: (clientX: number, clientY: number) => send(canvas, "pointermove", { clientX, clientY }),
     key: (type: string, code: string) => send(all, type, { code }),
+    move: (movementX: number, movementY: number) => send(canvas, "pointermove", { movementX, movementY }),
     drag: (from: Pair, to: Pair) => {
       const at = ([clientX, clientY]: Pair) => ({ clientX, clientY, button: 0 });
       send(canvas, "pointerdown", at(from));
@@ -30,9 +35,9 @@ const ahead = (m: Matrix) => Pose(m).axis(2).map((v) => -v);
 test("a ray goes through its place on the page", () => {
   const { at, point } = page([1600, 800]);
   point(800, 400);
-  expect(ahead(at.read(0, 0).sample.poses[1]!)[2]).toBeCloseTo(-1);
+  expect(ahead(at.read(0).sample.poses[1]!)[2]).toBeCloseTo(-1);
   point(1600, 0);
-  const { head, sample } = at.read(0, 0);
+  const { head, sample } = at.read(0);
   const [x, y, z] = ahead(sample.poses[1]!) as [number, number, number];
   expect(x / -z).toBeCloseTo(PAGE_VIEW * 2);
   expect(y / -z).toBeCloseTo(PAGE_VIEW);
@@ -41,32 +46,45 @@ test("a ray goes through its place on the page", () => {
 test("keys turn the head while they are held", () => {
   const { at, key } = page([1600, 800]);
   key("keydown", "ArrowRight");
-  at.read(0, 0.1);
+  at.read(0.1);
   key("keyup", "ArrowRight");
-  const [x] = ahead(at.read(0, 0.1).head!);
+  const [x] = ahead(at.read(0.1).head!);
   expect(x).toBeGreaterThan(0.1);
-  expect(ahead(at.read(0, 1).head!)[0]).toBe(x!);
+  expect(ahead(at.read(1).head!)[0]).toBe(x!);
 });
 test("keys are the left stick, as far any way", () => {
   const { at, key } = page([1600, 800]);
   key("keydown", "KeyW");
-  expect(at.read(0, 1).sample.sticks).toEqual([[0, 1], [0, 0]]);
+  expect(at.read(1).sample.sticks).toEqual([[0, 1], [0, 0]]);
   key("keydown", "KeyD");
-  const [[x, y]] = at.read(0, 1).sample.sticks;
+  const [[x, y]] = at.read(1).sample.sticks;
   expect([x, y]).toEqual([Math.SQRT1_2, Math.SQRT1_2].map((v) => expect.closeTo(v)));
   key("keydown", "KeyA");
   key("keyup", "KeyW");
-  expect(at.read(0, 1).sample.sticks[0]).toEqual([0, 0]);
+  expect(at.read(1).sample.sticks[0]).toEqual([0, 0]);
+});
+test("a locked mouse turns the head by itself", () => {
+  const { at, point, move } = page([1600, 800]);
+  point(1600, 0);
+  at.lock();
+  move(100, 0);
+  const { head, sample } = at.read(0);
+  // To the right, as the mouse goes, and what they point at is ahead.
+  expect(ahead(head!)[0]).toBeGreaterThan(0.1);
+  expect(sample.poses[1]).toEqual(head);
+  at.free();
+  move(100, 0);
+  expect(at.read(0).head).toEqual(head);
 });
 test("a drag turns the head, and a press does not", () => {
   const { at, drag } = page([1600, 800]);
   drag([800, 400], [802, 400]);
   expect(at.dragged).toBe(false);
-  expect(ahead(at.read(0, 0).head!)[0]).toBeCloseTo(0);
+  expect(ahead(at.read(0).head!)[0]).toBeCloseTo(0);
   // The picture goes along to the right, so they look left.
   drag([800, 400], [1000, 400]);
   expect(at.dragged).toBe(true);
-  expect(ahead(at.read(0, 0).head!)[0]).toBeLessThan(-0.1);
+  expect(ahead(at.read(0).head!)[0]).toBeLessThan(-0.1);
 });
 test("controllers come as hands", async () => {
   const pose = (x: number) => ({

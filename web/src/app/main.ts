@@ -8,18 +8,18 @@ import { Album } from "../avatar/photo.ts";
 import type { Frame } from "../contract.ts";
 import { createRenderer } from "../render/index.ts";
 import { Clock } from "../ui/environment.ts";
-import { type Matrix, type Pair, hit } from "../ui/geom.ts";
+import { type Pair, hit } from "../ui/geom.ts";
 import * as icons from "../ui/icons.ts";
 import { HOME, HOME_RISE, around } from "../ui/layout.ts";
 import { Router, type Sample, prepare, touch } from "../ui/mod.ts";
 import * as pango from "../ui/pango.ts";
 import { Registry, placement } from "../ui/registry.ts";
 import * as dressing from "../ui/shell/dressing.ts";
-import { people } from "../ui/shell/lobby.ts";
+import { body, people } from "../ui/shell/lobby.ts";
 import * as shell from "../ui/shell/mod.ts";
 import * as theater from "../ui/shell/theater.ts";
 import { APP, Clip, type Film, Pattern, act, player } from "./film.ts";
-import { type Hands, Headset, Page } from "./hands.ts";
+import { type Hands, Headset, Page, Steps } from "./hands.ts";
 import { Lobby } from "./lobby.ts";
 import { Stream } from "./stream.ts";
 import { ABOUT, type About, codeIn, link } from "./wire.ts";
@@ -59,7 +59,10 @@ const d = r.desktop;
 const s = d.shell;
 const router = new Router();
 const page = new Page(canvas);
+const steps = new Steps();
 const clock = new Clock();
+/** The mouse is the room's while nothing on the page wants it. */
+let aims = false;
 let film: Film | null = null;
 /** As large as the film's window may be. */
 let room: Pair = WINDOW;
@@ -72,6 +75,8 @@ let headset: Headset | null = null;
 /** The view is another than it was, so the world comes round to it. */
 let moved = false;
 let last = 0;
+/** Where their controllers are. */
+let held: Sample["poses"] = [null, null];
 /** What was last told of the film. */
 let known = "";
 
@@ -163,7 +168,9 @@ function press(sample: Sample, before: Sample): void {
   const ray = sample.poses[hand];
   // It counts once let go, or it might have been to look round.
   const down = headset ? sample.clicks[hand] && !before.clicks[hand] : released(sample, before);
-  if (!ray || !down || s.pressed || lobby) return;
+  if (!ray || !down || s.pressed) return;
+  if (aims && !page.locked() && !headset) page.lock();
+  if (lobby) return;
   if (!film || id === null || !r.reachable(id)) return;
   const at = hit(placement(r.windows.get(id)!), ray)?.[0] ?? Infinity;
   if (at >= (touch(d.frame, ray)?.distance ?? Infinity)) return;
@@ -201,8 +208,18 @@ function roll([x, y]: Pair): void {
   if (y) s.dressing.down(d.now, y);
   if (x) s.dressing.turn(x * ROLL);
 }
-function step(time: number, { head, sample, curls }: Hands): void {
+/** Have the mouse turn the head in theater, but not while there is something to
+ *  press. */
+function aim(): void {
+  const now = headset === null && s.theater.watching() && s.open === null && s.theater.prompt === null;
+  if (now === aims) return;
+  aims = now;
+  if (now) page.lock();
+  else page.free();
+}
+function step(time: number, since: number, { head, sample, curls }: Hands): void {
   if (head) s.head = head;
+  s.page = headset ? null : innerWidth / innerHeight;
   if (moved && head) {
     moved = false;
     shell.click(r, "Recenter");
@@ -217,7 +234,10 @@ function step(time: number, { head, sample, curls }: Hands): void {
   // They left by the theater's own button.
   if (lobby && !s.theater.active()) lobby.leave();
   obey();
-  lobby?.update(time, headset ? sample.poses : [null, null], curls);
+  held = headset ? sample.poses : [null, null];
+  const own = body(d, held, curls);
+  s.me.update(d, own, since);
+  lobby?.update(time, own);
   prepare(r);
   for (const [cue, hand] of d.cues.splice(0)) headset?.feel(cue, hand);
   const on = s.theater.active();
@@ -225,6 +245,7 @@ function step(time: number, { head, sample, curls }: Hands): void {
   join.hidden = about === null || lobby !== null;
   menu.hidden = !on || headset !== null;
   s.dressing.adds = headset === null;
+  aim();
   page.still = s.pressed;
   canvas.style.cursor = d.highlights.hover ? "pointer" : "";
 }
@@ -246,6 +267,8 @@ function frame(): Frame {
     })),
     // On the page they would start in the eye.
     people: people(d),
+    own: s.me.person(d),
+    controllers: s.me.held(d, held),
     mirror: dressing.mirror(d),
     beams: headset ? d.beams.flatMap((b) => (b ? [{ ray: b[0], length: b[1] }] : [])) : [],
   };
@@ -257,10 +280,12 @@ function tick(time: number, xr?: XRFrame): void {
   else requestAnimationFrame(tick);
   const dt = Math.min((time - last) / 1000, LONGEST);
   last = time;
-  const hands = headset && xr ? headset.read(xr) : page.read(time / 1000, dt);
-  step(time, hands);
-  page.look(d.now, s.theater.active() && s.theater.menu);
-  renderer.render(frame(), s.head as Matrix);
+  const hands = headset && xr ? headset.read(xr) : page.read(dt);
+  step(time, dt, hands);
+  const { walk } = s.theater.seat[0];
+  const speed = walk && !walk.jumps() && !s.theater.menu ? walk.speed() : 0;
+  // Only the picture moves with it, not they themselves.
+  renderer.render(frame(), headset ? s.head! : steps.move(s.head!, speed, dt));
 }
 async function present(): Promise<void> {
   const session = await navigator.xr!.requestSession("immersive-vr", {
@@ -362,7 +387,7 @@ join.addEventListener("submit", (e) => {
 find("#pattern").addEventListener("click", () => play(new Pattern()));
 enter.addEventListener("click", () => void present().catch(console.error));
 window.addEventListener("keydown", (e) => {
-  if (e.code === "Space" && !e.repeat && e.target === document.body && film && !lobby) act(film, "toggle");
+  if (e.code === "Space" && !e.repeat && e.target === document.body && film && !lobby && !s.theater.roams()) act(film, "toggle");
 });
 window.addEventListener("resize", resize);
 

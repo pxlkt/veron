@@ -3,21 +3,20 @@
 import { type Curls, RELAXED } from "../avatar/figure.ts";
 import { PAGE_VIEW, type Row } from "../contract.ts";
 import haptics from "../../../assets/haptics.json";
-import { PANEL, Tween } from "../ui/anim.ts";
 import { CENTER, type Matrix, PI, type Pair, type Point, Pose, clamp } from "../ui/geom.ts";
 import { IDLE, type Sample, scrolls } from "../ui/mod.ts";
+import { SPEED } from "../ui/walk.ts";
 import type { Cue } from "../ui/shell/services.ts";
 
 /** Radians that dragging across the height of the page turns the head by, and
  *  pixels that are no drag yet. */
 const DRAG = 1.6;
 const STILL = 4;
+/** Radians that each pixel turns the head by while the mouse is the room's. */
+const AIM = 0.0022;
 /** Radians a second that a key turns the head by. */
 const LOOK = 1.6;
 const STEEPEST = PI / 2 - 0.05;
-/** The taskbar is below what the page shows, so the head goes down this far to
- *  it. */
-const NOD = 0.42;
 /** What each key turns, round and up. */
 const KEYS: Record<string, Pair> = {
   ArrowUp: [0, 1],
@@ -48,6 +47,29 @@ function looking(at: Point, yaw: number, pitch: number): Matrix {
     [-s, c * sp, c * cp, at[2]],
   ];
 }
+/** Steps are this long, and move the eyes so far to the side, up and down at a
+ *  walk. */
+const STEP = 0.75;
+const SWAY = 0.009;
+const BOB = 0.014;
+/** How soon that comes and goes. */
+const SOON = 7;
+/** The eyes of someone who walks on the page, where nothing else says that
+ *  they do. A headset moves by itself. */
+export class Steps {
+  private far = 0;
+  private much = 0;
+  private still = matchMedia("(prefers-reduced-motion: reduce)");
+  /** `head`, `dt` seconds on, at `speed` meters a second over the floor. */
+  move(head: Matrix, speed: number, dt: number): Matrix {
+    this.far += speed * dt;
+    const to = this.still.matches ? 0 : Math.min(speed / SPEED, 1.4);
+    this.much += (to - this.much) * (1 - Math.exp(-SOON * dt));
+    const foot = (PI * this.far) / STEP;
+    const by = [SWAY * Math.sin(foot), -BOB * Math.cos(2 * foot), 0].map((v) => v * this.much);
+    return Pose(head).translateLocal(...(by as Point));
+  }
+}
 export class Page {
   private held = new Set<string>();
   /** Keys that count as held once more. */
@@ -61,24 +83,30 @@ export class Page {
   private down = false;
   private yaw = 0;
   private pitch = 0;
-  private nod = Tween.at();
+  /** They have a mouse, and no finger on the page. */
+  private mouse = matchMedia("(pointer: fine)").matches;
   /** Pixels the wheel has gone across and down, until they are taken. */
   private rolled: Pair = [0, 0];
   constructor(private canvas: HTMLCanvasElement) {
     const at = (e: PointerEvent) => {
+      if (this.locked()) {
+        this.turn(-e.movementX * AIM, -e.movementY * AIM);
+        return;
+      }
       const [x, y] = this.pointer ?? [e.clientX, e.clientY];
       this.pointer = [e.clientX, e.clientY];
       if (!this.from || this.still) return;
       this.dragged ||= Math.hypot(e.clientX - this.from[0], e.clientY - this.from[1]) > STILL;
-      if (this.dragged) this.turn((e.clientX - x) * DRAG, (e.clientY - y) * DRAG, canvas);
+      if (this.dragged) this.turn(((e.clientX - x) * DRAG) / canvas.clientHeight, ((e.clientY - y) * DRAG) / canvas.clientHeight);
     };
     canvas.addEventListener("pointermove", at);
     canvas.addEventListener("pointerdown", (e) => {
+      this.mouse = e.pointerType === "mouse";
       this.pointer = [e.clientX, e.clientY];
       if (e.button !== 0) return;
       this.down = true;
       this.dragged = false;
-      this.from = this.pointer;
+      this.from = this.locked() ? null : this.pointer;
     });
     const up = () => {
       this.down = false;
@@ -99,10 +127,23 @@ export class Page {
     window.addEventListener("keyup", (e) => this.held.delete(e.code));
     window.addEventListener("blur", () => this.held.clear());
   }
-  /** By pixels of the page, whose picture follows the pointer. */
-  private turn(x: number, y: number, { clientHeight }: HTMLCanvasElement): void {
-    this.yaw += x / clientHeight;
-    this.pitch = clamp(this.pitch + y / clientHeight, -STEEPEST, STEEPEST);
+  private turn(round: number, up: number): void {
+    this.yaw += round;
+    this.pitch = clamp(this.pitch + up, -STEEPEST, STEEPEST);
+  }
+  /** Whether the mouse turns the head by itself. */
+  locked(): boolean {
+    return document.pointerLockElement === this.canvas;
+  }
+  /** Have it do that. The browser may want a press first, and Escape always
+   *  ends it. */
+  lock(): void {
+    if (!this.mouse || this.locked()) return;
+    // Not every browser answers.
+    Promise.resolve(this.canvas.requestPointerLock?.()).catch(() => {});
+  }
+  free(): void {
+    if (this.locked()) document.exitPointerLock();
   }
   wheel(): Pair {
     const { rolled } = this;
@@ -118,27 +159,22 @@ export class Page {
     [this.yaw, this.pitch, this.down] = [0, 0, false];
     this.held.clear();
   }
-  /** Look at the taskbar, or ahead. */
-  look(now: number, down: boolean): void {
-    this.nod.toggle(now, down, PANEL, "InOut");
-  }
-  /** What they do at `now`, `dt` seconds on. */
-  read(now: number, dt: number): Hands {
+  /** What they do, `dt` seconds on. */
+  read(dt: number): Hands {
     for (const [key, [round, up]] of Object.entries(KEYS)) {
       if (!this.held.has(key)) continue;
-      this.yaw += round * LOOK * dt;
-      this.pitch = clamp(this.pitch + up * LOOK * dt, -STEEPEST, STEEPEST);
+      this.turn(round * LOOK * dt, up * LOOK * dt);
     }
     const held = (key: string) => this.held.has(key) || this.taps.has(key);
     const [taskbar, face] = [held("KeyX"), held("KeyY")];
     this.taps.clear();
-    const head = looking(CENTER, this.yaw, this.pitch - NOD * this.nod.value(now));
+    const head = looking(CENTER, this.yaw, this.pitch);
     return {
       head,
       curls: [RELAXED, RELAXED],
       sample: {
         ...IDLE,
-        poses: [null, this.pointer && this.through(head, this.pointer)],
+        poses: [null, this.locked() ? head : this.pointer && this.through(head, this.pointer)],
         clicks: [false, this.down],
         sticks: [this.walk(), [0, 0]],
         taskbar,

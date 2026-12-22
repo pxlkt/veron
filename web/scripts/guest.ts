@@ -32,7 +32,7 @@ const browser = await browse(address, [
   ...(speech ? [`--use-file-for-fake-audio-capture=${speech}`] : []),
 ]);
 /** Where the page has the button for the microphone, with their menu open. */
-const MIC = [0.482, 0.629] as const;
+const MIC = [0.466, 0.641] as const;
 const until = async (what: string, script: string) => {
   for (let i = 0; i < 300; i++) {
     if (await browser.run<boolean>(script)) return;
@@ -141,7 +141,7 @@ try {
   await shot("web-muted");
   await press(...MIC);
   // A seat of the second row, on the plan.
-  await press(0.392, 0.489);
+  await press(0.305, 0.364);
   await Bun.sleep(2000);
   await shot("web-seat");
   await key("KeyX", 100);
