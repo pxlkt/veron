@@ -354,7 +354,7 @@ if (about) {
   name.value = localStorage.getItem(NAME) ?? "";
   password.hidden = !about.password;
   password.required = about.password;
-  if (!Stream.supported()) {
+  if (!(await Stream.supported())) {
     said.value = "This browser cannot show the film. Try Chrome or Edge.";
     waiting(true);
   }

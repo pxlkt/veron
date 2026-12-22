@@ -1,22 +1,19 @@
 //! The theater screen as H.264 for the guests. The frame thread asks the GPU
 //! for a copy of the window at most `rate` times a second, and a thread of
-//! its own hands it to ffmpeg, which has the graphics card encode it. Nothing
-//! runs while nobody watches.
-use super::{hall::Hall, tunnel::bound};
+//! its own has the graphics card encode it. Nothing runs while nobody watches.
+use super::{
+    codec::{Encoder, Way, render_nodes},
+    hall::Hall,
+};
 use crate::vulkan::{Gpu, Readback, Texture};
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::VecDeque,
-    io::{Read, Write},
-    os::fd::AsRawFd,
-    process::{Child, ChildStdin, ChildStdout, Command, Stdio},
     sync::{
-        Arc, Mutex, PoisonError,
+        Arc,
         atomic::{AtomicBool, Ordering},
         mpsc,
     },
-    thread::JoinHandle,
     time::{Duration, Instant},
 };
 
@@ -24,16 +21,17 @@ use std::{
 /// takes at 60 pictures a second.
 pub const HEIGHTS: [(u32, f32); 3] = [(720, 4.), (1080, 8.), (1440, 14.)];
 pub const RATES: [u32; 3] = [30, 60, 90];
-/// A picture stands on its own this often, in seconds by the clock: a window at
-/// rest has few pictures. Who has just come, or fell behind, waits no longer.
-const WHOLE: u32 = 2;
-/// A window at rest is shown again this often: the encoder keeps the last
-/// picture to itself until it gets another.
+/// A picture that stands on its own is many times as large as one that does
+/// not, and holds up what follows. There is one only when a guest needs it, and
+/// no sooner than this after the last.
+const WHOLE: Duration = Duration::from_secs(1);
+/// A window at rest is shown again this often: it gets sharper, and whoever
+/// comes has something to see.
 const AGAIN: Duration = Duration::from_millis(250);
 /// The frame thread is this close to on time.
 const SLACK: Duration = Duration::from_millis(4);
-/// An encoder that worked is started this many times again before it is given
-/// up on.
+/// An encoder that worked is started this many times again before the next one
+/// has its turn.
 const TRIES: usize = 3;
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -106,6 +104,8 @@ impl Film {
             film: hall.film(),
             quality,
             encoders: encoders(),
+            size: [0; 2],
+            at: 0,
             tries: 0,
             running: None,
         };
@@ -167,50 +167,33 @@ impl Film {
     }
 }
 /// Ways to encode, best first: any graphics card's own through VA-API, then
-/// NVIDIA's, then the processor. Each is what goes before the input, the
-/// filter, and what goes after it.
-fn encoders() -> Vec<[Vec<String>; 3]> {
-    let words = |text: &str| {
-        text.split_whitespace()
-            .map(String::from)
-            .collect::<Vec<_>>()
-    };
-    const COLOR: &str = "out_color_matrix=bt709:out_range=tv";
-    let mut nodes: Vec<_> = (std::fs::read_dir("/dev/dri")
-        .into_iter()
-        .flatten()
-        .flatten())
-    .map(|e| e.path())
-    .filter(|p| p.to_string_lossy().contains("renderD"))
-    .collect();
-    nodes.sort();
-    let cards = nodes.iter().map(|node| {
-        [
-            words(&format!("-vaapi_device {}", node.display())),
-            words(&format!(
-                "hwupload,scale_vaapi=format=nv12:{COLOR}\
-                 :out_color_primaries=bt709:out_color_transfer=bt709"
-            )),
-            words("-c:v h264_vaapi -async_depth 1 -rc_mode VBR"),
-        ]
-    });
-    let software = format!("scale={COLOR},format=yuv420p");
-    let others = [
-        "-c:v h264_nvenc -preset p3 -tune ull -delay 0 -rc vbr -forced-idr 1",
-        "-c:v libx264 -preset veryfast -tune zerolatency",
-    ];
-    let others = others.map(|encoder| [vec![], words(&software), words(encoder)]);
-    cards.chain(others).collect()
+/// NVIDIA's, then the processor.
+fn encoders() -> Vec<Way> {
+    let mut ways: Vec<Way> = render_nodes().into_iter().map(Way::Vaapi).collect();
+    ways.extend([Way::Nvenc, Way::X264]);
+    ways
 }
 /// The thread's side.
 struct Out {
     hall: Arc<Hall>,
     film: u64,
     quality: Quality,
-    /// The first of these is the one in use.
-    encoders: Vec<[Vec<String>; 3]>,
+    encoders: Vec<Way>,
+    /// How large the pictures are now, and which of the encoders takes that.
+    /// Graphics cards do not take small ones, so with another size it begins
+    /// at the first again.
+    size: [u32; 2],
+    at: usize,
+    /// How often that one stopped working.
     tries: usize,
-    running: Option<Encoder>,
+    running: Option<Running>,
+}
+struct Running {
+    encoder: Encoder,
+    /// When it last made a picture that stands on its own, if it made any.
+    whole: Option<Instant>,
+    /// The next one has to.
+    asked: bool,
 }
 impl Out {
     fn run(
@@ -260,171 +243,63 @@ impl Out {
         }
     }
     fn encode(&mut self, pixels: &[u8], size: [u32; 2], stamp: u64) -> Result<()> {
-        self.running.take_if(|e| e.size != size);
+        if self.size != size {
+            (self.size, self.at, self.tries) = (size, 0, 0);
+            self.running = None
+        }
         loop {
-            let encoder = match &mut self.running {
-                Some(encoder) => encoder,
+            let way = self.encoders.get(self.at);
+            let way = way.context("nothing here encodes H.264")?;
+            let running = match &mut self.running {
+                Some(running) => running,
                 None => {
-                    let way = self
-                        .encoders
-                        .first()
-                        .context("nothing here encodes H.264")?;
-                    let encoder =
-                        Encoder::start((self.hall.clone(), self.film), way, self.quality, size)?;
-                    self.running.insert(encoder)
+                    let Quality { rate, .. } = self.quality;
+                    match Encoder::new(way, size, rate, self.quality.bits()) {
+                        Ok(encoder) => {
+                            self.hall.configure(self.film, size, &encoder.config);
+                            self.running.insert(Running {
+                                encoder,
+                                whole: None,
+                                asked: true,
+                            })
+                        }
+                        Err(e) => {
+                            if self.tries > 0 {
+                                eprintln!("lobby: {e:#}")
+                            }
+                            (self.at, self.tries) = (self.at + 1, 0);
+                            continue;
+                        }
+                    }
                 }
             };
-            if encoder.write(pixels, stamp).is_ok() {
-                return Ok(());
-            }
-            // One that never had a picture out does not work here.
-            let worked = encoder.worked.load(Ordering::Acquire);
-            self.running = None;
-            self.tries += 1;
-            if !worked || self.tries > TRIES {
-                self.encoders.remove(0);
-                self.tries = 0
-            }
-        }
-    }
-}
-/// Pictures that are being encoded: how many went in, and when each was
-/// shown.
-#[derive(Default)]
-struct Stamps {
-    next: u64,
-    waiting: VecDeque<(u64, u64)>,
-}
-struct Encoder {
-    child: Child,
-    input: Option<ChildStdin>,
-    size: [u32; 2],
-    stamps: Arc<Mutex<Stamps>>,
-    worked: Arc<AtomicBool>,
-    reader: Option<JoinHandle<()>>,
-}
-impl Encoder {
-    fn start(
-        to: (Arc<Hall>, u64),
-        [device, filter, encoder]: &[Vec<String>; 3],
-        quality: Quality,
-        size: [u32; 2],
-    ) -> Result<Self> {
-        let rate = quality.rate.to_string();
-        let bits = quality.bits();
-        // What the window shows is taken for BT.709, as video players do.
-        let filter = format!(
-            "setparams=color_primaries=bt709:color_trc=bt709:range=pc,{}",
-            filter.concat()
-        );
-        let whole = format!("expr:if(gte(time(0)-ld(0),{WHOLE}),st(0,time(0)),0)");
-        let mut command = Command::new("ffmpeg");
-        command
-            .args(["-hide_banner", "-nostdin", "-loglevel", "error"])
-            .args(device)
-            .args(["-probesize", "32", "-analyzeduration", "0"])
-            .args(["-fflags", "nobuffer", "-f", "rawvideo", "-pix_fmt", "bgra"])
-            .args(["-s", &format!("{}x{}", size[0], size[1]), "-r", &rate])
-            .args(["-i", "-", "-vf", &filter, "-fps_mode", "passthrough"])
-            .args(encoder)
-            .args(["-bf", "0", "-g", "100000", "-force_key_frames", &whole])
-            .args(["-b:v", &bits.to_string()])
-            .args(["-maxrate", &(bits / 2 * 3).to_string()])
-            .args(["-bufsize", &bits.to_string()])
-            .args(["-flush_packets", "1", "-f", "flv", "-"])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped());
-        let mut child = bound(&mut command)
-            .spawn()
-            .context("ffmpeg does not start")?;
-        let input = child.stdin.take().context("ffmpeg's input")?;
-        let output = child.stdout.take().context("ffmpeg's output")?;
-        // Room for more of a picture at a time. Without, it only takes longer.
-        unsafe { libc::fcntl(input.as_raw_fd(), libc::F_SETPIPE_SZ, 1 << 20) };
-        let stamps = Arc::new(Mutex::new(Stamps::default()));
-        let worked = Arc::new(AtomicBool::new(false));
-        let (theirs, works) = (stamps.clone(), worked.clone());
-        let reader = std::thread::spawn(move || {
-            // It ends with the encoder.
-            let _ = read(output, &to, size, quality.rate, &theirs, &works);
-        });
-        Ok(Self {
-            child,
-            input: Some(input),
-            size,
-            stamps,
-            worked,
-            reader: Some(reader),
-        })
-    }
-    fn write(&mut self, pixels: &[u8], stamp: u64) -> Result<()> {
-        let mut stamps = self.stamps.lock().unwrap_or_else(PoisonError::into_inner);
-        let index = stamps.next;
-        stamps.waiting.push_back((index, stamp));
-        stamps.next += 1;
-        drop(stamps);
-        let len = self.size[0] as usize * self.size[1] as usize * 4;
-        ensure!(pixels.len() >= len, "a picture of another size");
-        let input = self.input.as_mut().context("closed")?;
-        Ok(input.write_all(&pixels[..len])?)
-    }
-}
-impl Drop for Encoder {
-    fn drop(&mut self) {
-        self.input = None;
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-        if let Some(reader) = self.reader.take() {
-            let _ = reader.join();
-        }
-    }
-}
-/// Take the pictures out of ffmpeg's FLV, whose tags say how long they are,
-/// and pass them on.
-fn read(
-    mut from: ChildStdout,
-    (hall, film): &(Arc<Hall>, u64),
-    size: [u32; 2],
-    rate: u32,
-    stamps: &Mutex<Stamps>,
-    worked: &AtomicBool,
-) -> Result<()> {
-    const VIDEO: u8 = 9;
-    from.read_exact(&mut [0; 13])?;
-    loop {
-        let mut head = [0; 11];
-        from.read_exact(&mut head)?;
-        let number = |b: [u8; 3]| u32::from_be_bytes([0, b[0], b[1], b[2]]);
-        let mut data = vec![0; number([head[1], head[2], head[3]]) as usize];
-        from.read_exact(&mut data)?;
-        from.read_exact(&mut [0; 4])?;
-        if head[0] != VIDEO || data.len() <= 5 {
-            continue;
-        }
-        let key = data[0] >> 4 == 1;
-        match data[1] {
-            0 => hall.configure(*film, size, &data[5..]),
-            1 => {
-                // Its time says which picture it is, whatever was left out.
-                let time = number([head[4], head[5], head[6]]) | u32::from(head[7]) << 24;
-                let index = (f64::from(time) * f64::from(rate) / 1000.).round() as u64;
-                let mut stamps = stamps.lock().unwrap_or_else(PoisonError::into_inner);
-                while stamps.waiting.front().is_some_and(|v| v.0 < index) {
-                    stamps.waiting.pop_front();
+            running.asked |= self.hall.asked();
+            let whole = running.asked && running.whole.is_none_or(|at| at.elapsed() >= WHOLE);
+            match running.encoder.encode(pixels, stamp, whole) {
+                Ok(Some(done)) => {
+                    if done.key {
+                        (running.asked, running.whole) = (false, Some(Instant::now()))
+                    }
+                    self.hall.show(self.film, done.key, done.stamp, &done.data);
+                    return Ok(());
                 }
-                let Some((_, stamp)) = stamps.waiting.pop_front() else {
-                    bail!("more pictures came out than went in")
-                };
-                drop(stamps);
-                worked.store(true, Ordering::Release);
-                hall.show(*film, key, stamp, &data[5..])
+                Ok(None) => return Ok(()),
+                Err(e) => {
+                    eprintln!("lobby: {}: {e}", way.name());
+                    // One that never had a picture out does not work here.
+                    let worked = running.whole.is_some();
+                    self.running = None;
+                    self.tries += 1;
+                    if !worked || self.tries > TRIES {
+                        (self.at, self.tries) = (self.at + 1, 0)
+                    }
+                }
             }
-            _ => {}
         }
     }
 }
 #[cfg(test)]
-pub mod tests {
+mod tests {
     use super::*;
     use crate::lobby::{hall::tests::room, wire::Kind, wire::stamp};
     #[test]
@@ -451,7 +326,7 @@ pub mod tests {
     /// Pictures of a window go in and H.264 comes out, on time, and another
     /// size starts over.
     #[test]
-    #[ignore = "needs Vulkan and ffmpeg"]
+    #[ignore = "needs Vulkan"]
     fn the_screen_is_encoded_as_it_changes() -> Result<()> {
         let gpu = Gpu::new()?;
         let hall = Hall::new("Pxl", "", room(None), 0);
@@ -499,74 +374,78 @@ pub mod tests {
         drop(film);
         Ok(())
     }
-    /// A window at rest is shown four times a second. Whole pictures of it come
-    /// as often as of any other, whatever encodes them.
+    /// A window too small for one encoder does not keep it from the next.
     #[test]
-    #[ignore = "needs ffmpeg"]
-    fn a_window_at_rest_has_whole_pictures() -> Result<()> {
+    fn every_size_has_the_best_encoder_that_takes_it() -> Result<()> {
+        let hall = Hall::new("Pxl", "", room(None), 0);
+        let nothing = Way::Vaapi("/dev/null".into());
+        let mut out = Out {
+            hall: hall.clone(),
+            film: hall.film(),
+            quality: Quality::default(),
+            encoders: vec![nothing, Way::X264],
+            size: [0; 2],
+            at: 0,
+            tries: 0,
+            running: None,
+        };
+        out.encode(&[60; 64 * 32 * 4], [64, 32], 0)?;
+        assert_eq!(out.at, 1);
+        out.encoders[0] = Way::X264;
+        out.encode(&[60; 64 * 32 * 4], [64, 32], 1)?;
+        assert_eq!(out.at, 1);
+        out.encode(&[60; 320 * 180 * 4], [320, 180], 2)?;
+        assert_eq!(out.at, 0);
+        Ok(())
+    }
+    /// Whatever encodes them, pictures come at once, and one stands on its own
+    /// when it is asked to, but not all of them if everyone asks.
+    #[test]
+    #[ignore = "needs a graphics card"]
+    fn whole_pictures_come_when_they_are_asked_for() -> Result<()> {
         let mut worked = 0;
         for encoder in encoders() {
             let hall = Hall::new("Pxl", "", room(None), 0);
             let (_, mut media) = hall.watch();
-            let name = encoder[2][1].clone();
+            let name = encoder.name();
             let mut out = Out {
                 hall: hall.clone(),
                 film: hall.film(),
                 quality: Quality::default(),
                 encoders: vec![encoder],
+                size: [0; 2],
+                at: 0,
                 tries: 0,
                 running: None,
             };
-            let start = Instant::now();
-            while start.elapsed() < Duration::from_millis(5500) {
+            let mut keys = vec![];
+            for i in 0..15 {
+                // Two ask at once, and one while there is none to be had.
+                if [3, 6, 7].contains(&i) {
+                    hall.ask()
+                }
                 if out
                     .encode(&[60; 640 * 360 * 4], [640, 360], hall.stamp())
                     .is_err()
                 {
                     break;
                 }
+                let taken = std::iter::from_fn(|| media.try_recv().ok());
+                let taken: Vec<_> = taken.filter(|m| m.picture).collect();
+                assert_eq!(taken.len(), 1, "{name}");
+                if taken[0].fresh {
+                    keys.push(i)
+                }
                 std::thread::sleep(AGAIN)
             }
-            let taken: Vec<_> = std::iter::from_fn(|| media.try_recv().ok()).collect();
-            let kinds = taken.iter().filter_map(|m| Kind::of(&m.bytes));
-            let whole = |(kind, rest): &(Kind, &[u8])| *kind == Kind::Picture && rest[0] == 1;
-            let keys = kinds.filter(whole).count();
-            eprintln!("{name}: {keys} whole of {}", taken.len());
-            if taken.is_empty() {
+            eprintln!("{name}: {keys:?} are whole");
+            if keys.is_empty() {
                 continue;
             }
             worked += 1;
-            assert!((3..=4).contains(&keys), "{name}: {keys}")
+            assert_eq!(keys, [0, 4, 8], "{name}")
         }
         assert!(worked > 0);
         Ok(())
-    }
-    /// The messages of a few seconds' film at two sizes, encoded here.
-    pub fn sample() -> Result<Vec<Vec<u8>>> {
-        let hall = Hall::new("Pxl", "", room(None), 0);
-        let (_, mut media) = hall.watch();
-        let quality = Quality {
-            height: 360,
-            rate: 30,
-        };
-        let mut out = Out {
-            hall: hall.clone(),
-            film: hall.film(),
-            quality,
-            encoders: encoders().split_off(encoders().len() - 1),
-            tries: 0,
-            running: None,
-        };
-        for (n, size) in [[640, 360], [480, 360]].into_iter().enumerate() {
-            for i in 0..70u32 {
-                let shade = [(i * 3) as u8, 90, 200, 255];
-                let pixels = shade.repeat((size[0] * size[1]) as usize);
-                out.encode(&pixels, size, (n as u64 * 100 + u64::from(i)) * 33_333)?
-            }
-            // Let it finish: an encoder that is dropped is stopped.
-            std::thread::sleep(Duration::from_millis(700))
-        }
-        let taken = std::iter::from_fn(|| media.try_recv().ok());
-        Ok(taken.map(|m| m.bytes.to_vec()).collect())
     }
 }

@@ -3,12 +3,15 @@
 //! it. This is what the interface knows of either: `status` says how things
 //! stand, and everything else follows from it. `ui/shell/lobby.rs` draws it.
 pub mod avatar;
+mod codec;
+mod due;
 pub mod film;
 pub mod guest;
 pub mod hall;
-mod matroska;
+mod player;
 mod server;
 mod sound;
+mod track;
 mod tunnel;
 pub mod voice;
 pub mod wire;

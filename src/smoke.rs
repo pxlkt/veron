@@ -2716,7 +2716,7 @@ fn a_game_opens_in_theater_and_game_mode() -> Result<()> {
 /// `VERON_TUNNEL` to have it go through Cloudflare, and `VERON_SCENE_DIR` to
 /// keep the pictures.
 #[test]
-#[ignore = "needs Vulkan, ffmpeg, mpv and web/dist"]
+#[ignore = "needs Vulkan, mpv and web/dist"]
 fn two_verons_watch_together() -> Result<()> {
     use crate::lobby::{Status, guest::APP};
     use geom::Pose;
@@ -2998,17 +2998,18 @@ fn two_verons_watch_together() -> Result<()> {
 /// Set `VERON_TUNNEL` to have it come through Cloudflare, and
 /// `VERON_SCENE_DIR` to keep the pictures.
 #[test]
-#[ignore = "needs Vulkan, mpv, ffmpeg, Chrome, bun and web/dist"]
+#[ignore = "needs Vulkan, mpv, PipeWire, Chrome, bun and web/dist"]
 fn a_browser_watches_along() -> Result<()> {
     use crate::lobby::{self, Status};
     use ui::shell::{Btn, click, lobby::Act, theater};
     let mut time = 0;
     let mut app = headless()?;
     app.server.initial_size = Some(layout::DEFAULT);
-    // Something that moves, and hums so low that nobody hears it.
+    // Something that moves, and hums where nobody but the lobby hears it.
     let _film = scopeguard::guard(
         Command::new("mpv")
-            .args(["--no-config", "--no-terminal", "--volume=20"])
+            .args(["--no-config", "--no-terminal", "--ao=pipewire"])
+            .env("PIPEWIRE_AUTOCONNECT", "false")
             .arg("--audio-file=av://lavfi:sine=f=440:d=600")
             .arg("av://lavfi:testsrc2=s=1280x720:r=60:d=600")
             .env("WAYLAND_DISPLAY", app.socket.socket_name().unwrap())

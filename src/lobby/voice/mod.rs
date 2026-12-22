@@ -7,13 +7,16 @@ mod mic;
 mod mixer;
 mod space;
 mod streams;
-use super::wire::Room;
+use super::{due::Clock, wire::Room};
 use crate::geom::Matrix;
 use bytes::Bytes;
 use pipewire as pw;
 use std::{
     collections::HashMap,
-    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    sync::{
+        Arc, Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicBool, Ordering},
+    },
     thread::JoinHandle,
 };
 /// Someone talking, with a pause at the end. Without a recording it only
@@ -63,18 +66,35 @@ pub type Tap = Arc<dyn Fn(u16, &[f32]) + Send + Sync>;
 pub enum Order {
     /// 20 ms of what they say.
     Hear(u16, Bytes),
+    /// 10 ms of the film's sound, and its stamp.
+    Film(i64, Bytes),
     Scene(Scene),
     Muted(bool),
     /// Have this hear everyone too, or no longer.
     Tap(Option<Tap>),
     Quit,
 }
-/// Whatever brings voices has one of these.
+/// Whatever brings voices has one of these, and the film's sound comes with
+/// them.
 #[derive(Clone)]
-pub struct Ears(pw::channel::Sender<Order>);
+pub struct Ears {
+    orders: pw::channel::Sender<Order>,
+    /// Nobody listens any more, and what is sent would wait forever.
+    deaf: Arc<AtomicBool>,
+    /// When the film is due.
+    pub clock: Clock,
+}
 impl Ears {
-    pub fn hear(&self, id: u16, opus: Bytes) {
-        let _ = self.0.send(Order::Hear(id, opus));
+    fn send(&self, order: Order) {
+        if !self.deaf.load(Ordering::Relaxed) {
+            let _ = self.orders.send(order);
+        }
+    }
+    pub fn hear(&self, id: u16, said: Bytes) {
+        self.send(Order::Hear(id, said))
+    }
+    pub fn film(&self, stamp: i64, opus: Bytes) {
+        self.send(Order::Film(stamp, opus))
     }
 }
 /// What the interface shows of it.
@@ -93,6 +113,8 @@ pub type Mouth = Box<dyn Fn(Bytes) + Send>;
 pub struct Voice {
     orders: pw::channel::Sender<Order>,
     waiting: Option<pw::channel::Receiver<Order>>,
+    deaf: Arc<AtomicBool>,
+    clock: Clock,
     told: Shared,
     scene: Scene,
     muted: bool,
@@ -106,6 +128,8 @@ impl Default for Voice {
         Self {
             orders,
             waiting: Some(waiting),
+            deaf: Default::default(),
+            clock: Default::default(),
             told: Default::default(),
             scene: Default::default(),
             muted: false,
@@ -117,21 +141,27 @@ impl Default for Voice {
 }
 impl Voice {
     pub fn ears(&self) -> Ears {
-        Ears(self.orders.clone())
+        Ears {
+            orders: self.orders.clone(),
+            deaf: self.deaf.clone(),
+            clock: self.clock.clone(),
+        }
     }
     /// Open the microphone and play what comes. We are `own`.
     pub fn start(&mut self, own: u16, mouth: Mouth) {
         let Some(orders) = self.waiting.take() else {
             return;
         };
-        let told = self.told.clone();
+        let (told, clock) = (self.told.clone(), self.clock.clone());
+        let deaf = self.deaf.clone();
         #[cfg(test)]
         let stage = self.stage.clone();
         self.thread = Some(std::thread::spawn(move || {
             #[cfg(not(test))]
-            let over = streams::run(own, mouth, orders, told.clone());
+            let over = streams::run(own, mouth, orders, told.clone(), clock);
             #[cfg(test)]
-            let over = streams::rehearse(own, mouth, orders, told.clone(), stage);
+            let over = streams::rehearse(own, mouth, orders, told.clone(), clock, stage);
+            deaf.store(true, Ordering::Relaxed);
             if let Err(e) = over {
                 eprintln!("lobby: voices: {e:#}");
                 lock(&told).trouble = Some("Voices need PipeWire".into())

@@ -1,32 +1,30 @@
 //! Everyone else's voices, as both ears hear them.
 use super::{
-    PACKET, RATE, Scene, Tap, Third, acoustics, loud, shown,
+    RATE, Scene, Tap, Third, acoustics, loud, shown,
     space::{BLOCK, Block, Path, Placed, Reverb},
 };
-use anyhow::Result;
-use std::collections::{HashMap, VecDeque};
+use crate::lobby::{due::Due, track::Track, wire};
+use anyhow::{Context, Result};
+use std::collections::HashMap;
 
 const fn samples(ms: usize) -> usize {
     RATE as usize * ms / 1000
 }
-/// So much of what someone says is there before it is played, or this long
-/// after its beginning came, so that what comes late is still on time.
-const READY: usize = samples(100);
-const PATIENCE: usize = samples(140);
-/// More than this never waits: what is too much of it is left out.
-const FULL: usize = samples(500);
-/// The last bit of what someone says fades, should more be late.
-const TAIL: usize = 96;
+/// How long so many take, in microseconds.
+const fn length(samples: usize) -> i64 {
+    samples as i64 * 1_000_000 / RATE as i64
+}
+/// Someone whose microphone was off counts on from another time, which is then
+/// off by more than this, in microseconds.
+const ANEW: i64 = 300_000;
 /// They are shown to speak this long after their last sound.
 const AFTER: usize = samples(180);
 
 struct Speaker {
-    decoder: opus::Decoder,
+    track: Track<1>,
     third: Third,
-    waiting: VecDeque<f32>,
-    /// How long the first of it has waited, until it is played.
-    waited: usize,
-    playing: bool,
+    /// When what they say is due, by when they said it.
+    due: Option<Due>,
     /// How long nothing was heard of them.
     quiet: usize,
     level: f32,
@@ -35,39 +33,38 @@ struct Speaker {
 impl Speaker {
     fn new() -> Result<Self> {
         Ok(Self {
-            decoder: opus::Decoder::new(RATE, opus::Channels::Mono)?,
+            track: Track::new()?,
             third: Third::default(),
-            waiting: VecDeque::new(),
-            waited: 0,
-            playing: false,
+            due: None,
             quiet: usize::MAX,
             level: 0.,
             placed: Placed::default(),
         })
     }
-    /// The next of what they say.
-    fn next(&mut self) -> Option<Block> {
-        if !self.playing && !self.waiting.is_empty() {
-            self.waited += BLOCK;
-            self.playing = self.waiting.len() >= READY || self.waited >= PATIENCE
-        }
-        if !self.playing {
+    /// This came at `now` and can be played `ahead` of that, in microseconds.
+    /// Gives what they say.
+    fn hear(&mut self, now: i64, ahead: i64, said: &wire::Said) -> Result<Vec<[f32; 1]>> {
+        // They count only so far, and then again from the beginning.
+        let about = self.due.as_ref().map_or(0, |due| due.stamp(now));
+        let stamp = about + said.after(about);
+        // What was held back until it was sure to be a voice has not been on
+        // its way for longer.
+        let there = now + ahead - said.held();
+        let off = |due: &Due| (due.stamp(there) - stamp).abs() > ANEW;
+        let due = self.due.take().filter(|due| !off(due));
+        self.due.insert(due.unwrap_or_default()).came(there, stamp);
+        self.track.hear(stamp, said.opus)
+    }
+    /// What they say at `now`.
+    fn next(&mut self, now: i64) -> Option<Block> {
+        let mut block = [[0.]; BLOCK];
+        let plays =
+            (self.due.as_ref()).is_some_and(|due| self.track.play(due.stamp(now), &mut block));
+        if !plays {
             self.quiet = self.quiet.saturating_add(BLOCK);
             return None;
         }
-        let there = self.waiting.len().min(BLOCK);
-        let mut block = [0.; BLOCK];
-        for (to, v) in block.iter_mut().zip(self.waiting.drain(..there)) {
-            *to = v
-        }
-        if there < BLOCK || self.waiting.is_empty() {
-            // They have paused, or the rest is late.
-            (self.playing, self.waited) = (false, 0);
-            let fade = there.min(TAIL);
-            for i in 0..fade {
-                block[there - 1 - i] *= i as f32 / fade as f32
-            }
-        }
+        let block = block.map(|[v]| v);
         self.quiet = 0;
         self.level = shown(loud(&block)).max(self.level * 0.94);
         Some(block)
@@ -84,25 +81,24 @@ pub struct Mixer {
     place: Option<&'static str>,
     /// Made, and not yet played.
     made: Vec<[f32; 2]>,
+    /// This much is played at once, and what is played is there that much
+    /// before, in samples.
+    at_once: usize,
+    ahead: usize,
     /// For how long nobody has spoken.
     still: usize,
 }
 impl Mixer {
-    pub fn hear(&mut self, id: u16, opus: &[u8]) -> Result<()> {
+    /// All times are in microseconds, by any clock.
+    pub fn hear(&mut self, now: i64, id: u16, said: &[u8]) -> Result<()> {
+        let said = wire::Said::read(said).context("nothing is said")?;
         let speaker = match self.speakers.entry(id) {
             std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
             std::collections::hash_map::Entry::Vacant(e) => e.insert(Speaker::new()?),
         };
-        let mut samples = [0.; PACKET];
-        let count = speaker.decoder.decode_float(opus, &mut samples, false)?;
-        let samples = &samples[..count];
+        let heard = speaker.hear(now, length(self.ahead), &said)?;
         if let Some(tap) = &self.tap {
-            tap(id, &speaker.third.pass(samples))
-        }
-        speaker.waiting.extend(samples);
-        if speaker.waiting.len() > FULL {
-            let over = speaker.waiting.len() - READY;
-            speaker.waiting.drain(..over);
+            tap(id, &speaker.third.pass(heard.as_flattened()))
         }
         Ok(())
     }
@@ -124,19 +120,23 @@ impl Mixer {
             .filter(|(_, s)| s.quiet < AFTER)
             .map(|(id, s)| (*id, s.level))
     }
-    pub fn play(&mut self, out: &mut [[f32; 2]]) {
+    pub fn play(&mut self, now: i64, out: &mut [[f32; 2]]) {
         while self.made.len() < out.len() {
-            self.make()
+            self.make(now + length(self.made.len()))
         }
+        if std::mem::replace(&mut self.at_once, out.len()) != out.len() {
+            self.ahead = 0
+        }
+        self.ahead = self.ahead.max(self.made.len());
         let count = out.len();
         for (to, v) in out.iter_mut().zip(self.made.drain(..count)) {
             *to = v
         }
     }
-    fn make(&mut self) {
+    fn make(&mut self, now: i64) {
         let (mut ears, mut walls) = ([[0.; BLOCK]; 2], [0.; BLOCK]);
         for (id, speaker) in &mut self.speakers {
-            let Some(voice) = speaker.next() else {
+            let Some(voice) = speaker.next(now) else {
                 continue;
             };
             let from = self.scene.speakers.iter().find(|s| s.0 == *id);
@@ -148,7 +148,7 @@ impl Mixer {
             self.still = 0
         }
         self.speakers
-            .retain(|_, s| s.quiet < samples(30_000) || !s.waiting.is_empty());
+            .retain(|_, s| s.quiet < samples(30_000) || s.track.waits());
         self.still = self.still.saturating_add(1);
         // Once it has died away there is nothing to work out.
         if let Some(reverb) = &mut self.reverb
@@ -179,14 +179,47 @@ impl Mixer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::lobby::voice::PACKET;
     use crate::{geom::Pose, lobby::voice::mic::tests::voice};
     use std::sync::{Arc, Mutex};
-    fn packets(samples: &[f32]) -> Vec<Vec<u8>> {
+    /// Each with when it was said, in microseconds, as `wire::Said`.
+    fn packets(samples: &[f32]) -> Vec<(i64, Vec<u8>)> {
         let voip = opus::Application::Voip;
         let mut encoder = opus::Encoder::new(RATE, opus::Channels::Mono, voip).unwrap();
-        (samples.as_chunks::<PACKET>().0.iter())
-            .map(|v| encoder.encode_vec_float(v, 400).unwrap())
+        (samples.as_chunks::<PACKET>().0.iter().enumerate())
+            .map(|(i, v)| {
+                let opus = encoder.encode_vec_float(v, 400).unwrap();
+                let said = wire::Said::write(i as u64 * 2, 0, &opus);
+                (i as i64 * 20_000, said)
+            })
             .collect()
+    }
+    /// What is heard of packets that come at these times, over so long.
+    fn run(mixer: &mut Mixer, coming: Vec<(i64, Vec<u8>)>, ms: i64) -> Vec<[f32; 2]> {
+        let mut coming = coming.into_iter().peekable();
+        let mut out = vec![];
+        for now in (0..ms).step_by(10).map(|ms| ms * 1000) {
+            while let Some((_, said)) = coming.next_if(|v| v.0 <= now) {
+                mixer.hear(now, 3, &said).unwrap()
+            }
+            let mut part = [[0.; 2]; samples(10)];
+            mixer.play(now, &mut part);
+            out.extend(part)
+        }
+        out
+    }
+    /// How much later one is than the other, in milliseconds, there.
+    fn behind(said: &[f32], heard: &[[f32; 2]], [from, to]: [usize; 2]) -> f32 {
+        let heard: Vec<f32> = heard[samples(from)..samples(to)]
+            .iter()
+            .map(|v| v[0])
+            .collect();
+        let alike = |by: usize| -> f32 {
+            let said = &said[samples(from) - by..];
+            heard.iter().zip(said).map(|(a, b)| a * b).sum()
+        };
+        let best = (0..samples(from.min(300))).max_by(|a, b| alike(*a).total_cmp(&alike(*b)));
+        best.unwrap() as f32 / samples(1) as f32
     }
     #[test]
     fn someone_on_the_left_is_heard_there_and_the_room_after_them() -> Result<()> {
@@ -205,17 +238,7 @@ mod tests {
         });
         let spoken = packets(&voice(1.));
         let count = spoken.len();
-        let mut out = vec![];
-        let mut speaking = vec![];
-        for packet in spoken.iter().map(Some).chain(vec![None; 100]) {
-            if let Some(packet) = packet {
-                mixer.hear(3, packet)?
-            }
-            let mut part = [[0.; 2]; PACKET];
-            mixer.play(&mut part);
-            out.extend(part);
-            speaking.push(mixer.levels().count())
-        }
+        let out = run(&mut mixer, spoken, 3000);
         assert_eq!(*heard.lock().unwrap(), count * PACKET / 3);
         let side = |i: usize, from: usize, to: usize| {
             let v: Vec<f32> = out[samples(from)..samples(to)]
@@ -224,29 +247,54 @@ mod tests {
                 .collect();
             loud(&v)
         };
-        // Not before enough of it is there.
-        assert_eq!(side(0, 0, 60), 0.);
-        assert!(side(0, 200, 1000) > side(1, 200, 1000) * 1.25);
+        assert!(side(0, 100, 900) > side(1, 100, 900) * 1.25);
         // The room goes on, and dies away.
         let after = [
-            side(0, 1150, 1250),
-            side(0, 1500, 1600),
+            side(0, 1100, 1200),
+            side(0, 1450, 1550),
             side(0, 2700, 2900),
         ];
         eprintln!("{after:?}");
         assert!(after[0] > 1e-4 && after[1] < after[0] / 2. && after[2] < 1e-5);
-        assert!(speaking[20] == 1 && speaking[90] == 0);
+        assert_eq!(mixer.levels().count(), 0);
         Ok(())
     }
     #[test]
-    fn what_piles_up_is_left_out() -> Result<()> {
+    fn someone_is_heard_as_soon_as_the_connection_lets_them() {
+        let said = voice(12.);
+        // The first 120 ms come at once, as they do from a microphone, and
+        // then each takes 30 ms, or 60 now and then.
+        let coming: Vec<_> = (packets(&said).into_iter().enumerate())
+            .map(|(i, (at, mut said))| {
+                let held = 5usize.saturating_sub(i);
+                said[1] |= (held as u8) << 4;
+                let took = if i % 40 == 39 && i > 200 {
+                    60_000
+                } else {
+                    30_000
+                };
+                (at + 20_000 + took + held as i64 * 20_000, said)
+            })
+            .collect();
         let mut mixer = Mixer::default();
-        for packet in packets(&voice(3.)) {
-            mixer.hear(1, &packet)?
+        let out = run(&mut mixer, coming, 12_000);
+        let behind = |at: usize| behind(&said, &out, [at, at + 400]);
+        let all = [600, 2000, 3500, 7000, 11_000].map(behind);
+        eprintln!("{all:?} ms behind");
+        // 20 for the packet, 6 or 7 for Opus, 10 for what is played at once.
+        assert!(all[..3].iter().all(|v| (60. ..90.).contains(v)), "{all:?}");
+        assert!(all[3..].iter().all(|v| (90. ..120.).contains(v)), "{all:?}")
+    }
+    #[test]
+    fn nobody_can_make_it_fall_over() {
+        let mut mixer = Mixer::default();
+        for (_, said) in packets(&voice(3.)) {
+            mixer.hear(0, 1, &said).unwrap()
         }
-        assert!(mixer.speakers[&1].waiting.len() <= FULL);
-        // Nobody can make it fall over.
-        assert!(mixer.hear(2, &[]).is_ok() || mixer.hear(2, &[255; 3]).is_err());
-        Ok(())
+        mixer.play(0, &mut [[0.; 2]; 480]);
+        for said in [&[][..], &[1], &[255; 5], &[0, 0, 0], &[255, 15, 0, 9]] {
+            let _ = mixer.hear(1_000_000, 2, said);
+            mixer.play(1_000_000, &mut [[0.; 2]; 480])
+        }
     }
 }

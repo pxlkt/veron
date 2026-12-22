@@ -8,6 +8,7 @@ import * as avatar from "./avatar.ts";
 import { Stream } from "./stream.ts";
 import { Voice } from "./voice.ts";
 import { type FromGuest, PATH, type ToGuest, body, read, voice } from "./wire.ts";
+import worklet from "./worklet.ts?worker&url";
 
 /** Where we are goes out this often, in milliseconds. */
 const OFTEN = 33;
@@ -35,11 +36,13 @@ export class Lobby {
     password: string,
     private hears: Hears,
   ) {
-    this.film = new Stream(context);
+    const ready = context.audioWorklet.addModule(worklet);
+    this.film = new Stream(context, ready, (what) => this.say(what));
     this.voice = new Voice(
       context,
-      (opus) => {
-        if (this.socket.readyState === WebSocket.OPEN) this.socket.send(voice(opus));
+      ready,
+      (said) => {
+        if (this.socket.readyState === WebSocket.OPEN) this.socket.send(voice(said));
       },
       () => this.hush(true, true),
     );
@@ -52,8 +55,11 @@ export class Lobby {
       if (typeof data === "string") this.hear(JSON.parse(data));
       else {
         const media = read(data);
-        if (media && "bodies" in media) this.d.shell.lobby.bodies = media.bodies;
-        else if (media && "voice" in media) this.voice.hear(media.id, media.voice);
+        if (media && "bodies" in media) {
+          this.d.shell.lobby.bodies = media.bodies;
+          // They come even while nothing is drawn or played.
+          this.film.advance();
+        } else if (media && "voice" in media) this.voice.hear(media.id, media.voice);
         else if (media) this.film.take(media);
       }
     };

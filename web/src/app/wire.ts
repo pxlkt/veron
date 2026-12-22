@@ -23,9 +23,18 @@ export type ToGuest =
 export type FromGuest =
   | { join: { name: string; password: string } }
   | { seat: number }
-  | { muted: boolean };
+  | { muted: boolean }
+  /** The last picture they are done with, by its stamp. The host hears it a
+   *  few times a second, and sees how far behind they are. */
+  | { seen: number }
+  /** They cannot show the next picture unless it stands on its own. */
+  | "lost";
 
 const [CONFIG, PICTURE, SOUND, BODIES, VOICE] = [1, 2, 3, 4, 5];
+/** 20 ms of what someone says, as Opus: when, 10 ms each by a clock of theirs
+ *  that has only `TIMES`, and how much of it was held back, 20 ms each. */
+export type Said = { time: number; held: number; opus: Uint8Array<ArrayBuffer> };
+export const TIMES = 1 << 12;
 export type Media =
   /** How the pictures that follow are encoded: an avcC box's contents. */
   | { config: Uint8Array<ArrayBuffer>; size: [number, number] }
@@ -33,8 +42,7 @@ export type Media =
   | { picture: Uint8Array<ArrayBuffer>; whole: boolean; stamp: number }
   | { sound: Uint8Array<ArrayBuffer>; stamp: number }
   | { bodies: Map<number, Body> }
-  /** 20 ms of what they say, as Opus. */
-  | { voice: Uint8Array<ArrayBuffer>; id: number };
+  | { voice: Said; id: number };
 /** Up, back and where it is, in singles: the third axis follows. */
 const PART = 9 * 4;
 
@@ -52,8 +60,11 @@ export function read(message: ArrayBuffer): Media | null {
       return { sound: rest(9), stamp: stamp(1) };
     case BODIES:
       return { bodies: bodies(view) };
-    case VOICE:
-      return { voice: rest(3), id: view.getUint16(1, true) };
+    case VOICE: {
+      const time = view.getUint16(3, true);
+      const voice = { time: time % TIMES, held: Math.floor(time / TIMES), opus: rest(5) };
+      return { voice, id: view.getUint16(1, true) };
+    }
   }
   return null;
 }
@@ -92,10 +103,11 @@ export function body({ head, hands }: Body): Uint8Array<ArrayBuffer> {
   return new Uint8Array(view.buffer);
 }
 /** What we say, on its way to the host. */
-export function voice(opus: EncodedAudioChunk): Uint8Array<ArrayBuffer> {
-  const out = new Uint8Array(1 + opus.byteLength);
+export function voice({ time, held, opus }: Said): Uint8Array<ArrayBuffer> {
+  const out = new Uint8Array(3 + opus.length);
   out[0] = VOICE!;
-  opus.copyTo(out.subarray(1));
+  new DataView(out.buffer).setUint16(1, (time % TIMES) + Math.min(held, 15) * TIMES, true);
+  out.set(opus, 3);
   return out;
 }
 /** What a tunnel is named with: this many words, with dashes between. */
