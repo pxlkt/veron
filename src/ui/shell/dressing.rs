@@ -283,9 +283,10 @@ pub fn update(d: &mut Desktop, since: f32) {
     let shown = |p| d.shell.progress(d.now, p) > 0.;
     let (room, card) = (shown(Panel::Dressing), shown(Panel::Theater));
     let gpu = d.shell.gpu.clone();
+    let looks = room || d.shell.lobby.sends();
     let s = &mut d.shell.dressing;
     s.closet.update();
-    if room && (d.now - s.looked).abs() > LOOKS {
+    if looks && (d.now - s.looked).abs() > LOOKS {
         s.looked = d.now;
         s.closet.look()
     }

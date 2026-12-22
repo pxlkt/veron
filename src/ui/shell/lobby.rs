@@ -269,6 +269,10 @@ impl State {
         let own = self.link.own();
         (self.link.members.iter()).any(|p| p.id != own && p.seat == seat)
     }
+    /// Whether our avatars are shown, to be sent to someone.
+    pub fn sends(&self) -> bool {
+        self.who.is_some() && self.hosting().is_some()
+    }
     /// With others, or about to be.
     pub fn together(&self) -> bool {
         use lobby::Status::*;
@@ -370,7 +374,8 @@ pub fn click(r: &mut Registry, act: Act) {
             }
         }
         Act::More(by) => {
-            let last = gifts(&s.dressing.closet).count().saturating_sub(1) / ACROSS;
+            // One more than there are, for the way to add one.
+            let last = gifts(&s.dressing.closet).count() / ACROSS;
             let page = (m.first / ACROSS) as i32 + by;
             m.first = page.clamp(0, last as i32) as usize * ACROSS
         }
@@ -535,7 +540,7 @@ fn portray(m: &mut State, dressing: &mut dressing::State, gpu: Option<&Arc<Gpu>>
     });
     let members = &m.link.members;
     (m.portraits).retain(|id, _| members.iter().any(|p| p.id == *id));
-    if m.who.is_some() && m.hosted {
+    if m.sends() {
         for (_, avatar) in gifts(closet) {
             dressing.album.want(gpu, avatar, &Shot::Avatar)
         }
@@ -834,11 +839,12 @@ fn person(c: &mut Canvas, m: &State, who: &Member, dressing: &dressing::State, l
     let on = if volume.quiet { 1. } else { 0. };
     c.switch(end - 44., y + 11., on);
     c.hit(r, BUTTON_RADIUS, Btn::Lobby(Act::Quiet));
-    let closet = &dressing.closet;
-    let count = gifts(closet).count();
-    if m.hosting().is_none() || count == 0 {
+    if m.hosting().is_none() {
         return;
     }
+    // After those there are comes the way to add one.
+    let closet = &dressing.closet;
+    let count = gifts(closet).count() + 1;
     let y = 154.;
     c.line([left + 2., y, 200., 22.], "Send an avatar", 13., Ink::Dim);
     if count > ACROSS {
@@ -851,10 +857,20 @@ fn person(c: &mut Canvas, m: &State, who: &Member, dressing: &dressing::State, l
     }
     const GAP: f32 = 10.;
     let size = (INNER - (ACROSS - 1) as f32 * GAP) / ACROSS as f32;
-    let shown = gifts(closet).skip(m.first).take(ACROSS);
-    for (k, (i, avatar)) in shown.enumerate() {
+    let all = gifts(closet).map(Some).chain([None]);
+    for (k, gift) in all.skip(m.first).take(ACROSS).enumerate() {
         let r = [left + k as f32 * (size + GAP), y + 28., size, size];
+        let (below, whole) = (
+            [r[0], r[1] + size + 2., size, 18.],
+            [r[0], r[1], size, size + 20.],
+        );
         c.fill(r, 12., HI);
+        let Some((i, avatar)) = gift else {
+            c.glyph(Glyph::Plus, r, 28., Ink::Bright);
+            c.label(below, "Add", 11., Ink::Dim);
+            c.hit(whole, 12., Btn::Dress(dressing::Act::Add));
+            continue;
+        };
         if let Some(picture) = dressing.album.of(avatar, &Shot::Avatar) {
             c.art(r, 12., &picture, 1.);
         }
@@ -864,12 +880,8 @@ fn person(c: &mut Canvas, m: &State, who: &Member, dressing: &dressing::State, l
         } else {
             (&*avatar.folder.name, Ink::Dim)
         };
-        c.label([r[0], r[1] + size + 2., size, 18.], label, 11., ink);
-        c.hit(
-            [r[0], r[1], size, size + 20.],
-            12.,
-            Btn::Lobby(Act::Give(i)),
-        )
+        c.label(below, label, 11., ink);
+        c.hit(whole, 12., Btn::Lobby(Act::Give(i)))
     }
 }
 /// Someone's picture and name, a ring round it while they speak, and a mark

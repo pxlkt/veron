@@ -227,7 +227,8 @@ browser asks for a body and what is on it, and for the rest when it is put on.
 Files are known by their SHA-256, so nothing is sent twice and a file is what
 it says it is. Until an avatar is there, its wearer is a grey Tworpian.
 
-Under **People here** the host can send someone an avatar. It is in their
+Under **People here** the host can send someone an avatar, or add one there
+with the same **+**. It is in their
 Dressing Room until they leave the lobby, and is never saved there. If they had
 only the Tworpian on, they wear it at once.
 
