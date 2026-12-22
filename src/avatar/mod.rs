@@ -26,8 +26,8 @@ use std::{
 /// That is how a lobby knows them: nobody finds one who was not told of it,
 /// and nobody passes off another as it.
 pub type Parts = BTreeMap<String, String>;
-/// How someone looks: their avatar and what they have on. Without any of it
-/// they are a grey Tworpian.
+/// How someone looks: their avatar and what they have on. Without an avatar
+/// they are a Tworpian, and without anything a grey one.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Look {
@@ -60,6 +60,17 @@ pub fn is_sum(text: &str) -> bool {
 }
 /// Gets the file with this sum from wherever it is, and waits for it.
 pub type Fetch = Arc<dyn Fn(&str) -> Result<Bytes> + Send + Sync>;
+
+macro_rules! tworpian {
+    ($($name:literal)*) => {
+        [$(($name, include_bytes!(concat!("../../assets/avatars/tworpian/", $name)))),*]
+    };
+}
+/// Everything the Tworpian's avatar.json names.
+const TWORPIAN_FILES: [(&str, &[u8]); 13] = tworpian![
+    "body.glb" "captain-hat.glb" "wizard-hat.glb" "bow.glb" "streak.glb" "beanie.glb" "santa-hat.glb"
+    "crown.glb" "halo.glb" "headphones.glb" "glasses.glb" "flower.glb" "glitter.glb"
+];
 
 /// One avatar, with those of its files that have been needed so far.
 pub struct Avatar {
@@ -112,15 +123,17 @@ impl Avatar {
             .collect();
         Ok(Self::new(key, folder, Arc::new(parts), got))
     }
-    /// What everyone is who has chosen nothing. Every Veron has it, so it is
-    /// never sent.
+    /// What everyone is who has chosen nothing, in any of its colors. Every
+    /// Veron has it, so it is never sent.
     pub fn tworpian() -> Arc<Self> {
         static TWORPIAN: LazyLock<Arc<Avatar>> = LazyLock::new(|| {
             let json = include_bytes!("../../assets/avatars/tworpian/avatar.json");
-            let body = include_bytes!("../../assets/avatars/tworpian/body.glb");
             let folder = Folder::read(json).expect("the Tworpian's avatar.json");
-            let got = HashMap::from([(folder.model.clone(), Bytes::from_static(body))]);
-            Arc::new(Avatar::new("", folder, Arc::default(), got))
+            let got = TWORPIAN_FILES.map(|(name, file)| (name.into(), Bytes::from_static(file)));
+            let mut avatar = Avatar::new("", folder, Arc::default(), HashMap::from(got));
+            // It has no parts to tell it by, and its pictures are kept.
+            avatar.id = sum(json);
+            Arc::new(avatar)
         });
         TWORPIAN.clone()
     }

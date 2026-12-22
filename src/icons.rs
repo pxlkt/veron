@@ -188,7 +188,8 @@ pub fn register_font() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
         for file in ["gsf", "gsc", "gsc-italic"] {
-            let path = crate::files::at(&format!("assets/{file}.woff2")).into_os_string();
+            // Pango takes no .woff2, which is what browsers get.
+            let path = crate::files::at(&format!("assets/{file}.ttf")).into_os_string();
             let path = std::ffi::CString::new(path.into_encoded_bytes()).unwrap_or_default();
             // Fontconfig copies the filename. The current config is owned by the library.
             if unsafe { FcConfigAppFontAddFile(FcConfigGetCurrent(), path.as_ptr().cast()) } == 0 {

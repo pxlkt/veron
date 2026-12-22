@@ -30,16 +30,20 @@ fn main() {
 fn compile_codec(out: &std::path::Path) {
     let src = "src/lobby/codec.c";
     println!("cargo:rerun-if-changed={src}");
-    let pkg = |flag| {
+    let pkg = |flags: &[&str]| {
         let output = std::process::Command::new("pkg-config")
-            .args([flag, "libavcodec", "libavfilter", "libavutil", "libswscale"])
+            .args(flags)
+            .args(["libavcodec", "libavfilter", "libavutil", "libswscale"])
             .output()
             .expect("install pkg-config and ffmpeg");
-        assert!(output.status.success(), "pkg-config {flag} failed");
+        assert!(output.status.success(), "pkg-config {flags:?} failed");
         String::from_utf8(output.stdout).unwrap()
     };
-    let cflags = pkg("--cflags");
-    let libs = pkg("--libs");
+    let cflags = pkg(&["--cflags"]);
+    // packaging/portable.sh links its own FFmpeg in, with what that needs.
+    println!("cargo:rerun-if-env-changed=VERON_STATIC_FFMPEG");
+    let own = std::env::var_os("VERON_STATIC_FFMPEG").is_some();
+    let libs = pkg(if own { &["--libs", "--static"] } else { &["--libs"] });
     let obj = out.join("codec.o");
     let lib = out.join("libveron_codec.a");
     let cc = std::env::var("CC").unwrap_or_else(|_| "cc".into());

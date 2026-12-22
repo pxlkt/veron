@@ -134,7 +134,7 @@ export class State {
     this.portray(shell.dressing);
   }
   /** Everyone has a picture of how they look now, or as they looked until there
-   *  is one. Tworpians all look the same, and have the placeholder. */
+   *  is one. */
   private portray({ closet, album }: dressing.State): void {
     const all = this.people.map((p): [number, [Avatar, string[]] | null] => [p.id, p.dressing.on()]);
     if (this.own !== null) all.push([this.own, [closet.avatar, closet.worn()]]);
@@ -143,10 +143,6 @@ export class State {
     for (const [id, on] of all) {
       if (!on) continue;
       const [avatar, worn] = on;
-      if (!Object.keys(avatar.parts).length) {
-        this.portraits.delete(id);
-        continue;
-      }
       const shot = { Portrait: worn };
       album.want(avatar, shot);
       const picture = album.of(avatar, shot);

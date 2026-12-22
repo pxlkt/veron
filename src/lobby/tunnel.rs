@@ -101,7 +101,13 @@ fn findable(name: &str) -> Result<()> {
 }
 impl Tunnel {
     pub fn open(port: u16) -> Result<Self> {
-        let mut command = Command::new("cloudflared");
+        // Packages for systems that don't have it bring their own.
+        let own = crate::files::at("bin/cloudflared");
+        let mut command = if own.is_file() {
+            Command::new(own)
+        } else {
+            Command::new("cloudflared")
+        };
         // The user's own tunnels, if they have any, are none of its business.
         command
             .args(["tunnel", "--no-autoupdate", "--config", "/dev/null"])

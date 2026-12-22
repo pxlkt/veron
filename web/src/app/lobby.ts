@@ -1,7 +1,7 @@
 //! A guest's side of a lobby: the connection to its host, and everyone else in
 //! it as they are seen. src/ui/shell/lobby.rs is Veron's own.
 import { needs } from "../avatar/folder.ts";
-import { type Bytes, type Look, sameParts } from "../avatar/mod.ts";
+import { Avatar, type Bytes, type Look, sameParts } from "../avatar/mod.ts";
 import type { World } from "../ui/environment.ts";
 import type { Desktop } from "../ui/mod.ts";
 import { heads, own as seat } from "../ui/shell/lobby.ts";
@@ -16,6 +16,8 @@ import worklet from "./worklet.ts?worker&url";
 const OFTEN = 33;
 /** Where it is kept whether their microphone is off. */
 const MUTED = "muted";
+/** What the Tworpian had on the last time, in this browser. */
+const TWORPIAN = "tworpian";
 /** What each part of the penthouse sounds like, as `name` in
  *  src/lobby/voice/acoustics.rs has it. */
 const PENTHOUSE = ["Deck", "Living", "Bedroom"];
@@ -90,6 +92,7 @@ export class Lobby {
         if (!got.ok) throw new Error("an avatar is still on its way");
         return new Uint8Array(await got.arrayBuffer());
       };
+      this.d.shell.dressing.closet.recall(JSON.parse(localStorage.getItem(TWORPIAN) ?? "null"));
       this.hears.welcome();
       this.hush(localStorage.getItem(MUTED) === "true", false);
     } else if ("lobby" in message) {
@@ -147,6 +150,7 @@ export class Lobby {
     if (this.shown && !sameParts(this.shown.parts, look.parts)) this.brought.clear();
     this.shown = look;
     const { avatar } = closet;
+    if (avatar === Avatar.tworpian) localStorage.setItem(TWORPIAN, JSON.stringify(look.worn));
     if (!Object.keys(look.parts).length || avatar.theirs) return;
     for (const name of needs(avatar.folder, look.worn)) {
       if (this.brought.has(name)) continue;

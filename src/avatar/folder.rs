@@ -229,7 +229,8 @@ pub struct Capsule {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Sort {
-    /// There is always one of these on, if there are any.
+    /// Of both of these there is always one on, if there are any.
+    Color,
     Hair,
     Clothes,
     Accessory,
@@ -242,6 +243,8 @@ pub struct Item {
     pub id: String,
     pub name: String,
     pub kind: Sort,
+    /// What a color looks like in the list, which has no picture of it.
+    pub swatch: Option<Point>,
     /// The outfit it belongs to, by its name. It has a list of its own.
     pub outfit: Option<String>,
     /// Worn until they choose otherwise.
@@ -281,6 +284,7 @@ impl Item {
     /// Items that share this take each other's place.
     pub fn place(&self) -> Option<&str> {
         match self.kind {
+            Sort::Color => Some("color"),
             Sort::Hair => Some("hair"),
             _ => self.slot.as_deref(),
         }
@@ -349,6 +353,11 @@ impl Folder {
             ensure!(
                 i.outfit.as_ref().is_none_or(|o| !o.trim().is_empty()),
                 "the outfit of {:?} has no name",
+                i.id
+            );
+            ensure!(
+                i.kind != Sort::Color || i.swatch.is_some(),
+                "the color {:?} needs a swatch",
                 i.id
             )
         }
@@ -466,15 +475,17 @@ impl Folder {
                 .collect(),
         )
     }
-    /// What of `worn` there is, with one of each place, and hair.
+    /// What of `worn` there is, with one of each place, and a color and hair.
     pub fn settle(&self, worn: Vec<String>) -> Vec<String> {
         let mut taken = std::collections::BTreeSet::new();
         let mut on: Vec<_> = (self.wardrobe.iter())
             .filter(|i| worn.contains(&i.id))
             .filter(|i| i.place().is_none_or(|p| taken.insert(p)))
             .collect();
-        if !taken.contains("hair") {
-            on.extend(self.wardrobe.iter().find(|i| i.kind == Sort::Hair))
+        for (place, kind) in [("color", Sort::Color), ("hair", Sort::Hair)] {
+            if !taken.contains(place) {
+                on.extend(self.wardrobe.iter().find(|i| i.kind == kind))
+            }
         }
         on.into_iter().map(|i| i.id.clone()).collect()
     }

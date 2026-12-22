@@ -34,6 +34,9 @@ const ACROSS: usize = 4;
 const GAP: f32 = 10.;
 const TILE: f32 = (VIEW[2] - (ACROSS - 1) as f32 * GAP) / ACROSS as f32;
 const NAME: f32 = 22.;
+/// Colors are smaller, and have no names.
+const SWATCHES: usize = 8;
+const SWATCH: f32 = (VIEW[2] - (SWATCHES - 1) as f32 * GAP) / SWATCHES as f32;
 const BETWEEN: f32 = 10.;
 const TROUBLE: f32 = 18.;
 const RADIUS: f32 = 14.;
@@ -93,11 +96,21 @@ struct Tile {
     /// How many clothes of an outfit are on.
     count: usize,
     picture: Option<String>,
+    swatch: Option<[f64; 4]>,
 }
 impl Shelf {
+    /// How many go side by side, how large they are, and how far apart their
+    /// rows are.
+    fn grid(&self) -> (usize, f32, f32) {
+        if self.tiles.iter().any(|t| t.swatch.is_some()) {
+            (SWATCHES, SWATCH, SWATCH + GAP)
+        } else {
+            (ACROSS, TILE, TILE + NAME)
+        }
+    }
     fn height(&self) -> f32 {
-        let rows = self.tiles.len().div_ceil(ACROSS) as f32;
-        TITLE + rows * (TILE + NAME) + BETWEEN
+        let (across, _, row) = self.grid();
+        TITLE + self.tiles.len().div_ceil(across) as f32 * row + BETWEEN
     }
 }
 impl State {
@@ -121,6 +134,7 @@ impl State {
                 on: Arc::ptr_eq(a, chosen),
                 count: 0,
                 picture: self.album.of(a, &Shot::Avatar),
+                swatch: None,
             });
             let add = Tile {
                 act: Act::Add,
@@ -128,6 +142,7 @@ impl State {
                 on: false,
                 count: 0,
                 picture: None,
+                swatch: None,
             };
             all.push(Shelf {
                 name: "Avatars",
@@ -135,6 +150,7 @@ impl State {
             })
         }
         for (name, kind) in [
+            ("Colors", Sort::Color),
             ("Hair", Sort::Hair),
             ("Clothes", Sort::Clothes),
             ("Accessories", Sort::Accessory),
@@ -149,6 +165,7 @@ impl State {
                         on: count > 0,
                         count,
                         picture: self.album.of(chosen, &Shot::Outfit(i)),
+                        swatch: None,
                     }
                 });
                 all.push(Shelf {
@@ -165,6 +182,7 @@ impl State {
                 on: worn.contains(&item.id),
                 count: 0,
                 picture: self.album.of(chosen, &Shot::Item(i)),
+                swatch: (item.swatch).map(|[r, g, b]| [r, g, b, 1.].map(f64::from)),
             });
             all.push(Shelf {
                 name,
@@ -179,6 +197,7 @@ impl State {
                 on: closet.expression.as_ref() == Some(&e.id),
                 count: 0,
                 picture: self.album.of(chosen, &Shot::Expression(i)),
+                swatch: None,
             });
             all.push(Shelf {
                 name: "Expressions",
@@ -352,6 +371,10 @@ pub fn card(c: &mut Canvas, s: &State, x: f32) {
         Btn::Open(Panel::Dressing),
     )
 }
+/// A little larger on all sides.
+fn grown([x, y, w, h]: Rect, by: f32) -> Rect {
+    [x - by, y - by, w + 2. * by, h + 2. * by]
+}
 /// What of `r` is in view, if any is.
 fn seen([x, y, w, h]: Rect) -> Option<Rect> {
     let (top, bottom) = (y.max(VIEW[1]), (y + h).min(VIEW[1] + VIEW[3]));
@@ -389,17 +412,27 @@ pub fn draw(d: &Desktop, a: f32) -> Spec {
                 }
             }
         }
+        let (across, size, row) = shelf.grid();
         for (i, tile) in shelf.tiles.iter().enumerate() {
             let on = tile.on;
             let r = [
-                x + (i % ACROSS) as f32 * (TILE + GAP),
-                top + TITLE + (i / ACROSS) as f32 * (TILE + NAME),
-                TILE,
-                TILE,
+                x + (i % across) as f32 * (size + GAP),
+                top + TITLE + (i / across) as f32 * row,
+                size,
+                size,
             ];
-            let Some(shown) = seen([r[0], r[1], TILE, TILE + NAME]) else {
+            let named = if tile.swatch.is_some() { 0. } else { NAME };
+            let Some(shown) = seen([r[0], r[1], size, size + named]) else {
                 continue;
             };
+            if let Some(color) = tile.swatch {
+                c.fill(r, RADIUS, color);
+                if on {
+                    c.outline(grown(r, 3.), RADIUS + 3., 2., WHITE)
+                }
+                c.hit(shown, RADIUS, Btn::Dress(tile.act));
+                continue;
+            }
             c.fill(r, RADIUS, if on { ON } else { HI });
             if let Some(picture) = &tile.picture {
                 c.art(r, RADIUS, picture, 1.);

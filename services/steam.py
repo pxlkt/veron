@@ -181,7 +181,10 @@ class Steam:
         self.emit = emit
         home = Path(home or Path.home())
         self.pid = home / ".steam/steam.pid"
+        # Debian's is in a folder of its own, and links to it from ~/.steam.
         self.root = home / ".local/share/Steam"
+        if not self.root.is_dir() and (home / ".steam/steam").is_dir():
+            self.root = (home / ".steam/steam").resolve()
         data = data or os.environ.get("XDG_DATA_HOME") or home / ".local/share"
         self.saves = Path(data) / "veron/saves"
         self.log = self.root / "logs/cloud_log.txt"

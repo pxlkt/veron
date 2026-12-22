@@ -8,7 +8,8 @@ import type { Model } from "./model.ts";
 
 /** The files of an avatar, by name, each with the SHA-256 of what is in it. */
 export type Parts = Record<string, string>;
-/** How someone looks. Without any of it they are a grey Tworpian. */
+/** How someone looks. Without an avatar they are a Tworpian, and without
+ *  anything a grey one. */
 export interface Look {
   parts: Parts;
   worn: string[];
@@ -98,11 +99,13 @@ export class Avatar {
     const all = Object.entries(parts).map((part) => part.join(" "));
     this.id = all.sort().join();
   }
-  /** What everyone is who has chosen nothing. It is never sent. */
-  static readonly tworpian = new Avatar("", read(JSON.stringify(tworpian)), {}, async () => {
-    const body = await fetch(new URL("../../../assets/avatars/tworpian/body.glb", import.meta.url));
-    if (!body.ok) throw new Error("the Tworpian did not load");
-    return new Uint8Array(await body.arrayBuffer());
+  /** What everyone is who has chosen nothing, in any of its colors. It is never
+   *  sent. */
+  static readonly tworpian = new Avatar("", read(JSON.stringify(tworpian)), {}, async (name) => {
+    const model = name.replace(/\.glb$/, "");
+    const file = await fetch(new URL(`../../../assets/avatars/tworpian/${model}.glb`, import.meta.url));
+    if (!file.ok) throw new Error(`the Tworpian's ${model} did not load`);
+    return new Uint8Array(await file.arrayBuffer());
   });
   /** From the files of a folder. */
   static async open(files: File[]): Promise<Avatar> {

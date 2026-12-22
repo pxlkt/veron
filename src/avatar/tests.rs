@@ -33,6 +33,7 @@ pub fn fox() -> Avatar {
     let one = Avatar::tworpian();
     let mut folder = one.folder.clone();
     folder.name = "Fox".into();
+    folder.wardrobe.clear();
     let json = Bytes::from(serde_json::to_vec(&folder).unwrap());
     let body = one.get(&folder.model).unwrap();
     let got = HashMap::from([(FILE.to_string(), json), (folder.model.clone(), body)]);

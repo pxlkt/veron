@@ -167,7 +167,9 @@ impl Album {
     pub fn stock(&mut self, gpu: Option<&Arc<Gpu>>, avatars: &[Arc<Avatar>], chosen: &Arc<Avatar>) {
         let folder = &chosen.folder;
         let own = (0..folder.outfits().len()).map(Shot::Outfit);
-        let own = own.chain((0..folder.wardrobe.len()).map(Shot::Item));
+        // Colors have swatches.
+        let items = (0..folder.wardrobe.len()).filter(|i| folder.wardrobe[*i].kind != Sort::Color);
+        let own = own.chain(items.map(Shot::Item));
         let own = own.chain((0..folder.face.expressions.len()).map(Shot::Expression));
         let all = avatars.iter().map(|a| (a, Shot::Avatar));
         for (avatar, shot) in all.chain(own.map(|s| (chosen, s))) {

@@ -53,6 +53,14 @@ export class Shapes {
       }
     }
   }
+  /** Its triangles: where their corners are, and the bone they go with. */
+  *surface(): Generator<{ material: string; corners: THREE.Vector3[]; bone: number }> {
+    for (const [material, all] of this.triangles)
+      for (let i = 0; i < all.length; i += 3) {
+        const three = all.slice(i, i + 3);
+        yield { material, corners: three.map((c) => new THREE.Vector3(...c.at)), bone: three[0]!.bone };
+      }
+  }
   materials(): string[] {
     return [...this.triangles.keys()].sort();
   }

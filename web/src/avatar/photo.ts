@@ -130,7 +130,8 @@ export class Album {
     const { wardrobe, face } = chosen.folder;
     const own: Shot[] = [
       ...outfits(chosen.folder).map((_, Outfit) => ({ Outfit })),
-      ...wardrobe.map((_, Item) => ({ Item })),
+      // Colors have swatches.
+      ...wardrobe.flatMap(({ kind }, Item) => (kind === "color" ? [] : [{ Item }])),
       ...face.expressions.map((_, Expression) => ({ Expression })),
     ];
     for (const avatar of avatars) this.want(avatar, "Avatar");

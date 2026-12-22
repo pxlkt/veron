@@ -11,7 +11,7 @@ import { Tween } from "../anim.ts";
 import { type Matrix, type Pair, Pose, clamp, wrap } from "../geom.ts";
 import { Glide } from "../input.ts";
 import type { Desktop, Spec } from "../mod.ts";
-import { Canvas, DIM, GLASS, HI, ON, type Rect, UNIT, WHITE, place } from "./canvas.ts";
+import { Canvas, type Color, DIM, GLASS, HI, ON, type Rect, UNIT, WHITE, place } from "./canvas.ts";
 import * as lobby from "./lobby.ts";
 import type { Panel } from "./mod.ts";
 import * as theater from "./theater.ts";
@@ -35,6 +35,9 @@ const ACROSS = 4;
 const GAP = 10;
 const TILE = (VIEW[2] - (ACROSS - 1) * GAP) / ACROSS;
 const NAME = 22;
+/** Colors are smaller, and have no names. */
+const SWATCHES = 8;
+const SWATCH = (VIEW[2] - (SWATCHES - 1) * GAP) / SWATCHES;
 const BETWEEN = 10;
 const TROUBLE = 18;
 const RADIUS = 14;
@@ -69,15 +72,23 @@ interface Tile {
   /** How many clothes of an outfit are on. */
   count: number;
   picture: string | null;
+  swatch?: Color;
 }
 /** A category of the list. */
 interface Shelf {
   name: string;
   tiles: Tile[];
 }
-const heightOf = ({ tiles }: Shelf) =>
-  TITLE + Math.ceil(tiles.length / ACROSS) * (TILE + NAME) + BETWEEN;
+/** How many go side by side, how large they are, and how far apart their rows
+ *  are. */
+const gridOf = ({ tiles }: Shelf): [number, number, number] =>
+  tiles.some((t) => t.swatch) ? [SWATCHES, SWATCH, SWATCH + GAP] : [ACROSS, TILE, TILE + NAME];
+const heightOf = (shelf: Shelf) => {
+  const [across, , row] = gridOf(shelf);
+  return TITLE + Math.ceil(shelf.tiles.length / across) * row + BETWEEN;
+};
 const KINDS: [string, Sort][] = [
+  ["Colors", "color"],
   ["Hair", "hair"],
   ["Clothes", "clothes"],
   ["Accessories", "accessory"],
@@ -137,7 +148,9 @@ export class State {
       for (const [i, item] of folder.wardrobe.entries()) {
         if (item.kind !== kind || (item.outfit ?? null) !== inside) continue;
         const picture = album.of(chosen, { Item: i });
-        tiles.push({ act: { Item: i }, name: item.name, on: worn.includes(item.id), count: 0, picture });
+        const swatch: Color | undefined = item.swatch && [...item.swatch, 1];
+        const on = worn.includes(item.id);
+        tiles.push({ act: { Item: i }, name: item.name, on, count: 0, picture, swatch });
       }
       all.push({ name, tiles });
     }
@@ -275,6 +288,8 @@ export function card(c: Canvas, s: State, x: number): void {
   const [left, y, wide, high] = BUTTON;
   c.button([x + left, y, wide, high], { Text: "Dressing Room" }, { Open: "Dressing" });
 }
+/** A little larger on all sides. */
+const grown = ([x, y, w, h]: Rect, by: number): Rect => [x - by, y - by, w + 2 * by, h + 2 * by];
 /** What of `r` is in view, if any is. */
 function seen([x, y, w, h]: Rect): Rect | null {
   const [top, bottom] = [Math.max(y, VIEW[1]), Math.min(y + h, VIEW[1] + VIEW[3])];
@@ -308,15 +323,22 @@ export function draw(d: Desktop, a: number): Spec {
         c.hit(shown, 8, { Dress: act });
       }
     }
-    for (const [i, { act, name, on, count, picture }] of shelf.tiles.entries()) {
+    const [across, size, row] = gridOf(shelf);
+    for (const [i, { act, name, on, count, picture, swatch }] of shelf.tiles.entries()) {
       const r: Rect = [
-        x + (i % ACROSS) * (TILE + GAP),
-        top + TITLE + Math.floor(i / ACROSS) * (TILE + NAME),
-        TILE,
-        TILE,
+        x + (i % across) * (size + GAP),
+        top + TITLE + Math.floor(i / across) * row,
+        size,
+        size,
       ];
-      const shown = seen([r[0], r[1], TILE, TILE + NAME]);
+      const shown = seen([r[0], r[1], size, size + (swatch ? 0 : NAME)]);
       if (!shown) continue;
+      if (swatch) {
+        c.fill(r, RADIUS, swatch);
+        if (on) c.outline(grown(r, 3), RADIUS + 3, 2, WHITE);
+        c.hit(shown, RADIUS, { Dress: act });
+        continue;
+      }
       c.fill(r, RADIUS, on ? ON : HI);
       if (picture) c.art(r, RADIUS, picture, 1);
       if (act === "Add") c.glyph("Plus", r, 32, "Bright");

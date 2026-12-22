@@ -538,7 +538,7 @@ pub fn update(r: &mut Registry, since: f32) {
     }
 }
 /// Everyone has a picture of how they look now, or as they looked until there
-/// is one. Tworpians all look the same, and have the placeholder.
+/// is one.
 fn portray(m: &mut State, dressing: &mut dressing::State, gpu: Option<&Arc<Gpu>>) {
     let closet = &dressing.closet;
     let own = (m.link.own(), (closet.avatar().clone(), closet.worn()));
@@ -554,10 +554,6 @@ fn portray(m: &mut State, dressing: &mut dressing::State, gpu: Option<&Arc<Gpu>>
         }
     }
     for (id, (avatar, worn)) in others.chain([own]) {
-        if avatar.parts.is_empty() {
-            m.portraits.remove(&id);
-            continue;
-        }
         let shot = Shot::Portrait(worn);
         dressing.album.want(gpu, &avatar, &shot);
         if let Some(path) = dressing.album.of(&avatar, &shot) {

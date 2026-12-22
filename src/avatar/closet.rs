@@ -189,7 +189,8 @@ impl Closet {
             return;
         }
         self.tried.insert(avatar.key.clone(), worn);
-        if self.avatar().key.is_empty() {
+        let plain = self.avatar().key.is_empty() && self.worn() == self.avatar().folder.outfit();
+        if plain {
             self.lent = Some(avatar.key.clone())
         }
         self.avatars.push(avatar)
@@ -230,9 +231,6 @@ impl Closet {
     }
     /// One of theirs, with what it has on.
     pub fn look_of(&self, avatar: &Avatar) -> Look {
-        if avatar.parts.is_empty() {
-            return Look::default();
-        }
         Look {
             parts: avatar.parts.clone(),
             worn: self.on(avatar),
@@ -368,6 +366,7 @@ mod tests {
         assert_eq!(c.avatars.len(), 2);
         assert!(c.troubles.len() == 1 && c.troubles[0].starts_with("broken: "));
         assert!(c.avatar().key.is_empty() && c.shown().parts.is_empty());
+        assert_eq!(c.shown().worn, ["grey"]);
         c.choose(1);
         assert_eq!(c.worn(), ["short"]);
         c.toggle(0);

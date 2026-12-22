@@ -7,6 +7,7 @@ set -eu
 unset LD_PRELOAD LD_LIBRARY_PATH
 here=$(dirname "$(readlink -f "$0")")
 systemctl --user start veron.service
+# In a checkout, or as it is installed.
 veron=$here/../target/release/veron
-[ -x "$veron" ] || veron=veron
+[ -x "$veron" ] || veron=$here/../../../bin/veron
 exec "$veron" --attach

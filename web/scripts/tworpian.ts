@@ -1,8 +1,9 @@
-//! Makes assets/avatars/tworpian, the grey Tworpian that everyone without an
-//! avatar is: `bun scripts/tworpian.ts`. The shape is DEFAULT_DESIGN of the
-//! Tworpians project. docs/AVATARS.md says what the folder is.
+//! Makes assets/avatars/tworpian, which everyone without an avatar is, with its
+//! colors and accessories: `bun scripts/tworpian.ts`. It is grey until they
+//! choose. The shape is DEFAULT_DESIGN of the Tworpians project. docs/AVATARS.md says what the folder is.
 import { mkdir } from "node:fs/promises";
 import * as THREE from "three";
+import { ACCESSORIES, MATERIALS } from "./accessories.ts";
 import { type Bone, Shapes, type Triple, flat, round } from "./glb.ts";
 
 const SCALE = 0.169;
@@ -14,10 +15,38 @@ const ARMS = { length: 1.65, width: 0.42, depth: 0.16, shoulder: 0.75 };
  *  meters. */
 const SEES: [number, number] = [0.02, 0.09];
 
+/** The body, and the head with the arms. The first is what they have until they
+ *  choose, and most are of someone in the Tworpians project. */
+const COLORS: [string, string, number, number][] = [
+  ["grey", "Grey", 0x9e9e9e, 0xb3b3b3],
+  ["cream", "Cream", 0xf0e4cf, 0xfaf2e4],
+  ["coral", "Coral", 0xffa3a0, 0xffc5c1],
+  ["peach", "Peach", 0xffb48a, 0xffcfb0],
+  ["yellow", "Yellow", 0xffd36e, 0xffe39c],
+  ["lime", "Lime", 0xd3e88a, 0xe5f3b0],
+  ["matcha", "Matcha", 0xb9d6a2, 0xd2e7c0],
+  ["mint", "Mint", 0x8ff0c4, 0xb4f7dc],
+  ["sky", "Sky", 0x8fdcf7, 0xa6e6fd],
+  ["periwinkle", "Periwinkle", 0xa3b4ff, 0xc2cdff],
+  ["blue", "Blue", 0x3f59b5, 0x566dbe],
+  ["lilac", "Lilac", 0xc3a6ff, 0xd9c8ff],
+  ["purple", "Purple", 0x7a55b8, 0x8d6bc4],
+  ["pink", "Pink", 0xff78b4, 0xff9fcb],
+  ["cocoa", "Cocoa", 0xb58a70, 0xcaa68f],
+  ["midnight", "Midnight", 0x1c2335, 0x262f46],
+];
+const rgb = (hex: number) => [16, 8, 0].map((by) => round(((hex >> by) & 255) / 255)) as Triple;
 /** The body's facets are a touch lighter or darker by the way they face. */
-const facet = (i: number) => 0.62 * (1 + 0.12 * Math.sin(((i + 0.5) / BODY.sides) * 2 * Math.PI));
-const GREYS: Record<string, number> = { Skin: 0.7, Eyes: 0.02 };
-for (let i = 0; i < BODY.sides; i++) GREYS[`Side ${i + 1}`] = facet(i);
+const facet = (i: number) => 1 + 0.12 * Math.sin(((i + 0.5) / BODY.sides) * 2 * Math.PI);
+const looksOf = (body: number, head: number) => ({
+  Skin: { color: rgb(head) },
+  ...Object.fromEntries(
+    Array.from({ length: BODY.sides }, (_, i) => {
+      const color = rgb(body).map((v) => round(Math.min(v * facet(i), 1)));
+      return [`Side ${i + 1}`, { color }];
+    }),
+  ),
+});
 
 const scaled = (...v: number[]) => v.map((v) => round(v * SCALE)) as Triple;
 
@@ -72,6 +101,52 @@ for (const [side, bone] of [[1, 2], [-1, 5]] as const) {
   }
 }
 
+/** Small gold dots all over them but the eyes, about this far apart, in
+ *  meters. */
+function glitter(): Shapes {
+  const [apart, wide, lift] = [0.056, 0.0046, 0.0008];
+  const out = new Shapes(bones);
+  const eyes: THREE.Vector3[] = [];
+  const skin: { corners: THREE.Vector3[]; bone: number; upTo: number }[] = [];
+  let all = 0;
+  for (const { material, corners, bone } of shapes.surface()) {
+    if (material === "Eyes") {
+      eyes.push(...corners);
+      continue;
+    }
+    all += new THREE.Triangle(...(corners as [THREE.Vector3, THREE.Vector3, THREE.Vector3])).getArea();
+    skin.push({ corners, bone, upTo: all });
+  }
+  // The same ones every time.
+  let seed = 3;
+  const chance = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+  const dots: THREE.Vector3[] = [];
+  for (let i = 0; i < 6000; i++) {
+    const at = chance() * all;
+    const { corners, bone } = skin.find((t) => t.upTo >= at)!;
+    const [a, b, c] = corners as [THREE.Vector3, THREE.Vector3, THREE.Vector3];
+    let [u, v] = [chance(), chance()];
+    if (u + v > 1) [u, v] = [1 - u, 1 - v];
+    const p = a.clone().addScaledVector(b.clone().sub(a), u).addScaledVector(c.clone().sub(a), v);
+    if (dots.some((d) => d.distanceTo(p) < apart) || eyes.some((e) => e.distanceTo(p) < 2 * wide)) continue;
+    dots.push(p.clone());
+    const normal = b.clone().sub(a).cross(c.clone().sub(a)).normalize();
+    const dot = new THREE.CircleGeometry(wide, 8);
+    dot.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 0, 1), normal));
+    p.addScaledVector(normal, lift).sub(new THREE.Vector3(...bones[bone]!.at));
+    out.add(dot.translate(...p.toArray()), bone, "Glitter");
+  }
+  return out;
+}
+const worn = [
+  ...ACCESSORIES.map(({ shapes, ...item }) => {
+    const all = new Shapes(bones, HEAD.radius * SCALE);
+    for (const [material, shape] of shapes) all.add(shape, 1, material);
+    return { ...item, all };
+  }),
+  { id: "glitter", name: "Glitter", all: glitter() },
+];
+
 const [, hy, hz] = bones[1]!.at;
 const arm = (name: string) => ({
   upper_arm: `${name} Upper Arm`,
@@ -84,9 +159,33 @@ const avatar = {
   model: "body.glb",
   eyes: [0, round(hy + SEES[0]), round(hz + SEES[1])],
   skeleton: { chest: "Body", head: "Head", left: arm("Left"), right: arm("Right") },
-  looks: Object.fromEntries(shapes.materials().map((m) => [m, { color: [0, 0, 0].map(() => round(GREYS[m]!)) }])),
+  looks: { Eyes: { color: [0.02, 0.02, 0.02] }, ...looksOf(COLORS[0]![2], COLORS[0]![3]) },
+  wardrobe: [
+    ...COLORS.map(([id, name, body, head]) => ({
+      id,
+      name,
+      kind: "color",
+      swatch: rgb(body),
+      looks: looksOf(body, head),
+    })),
+    ...worn.map(({ all, id, name, ...slot }) => ({
+      id,
+      name,
+      kind: "accessory",
+      ...slot,
+      model: `${id}.glb`,
+      looks: Object.fromEntries(
+        all.materials().map((m) => {
+          const [color, look = "plain"] = MATERIALS[m]!;
+          // Some are open, and seen from inside.
+          return [m, { color: rgb(color), look, thin: true }];
+        }),
+      ),
+    })),
+  ],
 };
 const folder = new URL("../../assets/avatars/tworpian/", import.meta.url);
 await mkdir(folder, { recursive: true });
 await Bun.write(new URL("body.glb", folder), shapes.file("Tworpian"));
+for (const { id, name, all } of worn) await Bun.write(new URL(`${id}.glb`, folder), all.file(name));
 await Bun.write(new URL("avatar.json", folder), `${JSON.stringify(avatar, null, 2)}\n`);

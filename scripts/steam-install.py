@@ -6,7 +6,8 @@ veron runs on its own, as a service of the desktop session. SteamVR sees a
 scene application, like a game, that comes and goes while the service runs.
 
 - systemd: writes veron.service, from scripts/veron.service, to the user's
-  units. A package has its own, so then an earlier one here is removed. It
+  units. A package of the system's has its own, so then an earlier one here is
+  removed. It
   is neither enabled nor started: the library entry starts it.
 - SteamVR: writes a .vrmanifest for scripts/steam-launch.sh as a scene
   application, with its pictures from assets/steam, and adds it to SteamVR's
@@ -40,10 +41,15 @@ from pathlib import Path
 APP_KEY = "pxl.veron"
 NAME = "veron"
 REPO = Path(__file__).resolve().parent.parent
-BINARY = REPO / "target/release/veron"
+# Installed, this is share/veron, and the program is in bin beside share.
+PREFIX = REPO.parent.parent
+BINARY = next((p for p in (REPO / "target/release/veron", PREFIX / "bin/veron") if p.exists()), None)
+PACKAGED = (PREFIX / "lib/systemd/user/veron.service").exists()
 LAUNCH = REPO / "scripts" / "steam-launch.sh"
 ART = REPO / "assets" / "steam"
-STEAM = Path.home() / ".local/share/Steam"
+# Debian's Steam is in a folder of its own, and links to it from here.
+STEAM = next((p for p in (Path.home() / ".local/share/Steam", Path.home() / ".steam/steam") if (p / "config").is_dir()),
+             Path.home() / ".local/share/Steam").resolve()
 CONFIG = STEAM / "config"
 UNITS = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "systemd/user"
 DATA = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local/share")) / "veron"
@@ -197,7 +203,7 @@ def main() -> None:
         sys.exit(f"no Steam in {STEAM}; install SteamVR and open Steam once first")
     if shortcut and running("steam"):
         sys.exit("Steam is running; quit it first, it rewrites its shortcuts on exit")
-    service(wanted and BINARY.exists())
+    service(wanted and BINARY is not None and not PACKAGED)
     steamvr(wanted)
     if shortcut:
         steam(wanted)

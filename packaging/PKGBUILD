@@ -14,6 +14,7 @@ install=veron.install
 
 build() {
   cd "$startdir/.."
+  . packaging/env.sh
   export CARGO_TARGET_DIR="$srcdir/target"
   cargo build --release --locked
   # What a lobby's host serves to those who join in a browser.
@@ -25,22 +26,8 @@ build() {
 
 package() {
   cd "$startdir/.."
-  local share="$pkgdir/usr/share/veron"
-  install -Dm755 "$srcdir/target/release/veron" "$pkgdir/usr/bin/veron"
-  install -Dm644 -t "$share/actions" actions/*.json
-  install -Dm644 -t "$share/assets" assets/{gsf,gsc,gsc-italic}.woff2 assets/haptics.json
-  install -Dm644 -t "$share/assets/steam" assets/steam/*.png
-  install -Dm644 -t "$share/services" services/{audio,capture,desktop,discord,media,microphones,notices,pictures,portal,sharing,steam,t3}.py \
-    services/cinema.conf services/room.wav
-  install -dm755 "$share/web"
-  cp -r --no-preserve=ownership web/dist "$share/web/dist"
-  install -Dm755 -t "$share/scripts" scripts/steam-install.py scripts/portal.py scripts/speech.py scripts/steam-launch.sh
+  packaging/files.sh "$srcdir/target/release/veron" "$pkgdir/usr"
   install -dm755 "$pkgdir/usr/lib/systemd/user"
   sed 's|@VERON@|/usr/bin/veron|' scripts/veron.service >"$pkgdir/usr/lib/systemd/user/veron.service"
   chmod 644 "$pkgdir/usr/lib/systemd/user/veron.service"
-  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/veron/LICENSE"
-  install -Dm644 assets/gsf-OFL.txt "$pkgdir/usr/share/licenses/veron/GoogleSansFlex-OFL.txt"
-  install -Dm644 assets/gsc-OFL.txt "$pkgdir/usr/share/licenses/veron/GoogleSansCode-OFL.txt"
-  install -Dm644 assets/icons/material/LICENSE "$pkgdir/usr/share/licenses/veron/MaterialSymbols-Apache.txt"
-  install -Dm644 assets/icons/lucide/LICENSE "$pkgdir/usr/share/licenses/veron/Lucide-ISC.txt"
 }

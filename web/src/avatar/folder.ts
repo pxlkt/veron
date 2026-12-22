@@ -82,11 +82,13 @@ export interface Capsule {
   to: Point;
   radius: number;
 }
-export type Sort = "hair" | "clothes" | "accessory" | "toggle";
+export type Sort = "color" | "hair" | "clothes" | "accessory" | "toggle";
 export interface Item {
   id: string;
   name: string;
   kind: Sort;
+  /** What a color looks like in the list, which has no picture of it. */
+  swatch?: Point;
   /** The outfit it belongs to, by its name. */
   outfit?: string;
   on: boolean;
@@ -212,8 +214,10 @@ export const without = (folder: Folder, worn: string[], outfit: string): string[
     worn.filter((id) => !folder.wardrobe.some((i) => i.id === id && isOf(i, outfit))),
   );
 /** Items that share this take each other's place. */
-const place = (i: Item) => (i.kind === "hair" ? "hair" : (i.slot ?? null));
-/** What of `worn` there is, with one of each place, and hair. */
+const place = (i: Item) => (ALWAYS.includes(i.kind) ? i.kind : (i.slot ?? null));
+/** Of each of these one is always on, if there are any. */
+const ALWAYS: Sort[] = ["color", "hair"];
+/** What of `worn` there is, with one of each place, and a color and hair. */
 export function settle({ wardrobe }: Folder, worn: string[]): string[] {
   const taken = new Set<string>();
   const on = wardrobe.filter((i) => {
@@ -222,8 +226,10 @@ export function settle({ wardrobe }: Folder, worn: string[]): string[] {
     if (at !== null) taken.add(at);
     return true;
   });
-  const hair = wardrobe.find((i) => i.kind === "hair");
-  if (!taken.has("hair") && hair) on.push(hair);
+  for (const kind of ALWAYS) {
+    const first = wardrobe.find((i) => i.kind === kind);
+    if (!taken.has(kind) && first) on.push(first);
+  }
   return on.map((i) => i.id);
 }
 /** What is on at first. */

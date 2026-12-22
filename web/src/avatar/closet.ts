@@ -2,7 +2,7 @@
 //! the Tworpian, those a guest has opened, for as long as the page is, and
 //! those the lobby's host has sent, for as long as the lobby is.
 import { change, outfit, outfits, settle, toggle, without } from "./folder.ts";
-import { Avatar, type Fetch, type Look, PLAIN } from "./mod.ts";
+import { Avatar, type Fetch, type Look } from "./mod.ts";
 
 /** How many avatars a host can send, and what their keys begin with. */
 const LENT = 8;
@@ -48,7 +48,8 @@ export class Closet {
       if (this.avatars.some((a) => a.key === avatar.key)) return;
       this.kept.set(avatar.key, worn);
       this.avatars.push(avatar);
-      if (this.avatar === Avatar.tworpian) this.choose(this.avatars.length - 1);
+      const plain = `${this.worn()}` === `${outfit(this.avatar.folder)}`;
+      if (this.avatar === Avatar.tworpian && plain) this.choose(this.avatars.length - 1);
     } finally {
       if (this.lobby === lobby) this.sent--;
     }
@@ -69,9 +70,11 @@ export class Closet {
   /** The same, as others are told. */
   shown(): Look {
     const { parts } = this.avatar;
-    const { expression } = this;
-    if (!Object.keys(parts).length) return { ...PLAIN, expression };
-    return { parts, worn: this.worn(), expression };
+    return { parts, worn: this.worn(), expression: this.expression };
+  }
+  /** Have the Tworpian wear what it did the last time. */
+  recall(worn: unknown): void {
+    if (Array.isArray(worn)) this.kept.set(Avatar.tworpian.key, worn.filter((id) => typeof id === "string"));
   }
   choose(i: number): void {
     const avatar = this.avatars[i];
