@@ -129,9 +129,9 @@ fn ground() -> Ground {
     walls.push(around([DIVIDER, FRONT - 0.17], [0.24, 0.28]));
     walls.extend(interior::walls());
     Ground {
-        floors: vec![([[-9.; 2], [9., 12.]], FLOOR)],
+        floors: vec![Floor::new([[-9.; 2], [9., 12.]], FLOOR)],
         walls,
-        round: None,
+        water: None,
     }
 }
 #[cfg(test)]

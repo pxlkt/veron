@@ -48,6 +48,8 @@ const CIRCLE = 40;
 const UNDER = 8;
 const COMES = 0.4;
 const GOES = 0.3;
+/** Nobody gets this far between two of their messages. */
+const GONE = 1.5;
 /** Where others are comes many times a second, but less often than a frame:
  *  they get there this much of the way each second. Bars follow a voice
  *  faster. */
@@ -121,7 +123,10 @@ export class Person {
   /** They are here now, sitting or standing like this, and speak this loud if
    *  they do. */
   update(now: number, since: number, body: Body, stance: Stance, level: number | null): void {
-    const k = 1 - Math.exp(-since * EASE);
+    const [was, is] = [this.body.head, body.head];
+    // Who is somewhere else all of a sudden did not go there.
+    const gone = was && is && Math.hypot(...is.map((row, i) => row[3] - was[i]![3])) > GONE;
+    const k = gone ? 1 : 1 - Math.exp(-since * EASE);
     const toward = (from: Matrix | null, to: Matrix | null) =>
       from && to ? Pose(Pose(from).blend(to, k)).squared() : to;
     this.body = {

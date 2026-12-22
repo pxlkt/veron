@@ -30,6 +30,8 @@ export interface Room {
   frame: Matrix;
   /** How dark it has gone while the seat is changed. */
   blink: number;
+  /** How much of all color has gone, once they fell out of it. */
+  drained: number;
 }
 /** `Glow` in src/ui/shell/theater.rs: where the screen's light lands on the
  *  panorama. */

@@ -41,7 +41,7 @@ import {
 import type { Facing } from "../layout.ts";
 import { type Desktop, type Sample, type Spec, scrolls, touch } from "../mod.ts";
 import { type Registry, placement } from "../registry.ts";
-import { RUN, STANDS, Walk, floorAt, push, pushed } from "../walk.ts";
+import { RUN, STANDS, Walk, push, pushed, under } from "../walk.ts";
 import {
   BUTTON_RADIUS,
   Canvas,
@@ -116,6 +116,15 @@ const TUCK = 0.08;
  *  the room is swapped. */
 const BLINK = 0.36;
 const SHUT = 0.4;
+/** Who falls into the water sees all color drain away, for as long as this.
+ *  Then a word comes up before them, over so long, and in the end they are back
+ *  in their seat. */
+const DRAIN = 0.5;
+const WORD: Pair = [0.45, 0.35];
+const LIES = 3.2;
+/** The word's strip in mockup pixels, and how far from them it hangs. */
+const STRIP: Pair = [2600, 330];
+const AWAY = 2.6;
 /** Who walks into another part of a room has the film follow them there: it
  *  goes dark on one screen and comes on on the other. */
 const CARRY = 0.6;
@@ -168,7 +177,10 @@ interface Seated {
   head: Point;
   walk: Walk | null;
   left: boolean;
+  /** Where the word hangs that they have before them once they fell. */
+  word: Matrix | null;
 }
+const taking = (seat: number, head: Point): Seated => ({ seat, head, walk: null, left: false, word: null });
 export interface Mini {
   id: number;
   /** The size it has on the desktop, which it gets back. */
@@ -194,8 +206,8 @@ export class Theater {
   /** The seat taken in the room, the one before it, and the blink between
    *  them, 0 to 1. */
   seat: [Seated, Seated] = [
-    { seat: planOf("Cinema").home, head: [0, 0, 0], walk: null, left: false },
-    { seat: planOf("Cinema").home, head: [0, 0, 0], walk: null, left: false },
+    taking(planOf("Cinema").home, [0, 0, 0]),
+    taking(planOf("Cinema").home, [0, 0, 0]),
   ];
   blink = Tween.at(1);
   /** The part of the room the film is on in and the one it was on in before,
@@ -249,10 +261,12 @@ export class Theater {
     if (!taken) return null;
     if (!stands || !head) return { Seated: taken.rest };
     const [x, , z] = Pose(seatFrame(this.room, seat)).apply(Pose(head).origin());
-    const floor = taken.eye[1] - floorAt(planOf(this.room).ground, [x, z]);
+    const below = under(planOf(this.room).ground, [x, z]);
     // Their feet come along, drawn up a little.
-    const up = jumps ? STANDS - TUCK - head[1][3] : floor;
-    return { Standing: { floor: Math.min(floor, up) } };
+    const up = STANDS - TUCK - head[1][3];
+    if (below === null) return { Standing: { floor: up } };
+    const floor = taken.eye[1] - below;
+    return { Standing: { floor: jumps ? Math.min(floor, up) : floor } };
   }
   /** Only watching: in theater with the taskbar away. */
   watching(): boolean {
@@ -278,10 +292,11 @@ export class Theater {
       amount,
       frame: Pose(stands.upright()).then(Pose(viewer).inverse()),
       blink,
+      drained: this.fallen(now, 0, DRAIN),
     };
   }
   /** The seat the room is seen from, and how dark it is in between two. */
-  private seated(now: number): [Seated, number] {
+  seated(now: number): [Seated, number] {
     const t = this.blink.value(now);
     return t < SHUT ? [this.seat[1], t / SHUT] : [this.seat[0], (1 - t) / (1 - SHUT)];
   }
@@ -293,9 +308,31 @@ export class Theater {
     const was = before.head.map((v) => v * aside) as Point;
     this.aside = Tween.at(1);
     this.seat = [
-      { seat, head, walk: null, left: false },
+      taking(seat, head),
       { ...before, head: was },
     ];
+  }
+  /** How far whoever fell into the water has got with something that begins and
+   *  takes this many seconds, from 0 to 1. */
+  fallen(now: number, begins: number, takes: number): number {
+    const fell = this.seated(now)[0].walk?.fell ?? null;
+    return fell === null ? 0 : ease("InOut", clamp((fell - begins) / takes, 0, 1));
+  }
+  /** Whoever has lain in the water for long enough is back where they came
+   *  from: in their seat, or beside it if it is someone else's by now. */
+  wake(now: number, free: boolean, head: Point): void {
+    const [{ seat, walk }] = this.seat;
+    // Rounding, which Rust has another of, takes no frame more.
+    if ((walk?.fell ?? 0) < LIES - 1e-4) return;
+    this.sit(now, seat, head);
+    // Whoever still holds the stick does not go right back.
+    this.strides = false;
+    if (!free) {
+      this.seat[0].walk = Walk.beside(planOf(this.room).ground, seatFrame(this.room, seat));
+      this.seat[0].left = true;
+    }
+    this.blink = Tween.at();
+    this.blink.set(now, 1, BLINK, "InOut");
   }
   /** The room stands from now on so that their real `head` is where it is in
    *  it, which moves nothing. That is where they are, in the room. */
@@ -386,6 +423,12 @@ export class Theater {
       own.walk.update(ground, to, aside, since);
       const at: Pair = [own.walk.at[0] + aside[0], own.walk.at[2] + aside[1]];
       own.left ||= away(seats[own.seat]!, at) > LEAVES;
+      if (own.walk.fell !== null && !own.word) {
+        // Level before them, however they look, and there it stays.
+        const [x, z] = push([0, 1], head);
+        const [a, b, c] = Pose(head).origin();
+        own.word = aimed([a + AWAY * x, b, c + AWAY * z], Math.atan2(x, -z), 0);
+      }
     }
     const part = this.part(now);
     if (part === this.parts[0]) return;
@@ -454,7 +497,7 @@ export class Theater {
         const room = b.Scene.Room;
         if (this.room !== room) {
           const { home, seats } = planOf(room);
-          for (const seated of this.seat) Object.assign(seated, { seat: home, walk: null, left: false });
+          for (const seated of this.seat) Object.assign(seated, { seat: home, walk: null, left: false, word: null });
           this.parts = [seats[home]!.part, seats[home]!.part];
           this.carried = Tween.at(1);
         }
@@ -668,6 +711,7 @@ export function update(r: Registry, since: number): void {
   if (t.asking.target() === 0 && t.asking.value(d.now) === 0) t.prompt = null;
   if (t.trade && t.trade.along.value(d.now) >= 1) t.trade = null;
   t.stroll(d.now, since, d.shell.head, () => d.layout.stands());
+  t.wake(d.now, !d.shell.lobby.taken(t.seat[0].seat), aside(d));
   if (t.screen !== null && !t.active() && t.amount(d.now) === 0) {
     t.screen = null;
     // Windows opened in theater take their place on the desktop, and those
@@ -805,9 +849,27 @@ export function apply(r: Registry): void {
   }
 }
 /** The fullscreen prompt and the pills of windows opened in theater. */
+/** What whoever fell into the water reads, on a dark strip that ends far to
+ *  their sides. */
+function word(t: Theater, now: number): Spec | null {
+  const [seated, blink] = t.seated(now);
+  const k = t.fallen(now, ...WORD);
+  if (!seated.word || k <= 0) return null;
+  const [w, h] = STRIP;
+  const c = new Canvas(w, h);
+  c.fill([0, 0, w, h], 0, [0, 0, 0, 0.55]);
+  c.text([0, 0, w, h], "WASHED", 240);
+  const spec = c.finish("washed", seated.word, k * (1 - blink) * t.amount(now));
+  // It settles as it comes.
+  spec.scale = 1.12 - 0.12 * k;
+  spec.solid = false;
+  return spec;
+}
 export function extras(r: Registry, out: Spec[]): void {
   const d = r.desktop;
   const t = d.shell.theater;
+  const washed = word(t, d.now);
+  if (washed) out.push(washed);
   const asking = t.prompt === null ? undefined : r.windows.get(t.prompt);
   if (asking) {
     const { id } = asking;

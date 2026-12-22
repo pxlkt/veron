@@ -285,7 +285,7 @@ function makeScenarioFrame(sc) {
   const panelPose = translateLocal(center, 0, -0.26, -1.0);
   const frame = {
     sky: {
-      room: { world: sc.world, part, time: sc.time, amount: 1, frame: LEVEL, blink: 0 },
+      room: { world: sc.world, part, time: sc.time, amount: 1, frame: LEVEL, blink: 0, drained: 0 },
       environment: "Black",
       previous: "Black",
       fade: 1,
@@ -429,7 +429,7 @@ window.__coldDone = (async () => {
   const viewer = [[1,0,0,seatEye[0]],[0,1,0,seatEye[1]],[0,0,1,seatEye[2]]];
   renderer.render({
     sky: {
-      room: { world, part, time: 1, amount: 1, frame: LEVEL, blink: 0 },
+      room: { world, part, time: 1, amount: 1, frame: LEVEL, blink: 0, drained: 0 },
       environment: "Black",
       previous: "Black",
       fade: 1,

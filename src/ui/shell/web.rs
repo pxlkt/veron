@@ -870,6 +870,26 @@ fn cases() -> Vec<(&'static str, Vec<Step>)> {
     }
     steps.push(Look(Some("called")));
     cases.push(("leaps", steps));
+    // Off the deck by the lake, looking up, until they are back in their seat.
+    let mut steps = theater();
+    let mut time = 7000;
+    steps.extend([
+        Head(Pose::aimed([0.1, 1.1, 0.2], 0.4, 0.5)),
+        Press(Btn::Scene(Scene::Room(World::Lake))),
+        At(time),
+        Menu,
+    ]);
+    go(&mut steps, &mut time, 60);
+    // They hold the stick all the while, which walks them nowhere once they
+    // are back.
+    for name in ["on-deck", "falling", "word", "lying", "waking", "back"] {
+        for _ in 0..50 {
+            steps.push(Run([0., 1.]));
+            go(&mut steps, &mut time, 1)
+        }
+        steps.push(Look(Some(name)))
+    }
+    cases.push(("falls", steps));
     // Out of the living room onto the deck, where the film goes too, and back
     // to bed.
     let mut steps = theater();

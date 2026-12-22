@@ -26,7 +26,7 @@ mod penthouse;
 mod penthouse_tests;
 pub mod walk;
 use crate::geom::{Matrix, Pose};
-use walk::{Area, Ground};
+use walk::{Area, Floor, Ground};
 
 /// A flat picture in model coordinates. Radians, in the order used by
 /// Pose::aimed, followed by a roll about the picture normal.
@@ -583,6 +583,7 @@ mod tests {
                 amount: 1.,
                 frame: sky.frame,
                 blink: 0.,
+                drained: 0.,
             });
             sky.glow = Some(Glow {
                 amount: 0.55,

@@ -297,7 +297,8 @@ picture clears the chairs in front. The left stick stands you up and walks,
 1.7 m a second, the way you look: eyes 1.6 m over the floor, which knows the
 rows' steps, and round furniture and walls (src/environment/world/walk.rs, from
 the plan's `ground`). It takes a moment to set off and to stop, and pushing
-against something slides along it. Held in, the stick runs. A jumps, or gets
+against something slides along it. What is more than 0.65 m up is no step.
+Held in, the stick runs. A jumps, or gets
 you up, and a tap of Y sits you down on a seat within 0.8 m or gets you up.
 A seat is yours until you are 0.6 m away from it. Press a seat to sit down again, or point at a chair in the room
 and press **Sit**: while standing, or while the taskbar is out with no panel. Ambient restores the sky choices and the adjustable
@@ -321,7 +322,13 @@ for the session. The film lights the penthouse most strongly at night.
 **Stillwater** is a round cedar deck on a mountain lake, with seven chaises in
 two rows, two bowls of fire and a 20 m screen that stands in the water 16 m
 off. The lake mirrors the film, and by night the aurora over the peaks slowly
-takes up its colors. It has the same three times of day.
+takes up its colors. It has the same three times of day. Nothing keeps you on
+the deck: off its last step, or with a leap, you fall into the lake. The view
+drops without turning or shaking until your eyes are just over the water, all
+color drains away (src/drained.glsl), **WASHED** comes up before you, and 3.2
+seconds later you are back in your seat, or beside it if someone has taken it.
+Others see you fall and then sitting there again. A plan whose `ground` has
+`water` works like that. The other rooms have none.
 
 Each physical world in src/environment/world.rs supplies a plan, a preview
 and a geometry builder. The plan (`Plan`) is its perimeter, its

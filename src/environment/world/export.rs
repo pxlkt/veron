@@ -96,6 +96,7 @@ struct ParityRoom {
     amount: f32,
     frame: Matrix,
     blink: f32,
+    drained: f32,
 }
 
 #[derive(Deserialize)]
@@ -263,6 +264,7 @@ fn render_web_parity() -> Result<()> {
             amount: r.amount,
             frame: r.frame,
             blink: r.blink,
+            drained: r.drained,
         });
 
         let sky = Sky {

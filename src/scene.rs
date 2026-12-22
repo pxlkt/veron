@@ -339,6 +339,7 @@ fn paint(
         sheets: &sheets,
         guard,
         cut: false,
+        drained: sky.room.map_or(0., |r| r.drained * r.amount),
     })
 }
 
@@ -552,6 +553,7 @@ pub mod tests {
                 amount: 1.,
                 frame: sky.frame,
                 blink: 0.,
+                drained: 0.,
             });
             let mut scene = world(sky, &film, vec![quad]);
             scene.room = Some(hall.whole(&sky, &Film::new(&gpu)?, None, false)?);
@@ -1028,6 +1030,7 @@ pub mod tests {
                 amount,
                 frame: whole.frame,
                 blink: 0.,
+                drained: 0.,
             }),
             ..whole
         };
@@ -1064,6 +1067,7 @@ pub mod tests {
                 amount: 1.,
                 frame: lit.frame,
                 blink: 0.,
+                drained: 0.,
             });
             let mut scene = world(lit, &film, vec![]);
             let mut film = Film::new(&gpu)?;

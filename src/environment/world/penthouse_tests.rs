@@ -108,6 +108,7 @@ fn penthouse_views() -> Result<()> {
             amount: 1.,
             frame: sky.frame,
             blink: 0.,
+            drained: 0.,
         });
         let frame = Pose(sky.frame);
         let mut scene = world(

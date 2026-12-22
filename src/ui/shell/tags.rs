@@ -47,6 +47,8 @@ const CIRCLE: f32 = 40.;
 const UNDER: f32 = 8.;
 const COMES: f32 = 0.4;
 const GOES: f32 = 0.3;
+/// Nobody gets this far between two of their messages.
+const GONE: f32 = 1.5;
 /// Where others are comes many times a second, but less often than a frame:
 /// they get there this much of the way each second. Bars follow a voice faster.
 const EASE: f32 = 16.;
@@ -95,7 +97,13 @@ impl Person {
     /// They are here now, sitting or standing like this, and speak this loud
     /// if they do.
     pub fn update(&mut self, now: f32, since: f32, body: Body, stance: Stance, level: Option<f32>) {
-        let k = 1. - (-since * EASE).exp();
+        let far = |(from, to): (Matrix, Matrix)| {
+            let by: [f32; 3] = std::array::from_fn(|i| to[i][3] - from[i][3]);
+            crate::geom::dot(by, by) > GONE * GONE
+        };
+        // Who is somewhere else all of a sudden did not go there.
+        let gone = self.body.head.zip(body.head).is_some_and(far);
+        let k = if gone { 1. } else { 1. - (-since * EASE).exp() };
         let toward = |from: Option<Matrix>, to: Option<Matrix>| match (from, to) {
             (Some(from), Some(to)) => Some(Pose(Pose(from).blend(to, k)).squared()),
             (_, to) => to,

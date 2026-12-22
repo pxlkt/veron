@@ -43,6 +43,7 @@ const SHADER_SOURCES = [
   "src/lighting.comp",
   "src/environment.comp",
   "src/swatch.comp",
+  "src/drained.glsl",
   "src/valley.glsl",
   "src/deck.glsl",
   "src/lake.glsl",
@@ -244,12 +245,12 @@ function lakeShaders(): { times: number[][]; made: number[]; shaders: Record<str
     "layout(location=2) in vec2 aPacked;\n#define surface vec2(round(aPacked.x*255.),aPacked.y)",
   );
   const nearVert = lakeVert
-    .replace(must("out vec3 at;"), "out vec3 at;\nout vec3 given;")
+    .replace(must("out vec3 at;"), "out vec3 at;\nout vec3 given;\nout vec3 givenBehind;")
     .replace(
       must("uniform Params p;"),
       `uniform Params p;\nuniform sampler2D aurora;\n${inlineIncludes('#include "valley.glsl"\n#include "deck.glsl"')}`,
     )
-    .replace(must(/\}\s*$/), "    given=lighted(at,n);\n}");
+    .replace(must(/\}\s*$/), "    given=lighted(at,n);\n    givenBehind=lighted(at,-n);\n}");
   // All rooms share one stack of materials here, in which they are elsewhere.
   const valley = readFileSync(join(SRC, "environment/valley.rs"), "utf8").match(/const MADE: \[u8; \d+\] = \[([\d, ]+)\];/);
   if (!valley) throw new Error("valley.rs: what the deck is made of was not found");
@@ -269,8 +270,8 @@ function lakeShaders(): { times: number[][]; made: number[]; shaders: Record<str
     lakeVert,
     lakeNearVert: nearVert,
     lakeNearFrag: all
-      .replace(must("in vec3 relative;"), "in vec3 relative;\nin vec3 given;")
-      .replace(must("vec3 lit=lighted(at,N);"), "vec3 lit=given;")
+      .replace(must("in vec3 relative;"), "in vec3 relative;\nin vec3 given;\nin vec3 givenBehind;")
+      .replace(must("vec3 lit=lighted(at,N);"), "vec3 lit=dot(n,v)>0.?givenBehind:given;")
       .replace(must("if(material==DOME)return scenery(v);"), "")
       .replace(must("if(material==WATER)return water(at);"), "")
       .replace(must("if(material==FLAME)return flame();"), ""),
@@ -347,6 +348,17 @@ export function buildShadersModule(): string {
     glassFrag: computeToFragmentEs3("glass.comp"),
     lightingFrag: computeToFragmentEs3("lighting.comp"),
     environmentFrag: computeToFragmentEs3("environment.comp"),
+    drainedFrag: [
+      "#version 300 es",
+      "precision highp float;",
+      "uniform sampler2D picture;",
+      "uniform ivec2 corner;",
+      "uniform float much;",
+      "out vec4 color;",
+      readFileSync(join(ROOT, "src/drained.glsl"), "utf8"),
+      "void main(){color=texelFetch(picture,ivec2(gl_FragCoord.xy)-corner,0);color.rgb=drained(color.rgb,much);}",
+      "",
+    ].join("\n"),
     swatchReduceFrag: swatch.reduce,
     swatchBlurFrag: swatch.blur,
   };

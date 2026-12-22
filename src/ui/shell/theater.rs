@@ -64,6 +64,15 @@ const TUCK: f32 = 0.08;
 /// the room is swapped. Nobody is carried through the room.
 const BLINK: f32 = 0.36;
 const SHUT: f32 = 0.4;
+/// Who falls into the water sees all color drain away, for as long as this. Then
+/// a word comes up before them, over so long, and in the end they are back in
+/// their seat.
+const DRAIN: f32 = 0.5;
+const WORD: [f32; 2] = [0.45, 0.35];
+const LIES: f32 = 3.2;
+/// The word's strip in mockup pixels, and how far from them it hangs.
+const STRIP: [f32; 2] = [2600., 330.];
+const AWAY: f32 = 2.6;
 /// Who walks into another part of a room has the film follow them there: it
 /// goes dark on one screen and comes on on the other.
 const CARRY: f32 = 0.6;
@@ -196,6 +205,8 @@ struct Seated {
     head: [f32; 3],
     walk: Option<Walk>,
     left: bool,
+    /// Where the word hangs that they have before them once they fell.
+    word: Option<Matrix>,
 }
 pub struct Mini {
     pub id: Id,
@@ -230,6 +241,7 @@ impl Default for Theater {
                 head: [0.; 3],
                 walk: None,
                 left: false,
+                word: None,
             }; 2],
             blink: Tween::at(1.),
             aside: Tween::at(1.),
@@ -300,6 +312,7 @@ impl Theater {
             amount,
             frame: Pose(stands.upright()).then(Pose(viewer).inverse()),
             blink,
+            drained: self.fallen(now, 0., DRAIN),
         })
     }
     /// The seat the room is seen from, and how dark it is in between two.
@@ -323,8 +336,34 @@ impl Theater {
             head,
             walk: None,
             left: false,
+            word: None,
         };
         self.seat = [taken, before]
+    }
+    /// How far whoever fell into the water has got with something that begins
+    /// and takes this many seconds, from 0 to 1.
+    fn fallen(&self, now: f32, begins: f32, takes: f32) -> f32 {
+        let fell = self.seated(now).0.walk.and_then(|w| w.fell());
+        fell.map_or(0., |t| Ease::InOut.at(((t - begins) / takes).clamp(0., 1.)))
+    }
+    /// Whoever has lain in the water for long enough is back where they came
+    /// from: in their seat, or beside it if it is someone else's by now.
+    fn wake(&mut self, now: f32, free: bool, head: [f32; 3]) {
+        let Seated { seat, walk, .. } = self.seat[0];
+        // Rounding, which the browser has another of, takes no frame more.
+        if walk.and_then(|w| w.fell()).is_none_or(|t| t < LIES - 1e-4) {
+            return;
+        }
+        self.sit(now, seat, head);
+        // Whoever still holds the stick does not go right back.
+        self.strides = Some(false);
+        if !free {
+            let ground = &self.room.plan().ground;
+            self.seat[0].walk = Some(Walk::beside(ground, self.room.seat_frame(seat)));
+            self.seat[0].left = true
+        }
+        self.blink = Tween::default();
+        self.blink.set(now, 1., BLINK, Ease::InOut)
     }
     /// The room stands from now on so that their real `head` is where it is
     /// in it, which moves nothing. That is where they are, in the room.
@@ -421,16 +460,25 @@ impl Theater {
                 seat,
                 walk: Some(walk),
                 left,
+                word,
                 ..
             } = &mut self.seat[0]
         {
+            let real = head;
             let head = Pose(head).within(room.frame);
             let [x, _, z] = Pose(head).origin();
             let aside = [x - walk.at[0], z - walk.at[2]];
             let push = walk::push(push, head).map(|v| v * fast);
             walk.update(&plan.ground, push, aside, since);
             let at = [walk.at[0] + aside[0], walk.at[2] + aside[1]];
-            *left |= plan.seats[*seat].away(at) > LEAVES
+            *left |= plan.seats[*seat].away(at) > LEAVES;
+            if walk.fell().is_some() && word.is_none() {
+                // Level before them, however they look, and there it stays.
+                let [x, z] = walk::push([0., 1.], real);
+                let [a, b, c] = Pose(real).origin();
+                let at = [a + AWAY * x, b, c + AWAY * z];
+                *word = Some(Pose::aimed(at, x.atan2(-z), 0.))
+            }
         }
         let part = self.part(now);
         if part != self.film[0] {
@@ -528,11 +576,14 @@ impl Theater {
         let head = body.head.filter(|_| body.stands);
         Some(head.map_or(Stance::Seated(taken.rest), |head| {
             let [x, _, z] = Pose(self.room.seat_frame(seat)).apply(Pose(head).origin());
-            let mut floor = taken.eye[1] - plan.ground.floor([x, z]);
-            if body.jumps {
-                // Their feet come along, drawn up a little.
-                floor = floor.min(walk::STANDS - TUCK - head[1][3])
-            }
+            let under = plan.ground.under([x, z]).map(|floor| taken.eye[1] - floor);
+            // Their feet come along, drawn up a little.
+            let up = walk::STANDS - TUCK - head[1][3];
+            let floor = match under {
+                Some(floor) if body.jumps => floor.min(up),
+                Some(floor) => floor,
+                None => up,
+            };
             Stance::Standing { floor }
         }))
     }
@@ -554,7 +605,7 @@ impl Theater {
                     let plan = room.plan();
                     for seated in &mut self.seat {
                         (seated.seat, seated.walk) = (plan.home, None);
-                        seated.left = false
+                        (seated.left, seated.word) = (false, None)
                     }
                     self.film = [plan.seats[plan.home].part; 2];
                     self.carried = Tween::at(1.)
@@ -1026,7 +1077,9 @@ pub fn update(r: &mut Registry, since: f32) {
     }
     t.trade.take_if(|t| t.along.value(d.now) >= 1.);
     t.stroll(d.now, since, t.push, d.shell.head, d.layout.stands());
+    let (head, free) = (aside(d), !d.shell.lobby.taken(d.shell.theater.seat()));
     let t = &mut d.shell.theater;
+    t.wake(d.now, free, head);
     if t.open && !t.active() && t.amount(d.now) == 0. {
         (t.open, t.screen) = (false, None);
         // Windows opened in theater take their place on the desktop, and
@@ -1203,12 +1256,28 @@ fn blank(d: &Desktop) -> Option<Spec> {
     }
     Some(spec)
 }
-/// The fullscreen prompt, the pills of windows opened in theater and an empty
-/// screen.
+/// What whoever fell into the water reads, on a dark strip that ends far to
+/// their sides.
+pub fn word(t: &Theater, now: f32) -> Option<Spec> {
+    let (seated, blink) = t.seated(now);
+    let k = t.fallen(now, WORD[0], WORD[1]);
+    let [w, h] = STRIP;
+    let mut c = Canvas::new(w, h);
+    c.fill([0., 0., w, h], 0., [0., 0., 0., 0.55]);
+    c.text([0., 0., w, h], "WASHED", 240.);
+    let mut spec = c.finish("washed", seated.word?, k * (1. - blink) * t.amount(now));
+    // It settles as it comes.
+    spec.scale = 1.12 - 0.12 * k;
+    spec.solid = false;
+    (k > 0.).then_some(spec)
+}
+/// The fullscreen prompt, the pills of windows opened in theater, an empty
+/// screen and the word for a fall.
 pub fn extras(r: &Registry, out: &mut Vec<Spec>) {
     let d = &r.desktop;
     let t = &d.shell.theater;
     out.extend(blank(d));
+    out.extend(word(t, d.now));
     if let Some(id) = t.prompt
         && let Some(w) = r.windows.get(&id)
     {
@@ -1797,17 +1866,20 @@ mod tests {
                 "a stick at rest walks nowhere"
             );
             let mut at = go(&mut t, [0., 1.], 90);
-            // Every way for long, they stay in the room and on its floor.
+            // Every way for long, they stay in the room and on its floor. By the
+            // lake that would be too long.
+            let frames = if world == World::Lake { 60 } else { 900 };
             for push in [[1., 0.], [0., -1.], [-1., 0.], [0., 1.], [0.7, 0.7]] {
                 let from = at;
-                at = go(&mut t, push, 900);
+                at = go(&mut t, push, frames);
                 let [x, _, z] = at.unwrap();
                 let clear = plan.ground.clear([x, z]).unwrap();
                 let off = (clear[0] - x).hypot(clear[1] - z);
                 assert!(off < 1e-3, "{world:?}: in a wall at {x} {z}");
                 assert_ne!(at, from)
             }
-            let [x, y, z] = at.unwrap();
+            // Off the last step.
+            let [x, y, z] = go(&mut t, [0.; 2], 60).unwrap();
             let up = y - plan.ground.floor([x, z]) - walk::STANDS;
             assert!(up.abs() < 0.01, "{world:?}: {y}");
             // Others see them stand on the same floor.
@@ -1921,6 +1993,86 @@ mod tests {
                 .theater
                 .click(time as f32 / 1000., Btn::Seat(seat), [0.; 3]);
             assert!(!t(&r).left)
+        }
+    }
+    #[test]
+    fn who_falls_into_the_lake_wakes_in_their_seat() {
+        // Down at their feet, and then to the side.
+        for (pitch, free) in [(-1.4, true), (0.2, false)] {
+            let mut t = Theater::default();
+            t.begin(0., 1);
+            t.click(3., Btn::Scene(Scene::Room(World::Lake)), [0.; 3]);
+            let (plan, home) = (World::Lake.plan(), t.seat());
+            let head = Pose::aimed([0.1, 1.2, 0.], 0.5, pitch);
+            let stands = Facing::toward(head).unwrap();
+            let seat = World::Lake.seat_frame(home);
+            let mut now = 5.;
+            let mut lowest = f32::INFINITY;
+            let mut last = 0f32;
+            let mut go = |t: &mut Theater, until: &dyn Fn(&Theater, f32) -> bool| {
+                for _ in 0..1800 {
+                    now += 1. / 90.;
+                    t.stroll(now, 1. / 90., [0., 1.], Some(head), stands);
+                    t.wake(now, free, [0.1, 0., 0.]);
+                    let room = t.world(now, stands).unwrap();
+                    // The horizon stays where it is.
+                    if t.jumps() {
+                        assert!((Pose(room.frame).axis(1)[1] - 1.).abs() < 1e-5);
+                        // Others see them fall, with their feet below them.
+                        let at = t.seat[0].walk.unwrap().at;
+                        let body = crate::lobby::wire::Body {
+                            head: Some(Pose(Pose::aimed(at, 0., 0.)).within(seat)),
+                            stands: true,
+                            jumps: true,
+                            ..Default::default()
+                        };
+                        let Some(Stance::Standing { floor }) = t.stance(home, &body) else {
+                            panic!("they sit")
+                        };
+                        let feet = plan.seats[home].eye[1] - floor;
+                        assert!(at[1] - feet <= walk::STANDS && at[1] > feet);
+                        lowest = lowest.min(at[1])
+                    }
+                    if room.blink == 0. {
+                        assert!(room.drained >= last || room.drained == 0.);
+                        last = room.drained
+                    }
+                    if until(t, now) {
+                        return now;
+                    }
+                }
+                panic!("nothing comes of it: {:?}", t.seat[0])
+            };
+            let fell = go(&mut t, &|t, _| t.seat[0].word.is_some());
+            let spec = |t: &Theater, now| word(t, now);
+            assert!(spec(&t, fell).is_none());
+            let gray = go(&mut t, &|t, now| {
+                t.world(now, stands).unwrap().drained == 1.
+            });
+            assert!((gray - fell - DRAIN).abs() < 0.03);
+            let read = go(&mut t, &|t, now| {
+                spec(t, now).is_some_and(|s| s.alpha == 1.)
+            });
+            // It is level and right before them, whatever they looked at.
+            let at = Pose(spec(&t, read).unwrap().pose);
+            assert!((at.axis(1)[1] - 1.).abs() < 1e-5);
+            let level = Pose(Pose::aimed([0.; 3], 0.5, 0.));
+            assert!(crate::geom::dot(at.axis(2), level.axis(2)) > 0.999);
+            let [x, y, z] = Pose(at.within(head)).origin();
+            assert!(x.abs() < 1e-3 && (y.hypot(z) - AWAY).abs() < 1e-3 && at.0[1][3] == 1.2);
+            let woke = go(&mut t, &|t, _| t.seat[0].word.is_none());
+            assert!((woke - fell - LIES).abs() < 0.03);
+            // They see it until it is dark, and then the color is back.
+            assert!(t.world(woke + 0.01, stands).unwrap().drained == 1.);
+            let after = t.world(woke + BLINK, stands).unwrap();
+            assert!(after.drained == 0. && after.blink == 0.);
+            assert_eq!((t.seat(), t.stood(), t.left()), (home, !free, !free));
+            if let Some(walk) = t.seat[0].walk {
+                assert!(walk.risen() == 1. && walk.fell().is_none())
+            }
+            drop(go);
+            let water = plan.ground.water.unwrap();
+            assert!(lowest > water + 0.4 && lowest < water + 0.5, "{lowest}")
         }
     }
     #[test]

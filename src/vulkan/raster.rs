@@ -713,6 +713,8 @@ pub struct Picture<'a> {
     pub guard: f32,
     /// See-through where nothing is drawn, for a picture to put on a panel.
     pub cut: bool,
+    /// How much of its color is gone, but for the real world's.
+    pub drained: f32,
 }
 
 /// The multisampled color and depth that views of one size are drawn in.
@@ -811,6 +813,7 @@ impl Viewport {
             sheets,
             guard,
             cut,
+            drained,
         } = picture;
         let sky = sky
             .as_ref()
@@ -1000,7 +1003,7 @@ impl Viewport {
                         .descriptor_type(vk::DescriptorType::INPUT_ATTACHMENT)
                         .image_info(&samples)],
                 );
-                let resolved = [*guard, *cut as u8 as f32];
+                let resolved = [*guard, *cut as u8 as f32, *drained];
                 d.cmd_push_constants(cmd, p.layout, STAGES, 0, &constants(&bits(&resolved))?);
                 d.cmd_draw(cmd, 3, 1, 0, 0);
                 d.cmd_end_render_pass(cmd);

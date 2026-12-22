@@ -58,6 +58,7 @@ interface ParityViewSpec {
     amount: number;
     frame: Matrix;
     blink: number;
+    drained: number;
   } | null;
   environment: Environment;
   previous: Environment;
@@ -190,6 +191,7 @@ function buildParityViews(): ParityViewSpec[] {
       glow?: number;
       filmDivisor?: number;
       blink?: number;
+      drained?: number;
       amount?: number;
       env?: Environment;
       fov?: [number, number, number, number];
@@ -253,6 +255,7 @@ function buildParityViews(): ParityViewSpec[] {
         amount,
         frame: LEVEL,
         blink,
+        drained: opts.drained ?? 0,
       },
       environment: opts.env ?? "Black",
       previous: opts.env ?? "Black",
@@ -348,6 +351,10 @@ function buildParityViews(): ParityViewSpec[] {
   addRoom("lake-home-right", "Lake", { time: 2, yawOffset: 1.3, pitch: -0.1 });
   addRoom("lake-home-right-eye", "Lake", { time: 2, eyeOffset: 0.032 });
   addRoom("lake-blink", "Lake", { time: 2, blink: 0.5 });
+  // Boards from below, and the deck from the water with most of the color gone.
+  addRoom("lake-under", "Lake", { time: 1, at: [2.2, -0.9, 7.4], pitch: 0.1 });
+  addRoom("lake-falls", "Lake", { time: 1, at: [2.4, -2.5, -4.2], yawOffset: Math.PI, pitch: 0.2, drained: 0.7 });
+  addRoom("lake-drained", "Lake", { time: 0, glass: true, drained: 1 });
   addRoom("lake-glass-laser", "Lake", { time: 2, glass: true });
 
   // --- 4. Ambient Environments, Curved Screen & Cross-fade ---
@@ -778,7 +785,21 @@ window.__parity = {
       const sL = statsForEye(imgL, eyeW, eyeH);
       const sR = statsForEye(imgR, eyeW, eyeH);
       const parallax = meanAbsDiff(imgL, imgR);
+      // The same once all color is gone, in the eye that is off the corner.
+      f.sky = { ...f.sky, room: { ...f.sky.room, drained: 1 } };
+      renderer.render(f, cinemaView.pose);
+      pendingCb(32, xrFrameObj);
+      gl.finish();
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      gl.readPixels(eyeW, 0, eyeW, eyeH, gl.RGBA, gl.UNSIGNED_BYTE, rawR);
+      const gray = imgR.slice();
+      for (let i = 0; i < gray.length; i += 4) {
+        const y = (0.299 * gray[i] + 0.587 * gray[i + 1] + 0.114 * gray[i + 2]) / 255;
+        gray[i] = gray[i + 1] = gray[i + 2] = Math.round(255 * y * (0.7 + 0.3 * y));
+      }
+      const drained = meanAbsDiff(gray, flipY(rawR, eyeW, eyeH));
       xrBaseLayerCheck = {
+        drained,
         left: sL,
         right: sR,
         parallax,
@@ -787,6 +808,7 @@ window.__parity = {
           err === 0 &&
           sL.screenMean > 60 && sR.screenMean > 60 &&
           sL.roomMean > 8 && sR.roomMean > 8 &&
+          drained < 1 && gl.getError() === 0 &&
           parallax > 1.0,
       };
       await renderer.present(null);
@@ -1002,6 +1024,7 @@ window.__parity = {
     xrBaseLayerCheck: {
       left: { screenMean: number; roomMean: number };
       right: { screenMean: number; roomMean: number };
+      drained: number;
       parallax: number;
       glError: number;
       pass: boolean;
@@ -1187,7 +1210,7 @@ window.__parity = {
     xrBase.pass && xrProj.pass && vid.pass && shim.cinema.pass && shim.living.pass;
 
   console.log(
-    `WebXR XRWebGLLayer both-eyes check: L(film=${xrBase.left.screenMean.toFixed(1)}, room=${xrBase.left.roomMean.toFixed(1)}), R(film=${xrBase.right.screenMean.toFixed(1)}, room=${xrBase.right.roomMean.toFixed(1)}), ΔMAE=${xrBase.parallax.toFixed(2)}, err=${xrBase.glError} ${xrBase.pass ? "OK" : "FAIL"}`,
+    `WebXR XRWebGLLayer both-eyes check: L(film=${xrBase.left.screenMean.toFixed(1)}, room=${xrBase.left.roomMean.toFixed(1)}), R(film=${xrBase.right.screenMean.toFixed(1)}, room=${xrBase.right.roomMean.toFixed(1)}), ΔMAE=${xrBase.parallax.toFixed(2)}, drained=${xrBase.drained.toFixed(2)}, err=${xrBase.glError} ${xrBase.pass ? "OK" : "FAIL"}`,
   );
   console.log(
     `WebXR XRProjectionLayer both-eyes check: L(film=${xrProj.left.screenMean.toFixed(1)}, room=${xrProj.left.roomMean.toFixed(1)}), R(film=${xrProj.right.screenMean.toFixed(1)}, room=${xrProj.right.roomMean.toFixed(1)}), ΔMAE=${xrProj.parallax.toFixed(2)}, err=${xrProj.glError} ${xrProj.pass ? "OK" : "FAIL"}`,

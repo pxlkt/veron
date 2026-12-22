@@ -19,6 +19,12 @@ const STARTS = 6;
 const STOPS = 9;
 /** How much of the way up or down a step the eyes get in a second. */
 const CLIMB = 9;
+/** No step up is higher than this, and what is further down than that is fallen
+ *  to. */
+const STEP = 0.65;
+const DROP = 0.45;
+/** How far above the water the eyes of whoever fell into it stay. */
+const AFLOAT = 0.45;
 /** A stick pushed less than this far is at rest. */
 const REST = 0.18;
 /** Getting out of a seat takes this long. */
@@ -26,30 +32,61 @@ const RISE = 0.7;
 /** A stride is no longer than this, so that nobody steps through a wall. */
 const STRIDE = 0.05;
 
-export interface Ground {
-  /** Each lies over those before it. */
-  floors: [Area, number][];
-  /** What is in the way. */
-  walls: Area[];
-  /** The middle and the radius of what one stays inside of, if it is round. */
+/** Somewhere to stand. */
+export interface Floor {
+  area: Area;
+  height: number;
+  /** The middle and the radius of a circle that ends it as well. */
   round: [Pair, number] | null;
 }
-export function floorAt({ floors }: Ground, [x, z]: Pair): number {
-  const over = ([a, b]: Area) => a[0] <= x && x <= b[0] && a[1] <= z && z <= b[1];
-  return (floors.findLast((f) => over(f[0])) ?? floors[0]!)[1];
+export interface Ground {
+  /** Each lies over those before it. */
+  floors: Floor[];
+  /** What is in the way. */
+  walls: Area[];
+  /** How high the water is that whoever walks off the floors falls into.
+   *  Without it the first floor goes on for ever. */
+  water: number | null;
+}
+const holds = ({ area: [a, b], round }: Floor, [x, z]: Pair): boolean =>
+  a[0] <= x &&
+  x <= b[0] &&
+  a[1] <= z &&
+  z <= b[1] &&
+  (!round || Math.hypot(x - round[0][0], z - round[0][1]) <= round[1]);
+const floorAt = (ground: Ground, at: Pair): number => under(ground, at) ?? ground.floors[0]!.height;
+/** The floor there, unless there is only water. */
+export function under({ floors, water }: Ground, at: Pair): number | null {
+  const floor = floors.findLast((f) => holds(f, at));
+  return floor?.height ?? (water === null ? floors[0]!.height : null);
+}
+/** Where someone gets to who goes from one place toward another a little way
+ *  off, and is so high above the floor. */
+function stride(ground: Ground, from: Pair, toward: Pair, lift: number): Pair | null {
+  const to = clear(ground, toward);
+  const floor = under(ground, from);
+  if (!to || floor === null) return to;
+  const most = floor + STEP + lift;
+  // Who has come down right beside what is too high gets away from it.
+  const fits =
+    (under(ground, to) ?? most) <= most && (roomy(ground, to, most) || !roomy(ground, from, most));
+  return fits ? to : null;
+}
+/** Whether nothing right beside them is higher than that. */
+function roomy(ground: Ground, [x, z]: Pair, most: number): boolean {
+  for (let i = 0; i < 8; i++) {
+    const turn = (i * Math.PI) / 4;
+    const beside: Pair = [x + GIRTH * Math.sin(turn), z + GIRTH * Math.cos(turn)];
+    if ((under(ground, beside) ?? most) > most) return false;
+  }
+  return true;
 }
 /** The nearest place to `at` that is clear of what stands near it, if there is
  *  one a few steps away. */
-export function clear({ walls, round }: Ground, at: Pair): Pair | null {
+function clear({ walls }: Ground, at: Pair): Pair | null {
   for (let i = 0; i < 12; i++) {
     const was = at;
     for (const wall of walls) at = out(at, wall);
-    if (round) {
-      const [[x, z], r] = round;
-      const [dx, dz] = [at[0] - x, at[1] - z];
-      const k = (r - GIRTH) / Math.max(Math.hypot(dx, dz), 1e-6);
-      if (k < 1) at = [x + dx * k, z + dz * k];
-    }
     if (Math.abs(at[0] - was[0]) + Math.abs(at[1] - was[1]) < 1e-5) return at;
   }
   return null;
@@ -67,7 +104,7 @@ function beside(ground: Ground, [x, z]: Pair, ahead: Pair): Pair {
       // nearer nor whether one touches a wall.
       if (far > nearest - 1e-4) continue;
       const at: Pair = [x + r * s, z + r * c];
-      const to = clear(ground, at);
+      const to = under(ground, at) === null ? null : clear(ground, at);
       if (to && Math.hypot(to[0] - at[0], to[1] - at[1]) < 1e-4) [best, nearest] = [at, far];
     }
   }
@@ -99,6 +136,8 @@ export class Walk {
   /** How high they have jumped, and how fast they rise. */
   private lift = 0;
   private rises = 0;
+  /** For how many seconds they have been falling, or lain in the water. */
+  fell: number | null = null;
   /** Where their eyes are, and where they were while they sat. */
   private constructor(
     ground: Ground,
@@ -115,13 +154,19 @@ export class Walk {
     const [eye, back] = [Pose(seat).origin(), Pose(seat).axis(2)];
     return new Walk(ground, from, from, [eye[0], eye[2]], [-back[0], -back[2]]);
   }
+  /** The same, once they stand. */
+  static beside(ground: Ground, seat: Matrix): Walk {
+    const walk = Walk.begin(ground, seat, Pose(seat).origin());
+    walk.update(ground, [0, 0], [0, 0], RISE);
+    return walk;
+  }
   /** Off the floor, if they are on it. */
   jump(): void {
     if (this.up >= RISE && !this.jumps()) this.rises = LEAP;
   }
   /** Whether they are in the air. */
   jumps(): boolean {
-    return this.lift > 0 || this.rises > 0;
+    return this.lift > 0 || this.rises > 0 || this.fell !== null;
   }
   /** How far they are up, from 0 to 1. */
   risen(): number {
@@ -136,10 +181,24 @@ export class Walk {
    *  walls stop. */
   update(ground: Ground, push: Pair, aside: Pair, dt: number): void {
     if (this.up < RISE) {
-      this.up += dt;
+      // Rounding, which Rust has another of, takes no frame more.
+      this.up += dt + 1e-6;
       const k = this.risen();
       const to = [this.to[0], floorAt(ground, this.to) + STANDS, this.to[1]];
       this.at = this.from.map((v, i) => v + (to[i]! - v) * k) as Point;
+      return;
+    }
+    if (this.fell !== null && ground.water !== null) {
+      this.fell += dt;
+      this.rises -= FALL * dt;
+      // The water catches them softly.
+      const left = ground.water + AFLOAT - this.at[1];
+      const falls = Math.max(this.rises * dt, left * (1 - Math.exp(-CLIMB * dt)));
+      const k = Math.exp((-STOPS / 3) * dt);
+      const [a, b] = (this.velocity = this.velocity.map((v) => v * k) as Pair);
+      const [x, y, z] = this.at;
+      const to = clear(ground, [x + a * dt, z + b * dt]) ?? [x, z];
+      this.at = [to[0], y + falls, to[1]];
       return;
     }
     const wants = push.map((v) => v * SPEED) as Pair;
@@ -154,10 +213,18 @@ export class Walk {
     const was: Pair = [this.at[0] + aside[0], this.at[2] + aside[1]];
     let at = was;
     for (let i = 0; i < steps; i++) {
-      const to = clear(ground, at.map((v, i) => v + (this.velocity[i]! * dt) / steps) as Pair);
       // Nobody is pushed about who only leans over something.
-      if (!to || speed === 0) break;
+      if (speed === 0) break;
+      const [a, b] = this.velocity.map((v) => (v * dt) / steps) as Pair;
+      const go = (x: number, z: number) => stride(ground, at, [at[0] + x, at[1] + z], this.lift);
+      // What is too high to step on is walked along as well.
+      const to = go(a, b) ?? go(a, 0) ?? go(0, b);
+      if (!to) break;
       at = to;
+      if (under(ground, at) === null) {
+        this.fell = 0;
+        break;
+      }
     }
     // What stops them stops them: they do not run on against it. Nor are they
     // any faster for having been moved out of it.
@@ -166,8 +233,16 @@ export class Walk {
       const k = Math.min(speed / Math.max(Math.hypot(...went), 1e-6), 1);
       this.velocity = went.map((v) => v * k) as Pair;
     }
+    if (this.fell !== null) {
+      this.at = [at[0] - aside[0], this.at[1], at[1] - aside[1]];
+      return;
+    }
     const eyes = floorAt(ground, at) + STANDS;
-    const low = this.at[1] - this.lift;
+    let low = this.at[1] - this.lift;
+    if (low - eyes > DROP) {
+      this.lift += low - eyes;
+      low = eyes;
+    }
     this.lift += this.rises * dt - (FALL * dt * dt) / 2;
     this.rises -= FALL * dt;
     if (this.lift <= 0) this.lift = this.rises = 0;

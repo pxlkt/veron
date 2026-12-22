@@ -4,12 +4,155 @@ use crate::{
     environment::{Clock, Film, Hall, Room},
     geom::{Placement, Pose, ZOrder},
     scene::{
-        Quad, View, draw,
+        Person, Quad, View, draw,
         tests::{eye, png, world},
     },
     ui::{Desktop, shell::theater::Glow},
     vulkan::{Raster, Texture, Viewport},
 };
+/// Someone runs off the deck: what they see, and what a friend sees of it. Each
+/// is a row of pictures, 15 a second.
+#[test]
+#[ignore = "requires Vulkan"]
+fn a_fall_into_the_lake() -> Result<()> {
+    use crate::{
+        avatar::{Avatar, dressed::Dressed, figure::Now},
+        input::Sample,
+        registry::{Action, Registry},
+        ui::shell::{lobby, theater, theater::Scene as To, *},
+    };
+    if std::env::var_os("VERON_SCENE_DIR").is_none() {
+        return Ok(());
+    }
+    let gpu = Gpu::new()?;
+    let avatar = Avatar::tworpian();
+    let worn = avatar.folder.outfit();
+    let mut dressed = Dressed::new(&gpu, &avatar, &worn, 7, &Default::default())?;
+    let size = [960, 600];
+    let mut viewport = Viewport::new(&Raster::new(&gpu, size)?)?;
+    let mut screen = Texture::new(&gpu, [1600, 900])?;
+    screen.upload(&frame()?)?;
+    let mut film = Film::new(&gpu)?;
+    film.texture.wait()?;
+    film.update(&screen)?;
+    film.texture.wait()?;
+    let mut hall = Hall::new(&gpu, World::Lake)?;
+    let mut r = Registry::default();
+    // They look down a little, and toward the bowl of fire.
+    let head = Pose::aimed([0., 1.2, 0.], 0.75, -0.16);
+    r.desktop.shell.head = Some(head);
+    let to = Btn::Scene(To::Room(World::Lake));
+    r.desktop.shell.theater.begin(0., 1);
+    r.desktop.shell.theater.click(0., to, [0.; 3]);
+    r.desktop.shell.theater.menu = false;
+    let mut sample = Sample::default();
+    let mut shown = 0;
+    let mut out = 0;
+    for i in 0..1200 {
+        r.desktop.now = i as f32 / 90.;
+        if i == 360 {
+            sample.sticks[0] = [0., -1.];
+            sample.buttons[Action::Run as usize] = true
+        }
+        theater::stride(&mut r, sample, None);
+        // Off the rim with a leap.
+        let stands = r.desktop.layout.stands();
+        let t = &mut r.desktop.shell.theater;
+        if let Some(room) = t.world(r.desktop.now, stands) {
+            let [x, _, z] = Pose(Pose(head).within(room.frame)).origin();
+            if t.stood() && !t.jumps() && x.hypot(z - 3.9) > 5.75 {
+                t.jump(r.desktop.now, Some(head), stands)
+            }
+        }
+        theater::update(&mut r, 1. / 90.);
+        let d = &r.desktop;
+        let t = &d.shell.theater;
+        let body = lobby::body(d);
+        let stance = t.stance(t.seat(), &body).unwrap();
+        dressed.figure.step(
+            &Now {
+                head: body.head.unwrap(),
+                hands: [None; 2],
+                curls: body.curls,
+                holds: false,
+                stance,
+                mouth: [0.; 3],
+                expression: None,
+            },
+            1. / 90.,
+        );
+        if i < 340 || i % 6 != 0 {
+            continue;
+        }
+        // For a while after they are back.
+        out += (shown > 30 && !t.stood()) as u32;
+        if out > 15 {
+            break;
+        }
+        let mut sky = Clock::default().sky(d, false);
+        (sky.shade, sky.seconds) = (0.36, 40. + d.now);
+        sky.glow = Some(Glow {
+            amount: 0.55,
+            ..Default::default()
+        });
+        sky.room = t.world(d.now, d.layout.stands());
+        let room = sky.room.as_mut().unwrap();
+        room.time = 1.;
+        let (frame, eyes) = (Pose(room.frame), room.screen());
+        let quad = |image, pose, size, alpha, order| Quad {
+            image,
+            place: Placement::flat(pose, size),
+            alpha,
+            order,
+        };
+        let film_at = frame.then(eyes.pose());
+        let wide = eyes.half.map(|v| 2. * v);
+        let film_quad = |a| quad(screen.image().unwrap(), film_at, wide, a, ZOrder::Room);
+        let word = theater::word(t, d.now);
+        let mut quads = vec![film_quad(1. - room.blink)];
+        if let Some(word) = &word {
+            let mut picture = Texture::new(&gpu, [2600, 330])?;
+            (word.draw)(&mut picture, &screen)?;
+            let size = word.place().size;
+            let image = picture.image().unwrap();
+            quads.push(quad(image, word.pose, size, word.alpha, ZOrder::Shell))
+        }
+        let own = lobby::own(d);
+        let mut scene = world(sky, &film.image(), quads);
+        scene.room = Some(hall.whole(&scene.sky, &film, Some(&screen), false)?);
+        let view = View {
+            pose: head,
+            fov: [-1.1, 1.1, 0.69, -0.69],
+        };
+        draw(&mut viewport, &view, &scene, sky.seconds, &[], &[])?;
+        png(
+            &format!("fall-eyes-{shown:03}"),
+            size,
+            &viewport.texture.pixels()?,
+        )?;
+        // A friend's color stays.
+        let room = scene.sky.room.as_mut().unwrap();
+        (room.drained, room.blink) = (0., 0.);
+        scene.quads = vec![film_quad(1.)];
+        scene.people = vec![Person {
+            worn: dressed.frame()?,
+            pose: own,
+        }];
+        scene.room = Some(hall.whole(&scene.sky, &film, Some(&screen), false)?);
+        let view = View {
+            pose: frame.then(eye([-1.6, 1.1, 1.4], 1.1, -0.3)),
+            fov: [-0.8, 0.8, 0.5, -0.5],
+        };
+        draw(&mut viewport, &view, &scene, sky.seconds, &[], &[])?;
+        png(
+            &format!("fall-friend-{shown:03}"),
+            size,
+            &viewport.texture.pixels()?,
+        )?;
+        shown += 1
+    }
+    Ok(())
+}
 /// Pictures from the deck, for looking at. `VERON_LAKE_VIEWS` picks some by
 /// their names, `VERON_LAKE_TIMES` the times of day. Without names, or with
 /// `timing`, it is timed too.
@@ -52,6 +195,7 @@ fn lake_views() -> Result<()> {
         amount: 1.,
         frame: sky.frame,
         blink: 0.,
+        drained: 0.,
     });
     let frame = Pose(sky.frame);
     let picture = sky.room.unwrap().screen();

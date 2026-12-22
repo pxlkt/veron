@@ -35,6 +35,14 @@ const BACK_ROW: f32 = 3.05;
 /// can get up past it.
 const FRONT_TABLES: [f32; 2] = [-1.31, 1.31];
 const BACK_TABLES: [f32; 3] = [-2.37, 0.27, 2.37];
+/// The rings of steps down to the lake: where the middle of each is, how high
+/// they are, and how wide.
+const RINGS: [(f32, f32); 3] = [(6.24, -1.72), (6.86, -2.32), (7.48, -2.92)];
+const RING: f32 = 0.88;
+/// From the back of the deck, as far as the porch.
+const JETTY: [f32; 2] = [MIDDLE + RADIUS - 0.35, 56.];
+/// Angles from straight back, toward either side.
+const WINDBREAK: [f32; 2] = [0.17, 1.22];
 /// Where the plan has the screen.
 const NEARER: f32 = -3.7;
 
@@ -95,26 +103,51 @@ pub(super) fn plan() -> Plan {
         ground: ground(),
     }
 }
-/// The deck, up to its rim and its wall of slats.
+/// The deck and the rings of steps round it, and the jetty. Whoever leaves them
+/// falls into the lake.
 fn ground() -> Ground {
-    let inner = RADIUS - 0.5;
-    let wide = [[-RADIUS, MIDDLE - RADIUS], [RADIUS, MIDDLE + RADIUS]];
-    let mut floors = vec![
-        (wide, FLOOR),
-        ([[-RADIUS, TIER], [RADIUS, MIDDLE + RADIUS]], FLOOR + RISER),
-    ];
+    let round = |r: f32, height| Floor {
+        round: Some(([0., MIDDLE], r)),
+        ..Floor::new([[-r, MIDDLE - r], [r, MIDDLE + r]], height)
+    };
+    let mut floors: Vec<_> = (RINGS.iter().rev())
+        .map(|&(r, y)| round(r + RING / 2., y))
+        .collect();
+    floors.push(round(RADIUS + 0.05, FLOOR));
+    let mut back = round(RADIUS + 0.05, FLOOR + RISER);
+    back.area[0][1] = TIER;
+    floors.push(back);
+    let [from, to] = JETTY;
+    floors.push(Floor::new(
+        [[-0.85, from], [0.85, to]],
+        FLOOR + RISER - 0.05,
+    ));
     // The riser is too high to step up but for where the steps are.
     let mut walls = vec![[[-3.7, TIER - 0.02], [3.7, TIER + 0.02]]];
     for side in [-1., 1.] {
         for (k, h) in [(0, 0.207), (1, 0.413)] {
             let (x, z) = (side * 4.35, TIER - 0.46 + 0.3 * k as f32);
-            floors.push(([[x - 0.65, z - 0.15], [x + 0.65, z + 0.15]], FLOOR + h))
+            floors.push(Floor::new(
+                [[x - 0.65, z - 0.15], [x + 0.65, z + 0.15]],
+                FLOOR + h,
+            ))
         }
         walls.push(if side < 0. {
-            [[-9., TIER - 0.7], [-5., TIER + 0.02]]
+            [[-RADIUS, TIER - 0.7], [-5., TIER + 0.02]]
         } else {
-            [[5., TIER - 0.7], [9., TIER + 0.02]]
+            [[5., TIER - 0.7], [RADIUS, TIER + 0.02]]
         });
+        // The slats behind the seats, which leave the jetty open.
+        for i in 0..=20 {
+            let [from, to] = WINDBREAK;
+            let (s, c) = (side * (from + (to + 0.02 - from) * i as f32 / 20.)).sin_cos();
+            let r = RADIUS - 0.35;
+            walls.push(around([r * s, MIDDLE + r * c], [0.08; 2]))
+        }
+        walls.push(around([side * FIRE[0], FIRE[2]], [0.36; 2]));
+        for z in posts() {
+            walls.push(around([side * 0.9, z], [0.08; 2]))
+        }
     }
     let half = [WIDTH / 2., (HEAD - FOOT) / 2.];
     let middle = (HEAD + FOOT) / 2.;
@@ -122,10 +155,11 @@ fn ground() -> Ground {
     walls.extend(BACK.map(|x| around([x, BACK_ROW + middle], half)));
     walls.extend(FRONT_TABLES.map(|x| around([x, 0.1], [0.25; 2])));
     walls.extend(BACK_TABLES.map(|x| around([x, BACK_ROW + 0.1], [0.25; 2])));
+    walls.extend(lanterns().map(|[x, z]| around([x, z], [0.06; 2])));
     Ground {
         floors,
         walls,
-        round: Some(([0., MIDDLE], inner)),
+        water: Some(LAKE),
     }
 }
 fn around([x, z]: [f32; 2], [w, d]: [f32; 2]) -> Area {
@@ -580,8 +614,8 @@ fn deck(b: &mut Builder) {
         128,
     );
     // Rings of steps run down into the lake.
-    for (k, y) in [(0., -1.72), (1., -2.32), (2., -2.92)] {
-        let r = RADIUS + 0.1 + 0.62 * k;
+    for (r, y) in RINGS {
+        let r = r - RING / 2. + 0.3;
         turned(
             b,
             Bent,
@@ -625,8 +659,7 @@ fn windbreak(b: &mut Builder) {
     let floor = FLOOR + RISER;
     let tall = 1.95;
     for side in [-1., 1.] {
-        // Angles from straight back, toward either side.
-        let (from, to) = (0.17, 1.22);
+        let [from, to] = WINDBREAK;
         let mut arc = |m, radius: f32, y: f32, h: f32, d: f32, ao: f32| {
             for (dr, face) in [(-d / 2., -1.), (d / 2., 1.)] {
                 b.grid(m, [28, 1], |i, j| {
@@ -832,9 +865,16 @@ fn lantern(b: &mut Builder, [x, y, z]: Point) {
     );
 }
 /// From the back of the deck to a cabin on stilts, near the shore.
+/// Posts on either side of the jetty, and lanterns by turns.
+fn posts() -> impl Iterator<Item = f32> {
+    (0..12).map(|k| 11.5 + 4. * k as f32)
+}
+fn lanterns() -> impl Iterator<Item = [f32; 2]> {
+    (0..5).map(|k| [if k % 2 == 0 { -0.816 } else { 0.816 }, 14. + 9. * k as f32])
+}
 fn jetty(b: &mut Builder) {
     let y = FLOOR + RISER - 0.05;
-    let (from, to) = (MIDDLE + RADIUS - 0.35, 56.);
+    let [from, to] = JETTY;
     b.grid(Plank, [2, 48], |i, j| {
         let z = from + (to - from) * j as f32 / 48.;
         ([0.8 * (i as f32 - 1.), y, z], [0., 1., 0.], 0.95)
@@ -847,17 +887,15 @@ fn jetty(b: &mut Builder) {
             0.012,
             0.,
         );
-        for k in 0..12 {
-            post(b, [side * 0.9, y + 0.26, 11.5 + 4. * k as f32]);
+        for z in posts() {
+            post(b, [side * 0.9, y + 0.26, z]);
         }
     }
-    for k in 0..12 {
-        let z = 11.5 + 4. * k as f32;
+    for z in posts() {
         b.rounded(Plank, [0., y - 0.27, z], [1.9, 0.14, 0.12], 0.015, 0.);
     }
-    for k in 0..5 {
-        let x = if k % 2 == 0 { -0.8 } else { 0.8 };
-        lantern(b, [x * 1.02, y, 14. + 9. * k as f32]);
+    for [x, z] in lanterns() {
+        lantern(b, [x, y, z])
     }
     let (w, d, z) = (3.1, 3.6, 60.);
     b.block(

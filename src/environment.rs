@@ -102,6 +102,8 @@ pub struct Room {
     pub frame: Matrix,
     /// How dark it has gone while the seat is changed.
     pub blink: f32,
+    /// How much of all color has gone, once they fell out of it.
+    pub drained: f32,
 }
 impl Room {
     pub fn screen(&self) -> Screen {

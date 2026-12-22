@@ -1,6 +1,7 @@
 //! Veron's WebGL2 / WebXR renderer.
 import { type Frame, type Matrix, PAGE_VIEW, type Placement, type Renderer, type Surface, type World } from "../contract.ts";
 import {
+  drainedFrag,
   eyeFrag,
   eyeVert,
   sheetFrag,
@@ -10,6 +11,7 @@ import { BackdropPipeline, envIndex, skyDark } from "./backdrop.ts";
 import {
   type Caps,
   type EyeTarget,
+  FULLSCREEN_VERT,
   createEyeTarget,
   createTexture2D,
   disposeEyeTarget,
@@ -171,6 +173,13 @@ export function createRenderer(canvas: HTMLCanvasElement): VeronRenderer {
     picture: gl.getUniformLocation(sheetProg, "picture"),
   };
 
+  const drainProg = linkProgram(gl, FULLSCREEN_VERT, drainedFrag, "drained");
+  const drainU = {
+    picture: gl.getUniformLocation(drainProg, "picture"),
+    corner: gl.getUniformLocation(drainProg, "corner"),
+    much: gl.getUniformLocation(drainProg, "much"),
+  };
+
   const materials = new Materials(gl);
   const halls = new HallRenderer(gl, emptyVao, reversedZ, materials);
   const lake = new LakeRenderer(gl, emptyVao, reversedZ, materials);
@@ -187,6 +196,8 @@ export function createRenderer(canvas: HTMLCanvasElement): VeronRenderer {
   // 1 render pass + 1 resolve blit instead of 2 cuts ~0.6 ms on Radeon 610M.
   let stereoTarget: EyeTarget | null = null;
   let stereoSamples = 0;
+  // What an eye is drawn to first while color drains from it.
+  let drainTarget: EyeTarget | null = null;
 
   // Pre-allocated scratch buffers (zero per-frame allocations).
   const scratchClip = new Float32Array(16);
@@ -565,9 +576,54 @@ export function createRenderer(canvas: HTMLCanvasElement): VeronRenderer {
     gl.depthMask(true);
   }
 
+  /** How much of all color is gone. */
+  const drainedBy = ({ sky: { room } }: Frame): number => (room ? room.drained * room.amount : 0);
+
+  /** `drawEye` with that color gone. A film in a layer of its own would keep its
+   *  color, so it is drawn along with the rest. */
+  function drawDrained(
+    frame: Frame,
+    pose: Matrix,
+    fov: Fov,
+    framebuffer: WebGLFramebuffer | null,
+    [x, y, w, h]: [number, number, number, number],
+    transparent: boolean,
+  ): void {
+    if (!drainTarget || drainTarget.width < w || drainTarget.height < h) {
+      const [wide, high] = [Math.max(w, drainTarget?.width ?? 0), Math.max(h, drainTarget?.height ?? 0)];
+      if (drainTarget) disposeEyeTarget(gl, drainTarget);
+      drainTarget = createEyeTarget(gl, wide, high, pageSamples, eyeDepthFormat);
+    }
+    const { msaaFbo, resolveFbo, resolveTex } = drainTarget;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, msaaFbo);
+    drawEye(frame, pose, fov, 0, 0, w, h, false, transparent, true);
+    gl.invalidateFramebuffer(gl.FRAMEBUFFER, invDepthArr);
+    gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, resolveFbo);
+    gl.blitFramebuffer(0, 0, w, h, 0, 0, w, h, gl.COLOR_BUFFER_BIT, gl.NEAREST);
+
+    gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
+    gl.viewport(x, y, w, h);
+    gl.disable(gl.DEPTH_TEST);
+    gl.disable(gl.BLEND);
+    gl.disable(gl.CULL_FACE);
+    gl.useProgram(drainProg);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, resolveTex);
+    gl.uniform1i(drainU.picture, 0);
+    gl.uniform2i(drainU.corner, x, y);
+    gl.uniform1f(drainU.much, drainedBy(frame));
+    gl.bindVertexArray(emptyVao);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    gl.bindVertexArray(null);
+  }
+
   function updateFrameResources(frame: Frame, forceBackdrop: boolean): void {
     const nowMs = performance.now();
     const room = frame.sky.room;
+    if (drainTarget && !drainedBy(frame)) {
+      disposeEyeTarget(gl, drainTarget);
+      drainTarget = null;
+    }
     if (room?.world === "Lake") {
       if (!lake.asked) lake.prepare().catch(console.error);
     } else if (room) {
@@ -615,6 +671,11 @@ export function createRenderer(canvas: HTMLCanvasElement): VeronRenderer {
       gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
       for (let i = 0; i < eyeCount; i++) {
         const e = eyes[i]!;
+        if (drainedBy(frame) > 0) {
+          const at: [number, number, number, number] = [e.viewportX, e.viewportY, e.viewportW, e.viewportH];
+          drawDrained(frame, e.pose, e.fov, framebuffer, at, transparent);
+          continue;
+        }
         drawEye(
           frame,
           e.pose,
@@ -641,19 +702,23 @@ export function createRenderer(canvas: HTMLCanvasElement): VeronRenderer {
     if (forceBackdrop) backdrop.invalidate();
     updateFrameResources(frame, forceBackdrop);
     const target = ensurePageTarget();
-    gl.bindFramebuffer(gl.FRAMEBUFFER, target.msaaFbo);
-    drawEye(frame, pose, fov, 0, 0, target.width, target.height, false, false, true);
-    gl.invalidateFramebuffer(gl.FRAMEBUFFER, invDepthArr);
+    if (drainedBy(frame) > 0) {
+      drawDrained(frame, pose, fov, target.resolveFbo, [0, 0, target.width, target.height], false);
+    } else {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, target.msaaFbo);
+      drawEye(frame, pose, fov, 0, 0, target.width, target.height, false, false, true);
+      gl.invalidateFramebuffer(gl.FRAMEBUFFER, invDepthArr);
 
-    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, target.msaaFbo);
-    gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, target.resolveFbo);
-    gl.blitFramebuffer(
-      0, 0, target.width, target.height,
-      0, 0, target.width, target.height,
-      gl.COLOR_BUFFER_BIT,
-      gl.NEAREST,
-    );
-    gl.invalidateFramebuffer(gl.READ_FRAMEBUFFER, invColorArr);
+      gl.bindFramebuffer(gl.READ_FRAMEBUFFER, target.msaaFbo);
+      gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, target.resolveFbo);
+      gl.blitFramebuffer(
+        0, 0, target.width, target.height,
+        0, 0, target.width, target.height,
+        gl.COLOR_BUFFER_BIT,
+        gl.NEAREST,
+      );
+      gl.invalidateFramebuffer(gl.READ_FRAMEBUFFER, invColorArr);
+    }
 
     gl.bindFramebuffer(gl.READ_FRAMEBUFFER, target.resolveFbo);
     gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, null);
@@ -772,12 +837,14 @@ export function createRenderer(canvas: HTMLCanvasElement): VeronRenderer {
       xr.dispose();
       halls.dispose();
       lake.dispose();
-    materials.dispose();
+      materials.dispose();
       backdrop.dispose();
       surfaces.dispose();
       figures.dispose();
       if (pageTarget) disposeEyeTarget(gl, pageTarget);
       if (stereoTarget) disposeEyeTarget(gl, stereoTarget);
+      if (drainTarget) disposeEyeTarget(gl, drainTarget);
+      gl.deleteProgram(drainProg);
       gl.deleteProgram(eyeProg);
       gl.deleteProgram(sheetProg);
       gl.deleteTexture(blankTex);

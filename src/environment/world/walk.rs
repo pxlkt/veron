@@ -20,6 +20,12 @@ const STARTS: f32 = 6.;
 const STOPS: f32 = 9.;
 /// How much of the way up or down a step the eyes get in a second.
 const CLIMB: f32 = 9.;
+/// No step up is higher than this, and what is further down than that is
+/// fallen to.
+const STEP: f32 = 0.65;
+const DROP: f32 = 0.45;
+/// How far above the water the eyes of whoever fell into it stay.
+const AFLOAT: f32 = 0.45;
 /// A stick pushed less than this far is at rest.
 const REST: f32 = 0.18;
 /// Getting out of a seat takes this long.
@@ -27,23 +33,74 @@ const RISE: f32 = 0.7;
 /// A stride is no longer than this, so that nobody steps through a wall.
 const STRIDE: f32 = 0.05;
 
+/// Somewhere to stand.
+#[cfg_attr(test, derive(serde::Serialize))]
+pub struct Floor {
+    pub area: Area,
+    pub height: f32,
+    /// The middle and the radius of a circle that ends it as well.
+    pub round: Option<([f32; 2], f32)>,
+}
+impl Floor {
+    pub fn new(area: Area, height: f32) -> Self {
+        Self {
+            area,
+            height,
+            round: None,
+        }
+    }
+    fn holds(&self, [x, z]: [f32; 2]) -> bool {
+        let [a, b] = self.area;
+        a[0] <= x
+            && x <= b[0]
+            && a[1] <= z
+            && z <= b[1]
+            && (self.round).is_none_or(|([mx, mz], r)| (x - mx).hypot(z - mz) <= r)
+    }
+}
 #[derive(Default)]
 #[cfg_attr(test, derive(serde::Serialize))]
 pub struct Ground {
     /// Each lies over those before it.
-    pub floors: Vec<(Area, f32)>,
+    pub floors: Vec<Floor>,
     /// What is in the way.
     pub walls: Vec<Area>,
-    /// The middle and the radius of what one stays inside of, if it is round.
-    pub round: Option<([f32; 2], f32)>,
+    /// How high the water is that whoever walks off the floors falls into.
+    /// Without it the first floor goes on for ever.
+    pub water: Option<f32>,
 }
 impl Ground {
-    pub fn floor(&self, [x, z]: [f32; 2]) -> f32 {
-        let over = |[a, b]: &Area| a[0] <= x && x <= b[0] && a[1] <= z && z <= b[1];
-        (self.floors.iter().rev())
-            .find(|f| over(&f.0))
-            .unwrap_or(&self.floors[0])
-            .1
+    pub fn floor(&self, at: [f32; 2]) -> f32 {
+        self.under(at).unwrap_or(self.floors[0].height)
+    }
+    /// The floor there, unless there is only water.
+    pub fn under(&self, at: [f32; 2]) -> Option<f32> {
+        match self.floors.iter().rev().find(|f| f.holds(at)) {
+            Some(floor) => Some(floor.height),
+            None if self.water.is_some() => None,
+            None => Some(self.floors[0].height),
+        }
+    }
+    /// Where someone gets to who goes from one place toward another a little
+    /// way off, and is so high above the floor.
+    fn stride(&self, from: [f32; 2], to: [f32; 2], lift: f32) -> Option<[f32; 2]> {
+        let to = self.clear(to)?;
+        let Some(floor) = self.under(from) else {
+            return Some(to);
+        };
+        let most = floor + STEP + lift;
+        // Who has come down right beside what is too high gets away from it.
+        let fits = self.under(to).is_none_or(|h| h <= most)
+            && (self.roomy(to, most) || !self.roomy(from, most));
+        fits.then_some(to)
+    }
+    /// Whether nothing right beside them is higher than that.
+    fn roomy(&self, [x, z]: [f32; 2], most: f32) -> bool {
+        (0..8).all(|i| {
+            let (s, c) = (i as f32 * std::f32::consts::FRAC_PI_4).sin_cos();
+            let beside = [x + GIRTH * s, z + GIRTH * c];
+            self.under(beside).is_none_or(|h| h <= most)
+        })
     }
     /// The nearest place to `at` that is clear of what stands near it, if
     /// there is one a few steps away.
@@ -52,13 +109,6 @@ impl Ground {
             let was = at;
             for &wall in &self.walls {
                 at = out(at, wall)
-            }
-            if let Some(([x, z], r)) = self.round {
-                let (dx, dz) = (at[0] - x, at[1] - z);
-                let k = (r - GIRTH) / dx.hypot(dz).max(1e-6);
-                if k < 1. {
-                    at = [x + dx * k, z + dz * k]
-                }
             }
             if (at[0] - was[0]).abs() + (at[1] - was[1]).abs() < 1e-5 {
                 return Some(at);
@@ -79,7 +129,10 @@ impl Ground {
                 // Rounding, which the browser has another of, decides neither
                 // which of two is nearer nor whether one touches a wall.
                 let free = |to: [f32; 2]| (to[0] - at[0]).hypot(to[1] - at[1]) < 1e-4;
-                if far < best.1 - 1e-4 && self.clear(at).is_some_and(free) {
+                if far < best.1 - 1e-4
+                    && self.under(at).is_some()
+                    && self.clear(at).is_some_and(free)
+                {
                     best = (at, far)
                 }
             }
@@ -124,6 +177,8 @@ pub struct Walk {
     /// How high they have jumped, and how fast they rise.
     lift: f32,
     rises: f32,
+    /// How long since there was nothing under them any more.
+    fell: Option<f32>,
 }
 impl Walk {
     /// Out of a seat, where one looks along `seat`, by someone whose eyes are
@@ -139,7 +194,14 @@ impl Walk {
             up: 0.,
             lift: 0.,
             rises: 0.,
+            fell: None,
         }
+    }
+    /// The same, once they stand.
+    pub fn beside(ground: &Ground, seat: Matrix) -> Self {
+        let mut walk = Self::begin(ground, seat, Pose(seat).origin());
+        walk.update(ground, [0.; 2], [0.; 2], RISE);
+        walk
     }
     /// Off the floor, if they are on it.
     pub fn jump(&mut self) {
@@ -149,7 +211,11 @@ impl Walk {
     }
     /// Whether they are in the air.
     pub fn jumps(&self) -> bool {
-        self.lift > 0. || self.rises > 0.
+        self.lift > 0. || self.rises > 0. || self.fell.is_some()
+    }
+    /// For how many seconds they have been falling, or lain in the water.
+    pub fn fell(&self) -> Option<f32> {
+        self.fell
     }
     /// How far they are up, from 0 to 1.
     pub fn risen(&self) -> f32 {
@@ -164,10 +230,25 @@ impl Walk {
     /// is what walls stop.
     pub fn update(&mut self, ground: &Ground, push: [f32; 2], aside: [f32; 2], dt: f32) {
         if self.up < RISE {
-            self.up += dt;
+            // Rounding, which the browser has another of, takes no frame more.
+            self.up += dt + 1e-6;
             let k = self.risen();
             let to = [self.to[0], ground.floor(self.to) + STANDS, self.to[1]];
             self.at = std::array::from_fn(|i| self.from[i] + (to[i] - self.from[i]) * k);
+            return;
+        }
+        if let Some((since, water)) = self.fell.as_mut().zip(ground.water) {
+            *since += dt;
+            self.rises -= FALL * dt;
+            // The water catches them softly.
+            let left = water + AFLOAT - self.at[1];
+            let falls = (self.rises * dt).max(left * (1. - (-CLIMB * dt).exp()));
+            let k = (-STOPS / 3. * dt).exp();
+            self.velocity = self.velocity.map(|v| v * k);
+            let [x, y, z] = self.at;
+            let at = [x + self.velocity[0] * dt, z + self.velocity[1] * dt];
+            let [x, z] = ground.clear(at).unwrap_or([x, z]);
+            self.at = [x, y + falls, z];
             return;
         }
         let wants = push.map(|v| v * SPEED);
@@ -182,11 +263,20 @@ impl Walk {
         let was = [self.at[0] + aside[0], self.at[2] + aside[1]];
         let mut at = was;
         for _ in 0..steps as usize {
-            let to = std::array::from_fn(|i| at[i] + self.velocity[i] * dt / steps);
-            match ground.clear(to) {
-                // Nobody is pushed about who only leans over something.
-                Some(to) if speed > 0. => at = to,
-                _ => break,
+            // Nobody is pushed about who only leans over something.
+            if speed == 0. {
+                break;
+            }
+            let by = self.velocity.map(|v| v * dt / steps);
+            // What is too high to step on is walked along as well.
+            let to = [by, [by[0], 0.], [0., by[1]]]
+                .into_iter()
+                .find_map(|by| ground.stride(at, [at[0] + by[0], at[1] + by[1]], self.lift));
+            let Some(to) = to else { break };
+            at = to;
+            if ground.under(at).is_none() {
+                self.fell = Some(0.);
+                break;
             }
         }
         // What stops them stops them: they do not run on against it. Nor are
@@ -196,9 +286,17 @@ impl Walk {
             let k = (speed / went[0].hypot(went[1]).max(1e-6)).min(1.);
             self.velocity = went.map(|v| v * k)
         }
+        if self.fell.is_some() {
+            (self.at[0], self.at[2]) = (at[0] - aside[0], at[1] - aside[1]);
+            return;
+        }
         let eyes = ground.floor(at) + STANDS;
         let k = 1. - (-CLIMB * dt).exp();
-        let low = self.at[1] - self.lift;
+        let mut low = self.at[1] - self.lift;
+        if low - eyes > DROP {
+            self.lift += low - eyes;
+            low = eyes
+        }
         self.lift += self.rises * dt - FALL * dt * dt / 2.;
         self.rises -= FALL * dt;
         if self.lift <= 0. {
@@ -236,7 +334,7 @@ pub fn push([x, y]: [f32; 2], head: Matrix) -> [f32; 2] {
 mod tests {
     use super::*;
     use crate::environment::World;
-    use std::collections::{HashSet, VecDeque};
+    use std::collections::{HashMap, HashSet, VecDeque};
 
     /// What there is of the mesh from above, and its lowest and highest.
     fn things(world: World) -> Vec<(Area, [f32; 2])> {
@@ -269,7 +367,12 @@ mod tests {
             let plan = world.plan();
             let things = things(world);
             // Rows of chairs are close, and one goes past them sideways.
-            let shins = if world == World::Cinema { 0.85 } else { 0.5 };
+            // The steps round the lake's deck are high.
+            let shins = match world {
+                World::Cinema => 0.85,
+                World::Lake => STEP,
+                World::Penthouse => 0.5,
+            };
             // Everywhere one gets to on foot from the home seat.
             let key = |at: [f32; 2]| at.map(|v| (v * 10.).round() as i32);
             let start = up(world, plan.home);
@@ -278,9 +381,12 @@ mod tests {
             while let Some(at) = next.pop_front() {
                 for (dx, dz) in [(0.1, 0.), (-0.1, 0.), (0., 0.1), (0., -0.1)] {
                     let to = [at[0] + dx, at[1] + dz];
-                    let Some(clear) = plan.ground.clear(to) else {
+                    let Some(clear) = plan.ground.stride(at, to, 0.) else {
                         continue;
                     };
+                    if plan.ground.under(clear).is_none() {
+                        continue;
+                    }
                     if (clear[0] - at[0]).hypot(clear[1] - at[1]) < 0.03 {
                         continue;
                     }
@@ -291,17 +397,33 @@ mod tests {
                 }
             }
             let free: Vec<_> = known.iter().map(|k| k.map(|v| v as f32 / 10.)).collect();
+            // By where they are, as there are many.
+            let cell = |v: f32| (v / 0.5).floor() as i32;
+            let mut near: HashMap<[i32; 2], Vec<_>> = HashMap::new();
+            for thing in &things {
+                let [a, b] = thing.0;
+                for x in cell(a[0] - 0.06)..=cell(b[0] + 0.06) {
+                    for z in cell(a[1] - 0.06)..=cell(b[1] + 0.06) {
+                        near.entry([x, z]).or_default().push(thing)
+                    }
+                }
+            }
             let bad: Vec<_> = (free.iter())
                 .filter_map(|&[x, z]| {
                     let floor = plan.ground.floor([x, z]);
-                    let hit = (things.iter()).find(|([a, b], [low, high])| {
+                    // One can come down right beside a high step.
+                    if !plan.ground.roomy([x, z], floor + STEP) {
+                        return None;
+                    }
+                    let hit = near.get(&[cell(x), cell(z)])?.iter().find(|thing| {
+                        let ([a, b], [low, high]) = thing;
                         let near = [x.clamp(a[0], b[0]), z.clamp(a[1], b[1])];
                         // From their shins to their eyes.
                         *high > floor + shins
                             && *low < floor + 1.7
                             && (x - near[0]).hypot(z - near[1]) < 0.06
                     })?;
-                    Some(([x, z], *hit))
+                    Some(([x, z], **hit))
                 })
                 .collect();
             assert!(
@@ -321,9 +443,12 @@ mod tests {
     #[test]
     fn walking_starts_and_stops_gently_and_slides_along_walls() {
         let ground = Ground {
-            floors: vec![([[-9.; 2], [9.; 2]], 0.), ([[2., -9.], [9.; 2]], 0.3)],
+            floors: vec![
+                Floor::new([[-9.; 2], [9.; 2]], 0.),
+                Floor::new([[2., -9.], [9.; 2]], 0.3),
+            ],
             walls: vec![[[-9., -3.], [9., -2.9]]],
-            round: None,
+            water: None,
         };
         let mut w = Walk::begin(&ground, Pose::aimed([0., 1.1, 0.], 0., 0.), [0., 1.1, 0.]);
         let dt = 1. / 90.;
@@ -356,7 +481,10 @@ mod tests {
     #[test]
     fn a_jump_leaves_the_floor_and_lands_on_it() {
         let ground = Ground {
-            floors: vec![([[-9.; 2], [9.; 2]], 0.), ([[-9., -9.], [9., -1.]], 0.3)],
+            floors: vec![
+                Floor::new([[-9.; 2], [9.; 2]], 0.),
+                Floor::new([[-9., -9.], [9., -1.]], 0.3),
+            ],
             ..Default::default()
         };
         let seat = [0., 1.1, 0.];
@@ -389,6 +517,46 @@ mod tests {
             w.at[2] < -1. && (w.at[1] - 0.3 - STANDS).abs() < 0.01,
             "{w:?}"
         )
+    }
+    #[test]
+    fn who_walks_off_the_edge_falls_into_the_water() {
+        // A round deck with a step below it, which is too high to get back up.
+        let round = |r, height| Floor {
+            round: Some(([0.; 2], r)),
+            ..Floor::new([[-9.; 2], [9.; 2]], height)
+        };
+        let ground = Ground {
+            floors: vec![round(4., -1.), round(3., 0.)],
+            water: Some(-2.),
+            ..Default::default()
+        };
+        let mut w = Walk::beside(&ground, Pose::aimed([0., 1.1, 0.], 0., 0.));
+        assert_eq!((w.at, w.risen()), ([0., STANDS, 0.], 1.));
+        let dt = 1. / 90.;
+        let mut go = |push, until: &dyn Fn(&Walk) -> bool| {
+            let mut lowest = f32::INFINITY;
+            for _ in 0..900 {
+                w.update(&ground, push, [0.; 2], dt);
+                lowest = lowest.min(w.at[1]);
+                if until(&w) {
+                    return (w, lowest);
+                }
+            }
+            panic!("{w:?}")
+        };
+        let (down, _) = go([1., 0.], &|w| w.at[0] > 3.02);
+        assert!(down.jumps() && down.fell().is_none());
+        go([0.; 2], &|w| !w.jumps());
+        let (_, lowest) = go([0.; 2], &|w| w.speed() == 0.);
+        assert!((lowest + 1. - STANDS).abs() < 1e-3, "{lowest}");
+        // They get no further back than under the edge.
+        go([-1., 0.3], &|w| w.at[2] > 1.);
+        let (at, _) = go([1., 0.], &|w| w.fell().is_some());
+        assert!(at.at[0].hypot(at.at[2]) > 4. && at.at[1] > STANDS - 1.01);
+        // A stick no longer helps them, and they stay above the water.
+        let (at, lowest) = go([-1., 0.], &|w| w.fell() > Some(2.));
+        assert!(at.at[0].hypot(at.at[2]) > 4. && at.speed() < 0.02);
+        assert!(at.at[1] == lowest && (lowest + 2. - AFLOAT).abs() < 1e-3);
     }
     #[test]
     fn a_push_goes_where_the_head_looks() {

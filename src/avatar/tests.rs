@@ -526,6 +526,7 @@ fn look_at_oneself() -> Result<()> {
         amount: 1.,
         frame: sky.frame,
         blink: 0.,
+        drained: 0.,
     });
     let own = Pose(sky.frame).then(place.seat_frame(seat));
     let mut scene = world(sky, &film.image(), vec![]);
@@ -663,6 +664,7 @@ fn look_at_who_sits() -> Result<()> {
                 amount: 1.,
                 frame: sky.frame,
                 blink: 0.,
+                drained: 0.,
             });
             let own = Pose(sky.frame).then(place.seat_frame(seat));
             let mut scene = world(sky, &film.image(), vec![]);

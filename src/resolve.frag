@@ -11,8 +11,10 @@ layout(location=0) in vec2 uv;
 layout(location=0) out vec4 color;
 layout(input_attachment_index=0,binding=1) uniform subpassInputMS drawn;
 // How far green may be above red and blue, or 0 to leave every color alone.
-// Then whether what is not covered stays see-through.
-layout(push_constant) uniform Params { float limit; float cut; } p;
+// Then whether what is not covered stays see-through, and how much of all
+// color is gone.
+layout(push_constant) uniform Params { float limit; float cut; float drained; } p;
+#include "drained.glsl"
 const int SAMPLES=4;
 const vec3 KEY=vec3(0.,1.,0.);
 vec3 guarded(vec3 c){
@@ -28,6 +30,11 @@ void main(){
     vec4 c=vec4(0.);
     for(int i=0;i<SAMPLES;i++)c+=subpassLoad(drawn,i);
     c/=float(SAMPLES);
+    if(p.drained>0.){
+        // The window's green is no color, and stays.
+        vec3 real=p.limit>0. ? KEY*(1.-c.a) : vec3(0.);
+        c.rgb=real+drained(max(c.rgb-real,0.),p.drained);
+    }
     if(p.limit>0.){
         // Take the window's green out, and put it back once the rest is held.
         float real=1.-c.a, rest=max(c.a,1./255.);
