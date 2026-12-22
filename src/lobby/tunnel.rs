@@ -65,10 +65,14 @@ pub fn bound(command: &mut Command) -> &mut Command {
 pub fn program() -> PathBuf {
     let own = crate::files::at("bin/cloudflared");
     if own.is_file() {
-        own
-    } else {
-        "cloudflared".into()
+        return own;
     }
+    // Where it is, as it may be run without a PATH.
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    std::env::split_paths(&path)
+        .map(|folder| folder.join("cloudflared"))
+        .find(|program| program.is_file())
+        .unwrap_or_else(|| "cloudflared".into())
 }
 /// Whether Cloudflare turns the tunnel away. It would be asked again forever.
 fn refused(line: &str) -> bool {
@@ -274,6 +278,13 @@ fn a_tunnel_that_is_gone_is_told_from_a_bad_connection() {
         "there are no free edge addresses left to resolve to"
     ));
     assert!(!refused("ERR Failed to dial a quic connection"))
+}
+#[test]
+#[ignore = "needs cloudflared"]
+fn it_is_found_without_a_path() {
+    let mut command = Command::new(program());
+    let status = command.arg("--version").env("PATH", "").status();
+    assert!(status.unwrap().success())
 }
 #[test]
 fn asks_for_an_address() {
