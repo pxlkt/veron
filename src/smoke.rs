@@ -1439,6 +1439,8 @@ fn the_world_through_each_eye() -> Result<()> {
         run(&mut app, &mut time, 1000)?;
         assert_eq!(minis(&app.server.registry), was);
     }
+    let small = was.iter().map(|&id| (id, ui::shell::theater::MINI_SIZE));
+    wait_sizes(&mut app, &mut time, &small.collect::<Vec<_>>())?;
     // Its other button puts a small window into the taskbar, and its app's
     // icon has it back. The rest close up, and theater goes on.
     let r = &mut app.server.registry;

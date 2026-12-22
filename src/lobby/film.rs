@@ -345,7 +345,10 @@ mod tests {
             while start.elapsed() < Duration::from_secs(3) {
                 frame += 1;
                 let shade = (frame * 3) as u8;
-                window.upload(&[shade, 90, 200, 255].repeat((size[0] * size[1]) as usize))?;
+                // A slow card may still have the last one.
+                if window.ready()? {
+                    window.upload(&[shade, 90, 200, 255].repeat((size[0] * size[1]) as usize))?
+                }
                 film.feed(&gpu, &window, [0, 0, size[0] as i32, size[1] as i32], true)?;
                 while let Ok(m) = media.try_recv() {
                     match Kind::of(&m.bytes) {
