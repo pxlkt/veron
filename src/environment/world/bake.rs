@@ -208,8 +208,8 @@ fn kept(n: usize, m: u8, along: bool, cols: usize, thin: bool) -> Vec<usize> {
         17 => vec![0, 2, 4, 6, 8, 9, 11, 13, 15, 17],
         13 => vec![0, 2, 4, 6, 7, 9, 11, 13],
         // A valance is straight from top to bottom.
-        6 if !along && cols == 90 && m == Brass as u8 => vec![0, 6],
-        6 if !along && cols == 90 => vec![0, 2, 4, 6],
+        6 if !along && cols == 160 && m == Brass as u8 => vec![0, 6],
+        6 if !along && cols == 160 => vec![0, 2, 4, 6],
         36 if along && m == Piping as u8 => (0..=36).step_by(2).collect(),
         144 if along && m != Curtain as u8 => (0..=144).step_by(2).collect(),
         _ => (0..=n).collect(),
@@ -269,6 +269,14 @@ fn sheets(world: World, mesh: &Builder) -> Vec<Sheet> {
             let worth = worth(&eyes, &finish, min, max);
             let want = if far {
                 [0.; 2]
+            } else if p.cols >= 16 && p.rows >= 5 {
+                // Something small and round turns through all the light there
+                // is within a few pixels.
+                [(size[0] * worth).max(28.), (size[1] * worth).max(12.)]
+            } else if disc.is_some() && finish.layer == Layer::Metal {
+                // What shines on it goes by where its light is from, which the
+                // browser has a quarter as many pixels of.
+                size.map(|s| (s * worth).max(48.))
             } else {
                 size.map(|s| s * worth)
             };
@@ -291,21 +299,39 @@ fn sheets(world: World, mesh: &Builder) -> Vec<Sheet> {
                 rect: [0; 4],
             })
         };
-        if p.cols == 32 && p.rows == 3 {
+        // Whether a row of it is one point, as in the middle of something round.
+        let point =
+            |j: usize| p.cols > 2 && (1..=p.cols).all(|i| at(&vertex(i, j)) == at(&vertex(0, j)));
+        let closed = point(p.rows);
+        if p.rows == 1 && (closed || point(0)) && vertex(0, 0)[4].abs() == 1. {
+            let (hub, rim) = (vertex(0, closed as usize), vertex(0, !closed as usize));
+            let r = (rim[0] - hub[0]).hypot(rim[2] - hub[2]).max(0.001);
+            let all = (0..=1).flat_map(|j| (0..=p.cols).map(move |i| (i, j)));
+            let disc = Some([hub[0], hub[2], r]);
+            push(
+                &mut out,
+                all.map(|(i, j)| vertex(i, j)).collect(),
+                p.cols,
+                1,
+                disc,
+            );
+            continue;
+        }
+        if closed && p.rows == 3 {
             // A drum: its side, and those of its ends that any eye is over or
             // under, which lie flat in the pictures.
             let rows = |a: usize, b: usize| {
                 (a..=b)
-                    .flat_map(|j| (0..=32).map(move |i| (i, j)))
+                    .flat_map(|j| (0..=p.cols).map(move |i| (i, j)))
                     .map(|(i, j)| vertex(i, j))
             };
             let (hub, rim) = (vertex(0, 3), vertex(0, 2));
             let r = (rim[0] - hub[0]).hypot(rim[2] - hub[2]).max(0.001);
             let disc = Some([hub[0], hub[2], r]);
-            push(&mut out, rows(0, 1).collect(), 32, 1, None);
+            push(&mut out, rows(0, 1).collect(), p.cols, 1, None);
             let end: Vec<Vertex> = rows(2, 3).collect();
             if hub[1] < highest {
-                push(&mut out, end.clone(), 32, 1, disc)
+                push(&mut out, end.clone(), p.cols, 1, disc)
             }
             let base = vertex(0, 0)[1];
             if base > lowest {
@@ -313,7 +339,7 @@ fn sheets(world: World, mesh: &Builder) -> Vec<Sheet> {
                 for v in &mut end {
                     (v[1], v[4]) = (base, -1.)
                 }
-                push(&mut out, end, 32, 1, disc)
+                push(&mut out, end, p.cols, 1, disc)
             }
             continue;
         }

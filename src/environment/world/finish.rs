@@ -170,6 +170,12 @@ impl Finish {
             _ if is(Bronze) => metal([0.70, 0.45, 0.24], 0.9),
             _ if is(Stone) && inside => Self {
                 rough: 0.9,
+                // What a slab lies in pieces round has no seams.
+                grain: if flat && size[1] < 1e-3 {
+                    Grain::Floor
+                } else {
+                    Grain::Long
+                },
                 ..solid(Marble, 1.9, [0.80, 0.785, 0.755])
             },
             _ if is(Stone) => solid(Concrete, 2.2, [0.43, 0.41, 0.375]),
@@ -188,9 +194,11 @@ impl Finish {
                 ..floor(Parquet, 2.4, [0.290, 0.178, 0.105])
             },
             _ if is(Oak) => solid(Walnut, 1.5, [0.170, 0.088, 0.048]),
+            // Glass: all of it is one spot of the marble, which is polished, so
+            // that nothing shows in it but the room.
             _ if is(Bezel) => Self {
-                rough: 0.3,
-                ..solid(Layer::Plaster, 2., [0.006, 0.006, 0.007])
+                grain: Grain::Middle,
+                ..solid(Marble, 1e4, [0.006, 0.006, 0.007])
             },
             _ if is(Chalk) => dull(Layer::Plaster, 2., [0.74, 0.70, 0.635]),
             _ if is(Clay) => Self {

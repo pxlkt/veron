@@ -1,6 +1,8 @@
 //! Both suites share the terrace, glazing, and a passage beside the island.
 use super::*;
 use std::f32::consts::FRAC_PI_2;
+#[cfg(test)]
+use std::f32::consts::PI;
 
 pub(super) const BACK: f32 = 11.;
 const SOFA: f32 = -3.35;
@@ -244,15 +246,7 @@ fn suite(b: &mut Builder, plan: &Plan) {
     b.rounded(Wool, [BED, -0.98, 9.06], [3.76, 0.04, 3.44], 0.017, 0.);
     b.block(Metal, [BED, -0.87, 9.42], [2.08, 0.23, 2.32]);
     b.rounded(Oak, [BED, -0.73, 9.42], [2.55, 0.17, 2.58], 0.065, 0.);
-    let bedding = Builder::rounded_mesh::<8>;
-    bedding(
-        b,
-        Linen,
-        [BED, -0.533, 9.42],
-        [2.33, 0.286, 2.46],
-        0.135,
-        0.,
-    );
+    b.rounded_mesh::<3>(Linen, [BED, -0.533, 9.42], [2.33, 0.286, 2.46], 0.05, 0.);
     b.block(Oak, [BED, 0.05, 10.8], [4.76, 2.1, 0.19]);
     b.block(Led, [BED, 1.113, 10.8], [4.65, 0.026, 0.065]);
     for i in -3..=3 {
@@ -276,70 +270,16 @@ fn suite(b: &mut Builder, plan: &Plan) {
     for y in [0.85, 0.92] {
         b.block(Bronze, [BED, y, 10.68], [2.78, 0.02, 0.058]);
     }
+    // Each place has a pillow to lie on, and one that leans on the headboard.
     for seat in plan.seats.iter().filter(|s| s.part == super::BED) {
         let start = b.indices.len() as u32;
-        bedding(
-            b,
-            Pillow,
-            [seat.eye[0], -0.327, PILLOW],
-            [0.70, 0.148, 0.74],
-            0.073,
-            0.,
-        );
-        bedding(
-            b,
-            Mist,
-            [seat.eye[0], -0.326, PILLOW],
-            [0.706, 0.012, 0.748],
-            0.005,
-            0.,
-        );
+        let x = seat.eye[0];
+        pillow(b, [x, -0.345, 9.965], [0.70, 0.51], [0.1, 0.045], 0.);
+        pillow(b, [x, -0.165, 10.345], [0.68, 0.45], [0.085, 0.05], 1.26);
         b.chairs.push(start..b.indices.len() as u32)
     }
-    // The duvet rolls over the sides, with a folded linen cuff and a throw.
-    bedding(b, Linen, [BED, -0.383, 8.92], [2.42, 0.25, 1.62], 0.12, 0.);
-    // Shallow baffles, rolling into the folded edge.
-    b.grid(Linen, [108, 36], |i, j| {
-        let x = i as f32 / 108. * 2.22 - 1.11;
-        let z = j as f32 / 36. * 1.4 + 8.23;
-        let a = x * TAU / 0.37;
-        let c = (z - 8.23) * TAU / 0.35;
-        let h = 0.007 * (1. - a.cos()) * (1. - c.cos());
-        (
-            [BED + x, -0.257 + h, z],
-            [
-                -0.119 * a.sin() * (1. - c.cos()),
-                1.,
-                -0.126 * c.sin() * (1. - a.cos()),
-            ],
-            0.9 + 5. * h,
-        )
-    });
-    bedding(
-        b,
-        Cuff,
-        [BED, -0.265, 9.55],
-        [2.408, 0.117, 0.32],
-        0.058,
-        0.,
-    );
-    bedding(
-        b,
-        Throw,
-        [BED, -0.245, 8.55],
-        [2.46, 0.093, 0.59],
-        0.045,
-        0.,
-    );
+    duvet(b);
     for side in [-1., 1.] {
-        bedding(
-            b,
-            Throw,
-            [BED + side * 1.204, -0.431, 8.55],
-            [0.072, 0.41, 0.59],
-            0.035,
-            0.,
-        );
         let x = BED + side * 1.79;
         b.block(Oak, [x, -0.532, 10.32], [0.79, 0.31, 0.67]);
         b.block(Mist, [x, -0.531, 9.974], [0.742, 0.24, 0.034]);
@@ -365,7 +305,12 @@ fn suite(b: &mut Builder, plan: &Plan) {
     }
     plant(b, 6., 5.38, 1.86);
     // Dressing console and a framed landscape facing the bed.
-    b.block(Oak, [6.67, -0.22, 7.1], [0.48, 0.32, 2.45]);
+    b.block(Oak, [6.68, -0.22, 7.1], [0.46, 0.32, 2.45]);
+    for i in -1..=1 {
+        let z = 7.1 + i as f32 * 0.808;
+        b.block(Mist, [6.436, -0.225, z], [0.034, 0.27, 0.796]);
+        b.block(Bronze, [6.41, -0.145, z], [0.035, 0.014, 0.213]);
+    }
     b.block(Stone, [6.65, -0.038, 7.1], [0.52, 0.055, 2.51]);
     art(b, 6.86, 1., 7.16, 1.98, 1.44);
     vase(b, 6.62, 0., 6.25);
@@ -391,11 +336,194 @@ fn books(b: &mut Builder, x: f32, y: f32, z: f32) {
         );
     }
 }
+/// One pillow, its middle and its size, how far it swells to either side of
+/// its seam, and how far it is turned up from lying flat.
+#[cfg(test)]
+fn pillow(b: &mut Builder, [x, y, z]: Point, [w, d]: [f32; 2], swell: [f32; 2], up: f32) {
+    let (s, c) = up.sin_cos();
+    for (side, swell) in [1., -1.].into_iter().zip(swell) {
+        b.surface(Pillow, [16, 12], false, |i, j| {
+            // Finer toward the seam, where it curves most.
+            let near = |k: usize, n: f32| ((k as f32 / n - 0.5) * PI).sin();
+            let (u, v) = (near(i, 16.), side * near(j, 12.));
+            // Its corners stick out from sides that are drawn in.
+            let a = w / 2. * u * (1. - 0.055 * (1. - v * v));
+            let e = d / 2. * v * (1. - 0.075 * (1. - u * u));
+            let full = ((1. - u.powi(4)) * (1. - v.powi(4))).max(0.).sqrt();
+            let crease = 0.004 * (9. * u + 4. * v + 40. * x).sin() * (7. * v - 3. * u).cos();
+            let h = side * full * (swell + crease);
+            ([x + a, y + h * c + e * s, z + e * c - h * s], 1.)
+        })
+    }
+}
+/// How the duvet lies: its top and half its width, the end at the pillows and
+/// the one at the foot, how it rolls over its edges and how far down it hangs.
+#[cfg(test)]
+const TOP: f32 = -0.285;
+#[cfg(test)]
+const SPREAD: f32 = 1.205;
+#[cfg(test)]
+const ENDS: [f32; 2] = [9.7, 8.14];
+#[cfg(test)]
+const ROLL: f32 = 0.1;
+#[cfg(test)]
+const HANG: f32 = 0.345;
+/// How much higher than its edges the duvet is, `x` from the middle of the bed.
+#[cfg(test)]
+fn puff(x: f32, z: f32) -> f32 {
+    let edge = (SPREAD - ROLL - x.abs()).min(z - ENDS[1] - ROLL) / 0.22;
+    let edge = edge.clamp(0., 1.);
+    let folds = (5.3 * x + 2.1 * z).sin() * (3.7 * z - 1.9 * x).cos()
+        + 0.5 * (9.1 * z + 3.3 * x + 1.).sin() * (6.7 * x).cos();
+    edge * edge * (3. - 2. * edge) * (0.017 + 0.011 * folds)
+}
+/// How far out a fold stands where it hangs, `q` meters along its edge.
+#[cfg(test)]
+fn fold(q: f32) -> f32 {
+    0.009 * (q * 17.).sin() + 0.005 * (q * 29. + 1.).sin()
+}
+/// Cloth hanging over an edge: how far out and down it is at step `j` of 10,
+/// from its hem up.
+#[cfg(test)]
+fn hanging(j: usize, hang: f32, fold: f32) -> [f32; 2] {
+    if j > 5 {
+        let (s, c) = ((10 - j) as f32 / 5. * FRAC_PI_2).sin_cos();
+        return [ROLL * s, ROLL * (1. - c)];
+    }
+    let down = ROLL + (hang - ROLL) * (1. - j as f32 / 5.);
+    [ROLL + fold * (down - ROLL) / (HANG - ROLL), down]
+}
+/// It hangs over both sides and the foot. A cuff is turned down before the
+/// pillows, and a throw lies across the foot.
+#[cfg(test)]
+fn duvet(b: &mut Builder) {
+    let [head, foot] = ENDS;
+    let (w, near) = (SPREAD - ROLL, foot + ROLL);
+    b.surface(Linen, [56, 32], false, |i, j| {
+        let x = w * (i as f32 / 28. - 1.);
+        let z = near + (head - near) * j as f32 / 32.;
+        ([BED + x, TOP + puff(x, z), z], 1.)
+    });
+    // Along its edge, from the head on the left round the foot.
+    let (long, round) = (head - near, FRAC_PI_2 * ROLL);
+    let mut edge: Vec<([f32; 2], f32, f32)> = vec![];
+    for i in 0..=24 {
+        let k = i as f32 / 24.;
+        edge.push(([-w, head - long * k], -FRAC_PI_2, long * k))
+    }
+    for i in 1..6 {
+        let k = i as f32 / 6.;
+        edge.push(([-w, near], FRAC_PI_2 * (k - 1.), long + round * k))
+    }
+    for i in 0..=36 {
+        let k = i as f32 / 36.;
+        edge.push(([w * (2. * k - 1.), near], 0., long + round + 2. * w * k))
+    }
+    for i in 1..6 {
+        let k = i as f32 / 6.;
+        edge.push(([w, near], FRAC_PI_2 * k, long + round * (1. + k) + 2. * w))
+    }
+    for i in 0..=24 {
+        let k = i as f32 / 24.;
+        let q = long * (1. + k) + 2. * (round + w);
+        edge.push(([w, near + long * k], FRAC_PI_2, q))
+    }
+    b.surface(Linen, [edge.len() - 1, 10], false, |i, j| {
+        let ([x, z], turn, q) = edge[i];
+        let [out, down] = hanging(j, HANG, fold(q));
+        let (s, c) = turn.sin_cos();
+        ([BED + x + out * s, TOP - down, z - out * c], 1.)
+    });
+    let all = 2. * (long + round + w);
+    // Its two ends along z, how far it lies over the duvet, how far down it
+    // hangs and how thick its ends look.
+    let mut across = |m, [from, to]: [f32; 2], over: f32, hang: f32, thick: [f32; 2]| {
+        let mut along = vec![(from, -thick[0]), (from, -0.01), (from + 0.004, -0.003)];
+        along.extend((0..=10).map(|k| {
+            let (a, b) = (from + 0.014, to - 0.014);
+            (a + (b - a) * k as f32 / 10., 0.)
+        }));
+        along.extend([(to - 0.004, -0.003), (to, -0.01), (to, -thick[1])]);
+        b.surface(m, [52, along.len() - 1], false, |i, j| {
+            let (z, out) = along[j];
+            let out = over + out;
+            if (10..=42).contains(&i) {
+                let x = w * ((i as f32 - 10.) / 16. - 1.);
+                return ([BED + x, TOP + puff(x, z) + out, z], 1.);
+            }
+            let (side, step) = if i < 10 { (-1., i) } else { (1., 52 - i) };
+            let q = if i < 10 { head - z } else { all - (head - z) };
+            let [far, down] = hanging(step, hang, fold(q));
+            // What it lies over is square to this.
+            let turn = ((10 - step) as f32 / 5.).min(1.) * FRAC_PI_2;
+            let (s, c) = turn.sin_cos();
+            let x = side * (w + far + out * s);
+            ([BED + x, TOP - down + out * c, z], 1.)
+        })
+    };
+    across(Cuff, [9.39, 9.72], 0.02, HANG - 0.02, [0.02, 0.09]);
+    across(Throw, [8.27, 8.84], 0.013, HANG - 0.005, [0.014; 2]);
+}
 #[cfg(test)]
 fn vase(b: &mut Builder, x: f32, y: f32, z: f32) {
-    drum(b, Clay, [x, y, z], 0.116, 0.22);
-    drum(b, Clay, [x, y + 0.22, z], 0.067, 0.105);
-    drum(b, Metal, [x, y + 0.325, z], 0.052, 0.002);
+    let edges = [
+        [0.068, 0.],
+        [0.076, 0.004],
+        [0.099, 0.05],
+        [0.114, 0.105],
+        [0.112, 0.155],
+        [0.088, 0.205],
+        [0.057, 0.243],
+        [0.047, 0.275],
+        [0.051, 0.305],
+        [0.063, 0.322],
+        [0.059, 0.326],
+        [0.046, 0.310],
+        [0.041, 0.26],
+    ];
+    b.turned(Clay, [x, y, z], &edges, 28);
+    b.disc(Metal, [x, y + 0.262, z], 0.042, 16);
+}
+/// Lower and rounder than a vase.
+#[cfg(test)]
+fn jar(b: &mut Builder, x: f32, y: f32, z: f32) {
+    let edges = [
+        [0.055, 0.],
+        [0.064, 0.003],
+        [0.104, 0.035],
+        [0.122, 0.082],
+        [0.109, 0.128],
+        [0.072, 0.158],
+        [0.064, 0.170],
+        [0.071, 0.180],
+        [0.064, 0.182],
+        [0.054, 0.165],
+        [0.052, 0.14],
+    ];
+    b.turned(Stone, [x, y, z], &edges, 28);
+    b.disc(Metal, [x, y + 0.142, z], 0.053, 16);
+}
+/// A bar along x or, on a door, along y, on two short posts, `at` its middle
+/// and `out` how far the bar stands from what it is on, which is toward -z.
+#[cfg(test)]
+fn pull(b: &mut Builder, [x, y, z]: Point, long: f32, out: f32, upright: bool) {
+    let thick = if upright { 0.024 } else { 0.014 };
+    let turned = |a: f32, b: f32, c: f32| if upright { [b, a, c] } else { [a, b, c] };
+    b.rounded(
+        Bronze,
+        [x, y, z - out],
+        turned(long, thick, thick),
+        thick * 0.42,
+        0.,
+    );
+    for side in [-1., 1.] {
+        let [dx, dy, _] = turned(side * long * 0.38, 0., 0.);
+        b.block(
+            Bronze,
+            [x + dx, y + dy, z - out / 2.],
+            [thick * 0.7, thick * 0.7, out],
+        );
+    }
 }
 #[cfg(test)]
 fn art(b: &mut Builder, x: f32, y: f32, z: f32, w: f32, h: f32) {
@@ -440,7 +568,8 @@ fn lounge_room(b: &mut Builder, plan: &Plan) {
         cushion(
             b,
             Pad,
-            [SOFA + 0.231, -0.36, z],
+            // Just behind the seat, and not in one plane with it.
+            [SOFA + 0.243, -0.36, z],
             [0.255, 0.836, 0.93],
             0.119,
             0.,
@@ -492,51 +621,269 @@ fn lounge_room(b: &mut Builder, plan: &Plan) {
             b.block(Mist, [x, y, 10.47], [0.94, 0.429, 0.05]);
             b.block(Oak, [x, y - 0.207, 10.35], [1.05, 0.041, 0.35]);
             if (i + col) % 2 == 1 {
-                vase(b, x, y - 0.18, 10.34);
+                if i % 3 == 1 {
+                    jar(b, x, y - 0.187, 10.34);
+                } else {
+                    vase(b, x, y - 0.187, 10.34);
+                }
             } else {
                 for j in 0..8 {
                     let h = 0.22 + 0.09 * (j as f32 * 3.7 + x + y).sin();
-                    b.block(
-                        [Jade, Clay, Linen, Oak][j % 4],
-                        [x - 0.34 + j as f32 * 0.078, y - 0.184 + h / 2., 10.34],
-                        [0.073, h, 0.218],
-                    );
+                    let at = [x - 0.34 + j as f32 * 0.078, y - 0.184 + h / 2., 10.34];
+                    b.block([Jade, Clay, Linen, Oak][j % 4], at, [0.073, h, 0.218]);
+                    // Its pages, between the covers.
+                    b.block(Linen, at, [0.055, h + 0.003, 0.206]);
                 }
             }
         }
     }
     b.block(Metal, [-1.63, 0.29, 10.85], [1.29, 2.58, 0.146]);
     b.block(Oak, [-1.63, 0.25, 10.77], [1.18, 2.5, 0.06]);
-    b.block(Bronze, [-1.18, 0.12, 10.69], [0.044, 0.68, 0.11]);
+    pull(b, [-1.18, 0.12, 10.74], 0.68, 0.055, true);
 }
 #[cfg(test)]
 fn kitchen(b: &mut Builder) {
+    // The hole that the sink hangs in, in the third cupboard.
+    const SINK: [f32; 2] = [0.75, 10.49];
+    const HOLE: [f32; 2] = [0.235, 0.18];
+    let ([x, z], [w, d]) = (SINK, HOLE);
     for i in 0..4 {
         let x = -0.43 + i as f32 * 0.59;
-        b.block(Oak, [x, -0.55, 10.55], [0.578, 0.9, 0.69]);
+        if i == 2 {
+            b.block(Oak, [x, -0.51, 10.215], [0.578, 0.82, 0.02]);
+            b.block(Metal, [x, -0.61, 10.56], [0.578, 0.62, 0.67]);
+        } else {
+            b.block(Oak, [x, -0.51, 10.55], [0.578, 0.82, 0.69]);
+        }
         b.block(Mist, [x, 1.46, 10.67], [0.579, 1.35, 0.45]);
-        b.block(Bronze, [x, -0.22, 10.19], [0.29, 0.029, 0.055]);
+        pull(b, [x, -0.2, 10.205], 0.24, 0.036, false);
     }
-    b.block(Stone, [0.46, -0.075, 10.53], [2.39, 0.063, 0.76]);
+    b.block(Metal, [0.455, -0.96, 10.57], [2.36, 0.08, 0.6]);
+    // The counter, 2.39 by 0.76 m, round the sink.
+    let (left, right, front, back) = (-0.735, 1.655, 10.15, 10.91);
+    for [x0, x1, z0, z1] in [
+        [left, right, front, z - d],
+        [left, right, z + d, back],
+        [left, x - w, z - d, z + d],
+        [x + w, right, z - d, z + d],
+    ] {
+        b.block(
+            Stone,
+            [(x0 + x1) / 2., -0.075, (z0 + z1) / 2.],
+            [x1 - x0, 0.063, z1 - z0],
+        );
+    }
+    // Its end by the way in is in one piece.
+    b.block(
+        Stone,
+        [left - 0.002, -0.075, (front + back) / 2.],
+        [0.004, 0.063, back - front],
+    );
     b.block(Stone, [0.46, 0.36, 10.861], [2.39, 0.8, 0.061]);
     b.block(Led, [0.46, 0.764, 10.51], [2.34, 0.026, 0.055]);
-    b.block(Metal, [0.88, -0.039, 10.56], [0.74, 0.017, 0.46]);
-    b.block(Bronze, [0.89, 0.176, 10.822], [0.044, 0.44, 0.047]);
-    b.block(Bronze, [0.89, 0.39, 10.694], [0.044, 0.043, 0.29]);
-    vase(b, -0.39, -0.043, 10.48);
-    b.block(Oak, [0.38, -0.53, 8.21], [1.97, 0.94, 0.84]);
+    basin(b, [x, -0.0435, z], HOLE);
+    tap(b, [x, -0.0435, 10.765]);
+    // A hob of black glass, with a ring for each pan.
+    let hob = [-0.12, -0.0405, 10.5];
+    b.block(Bezel, hob, [0.56, 0.006, 0.48]);
+    for [dx, dz, r] in [
+        [-0.14, -0.1, 0.085],
+        [0.14, -0.1, 0.07],
+        [-0.14, 0.11, 0.07],
+        [0.14, 0.11, 0.085],
+    ] {
+        let at = [hob[0] + dx, -0.0372, hob[2] + dz];
+        b.turned(Metal, at, &[[r + 0.003, 0.], [r, 0.]], 40);
+    }
+    vase(b, -0.58, -0.0435, 10.62);
+    // The island: fronts with a gap between them, on a plinth.
+    b.block(Metal, [0.38, -0.49, 8.21], [1.94, 0.86, 0.80]);
+    b.block(Metal, [0.38, -0.96, 8.21], [1.85, 0.08, 0.72]);
+    for side in [-1., 1.] {
+        b.block(
+            Oak,
+            [0.38 + side * 0.9775, -0.49, 8.21],
+            [0.015, 0.86, 0.84],
+        );
+        for i in -1..=1 {
+            let x = 0.38 + i as f32 * 0.648;
+            b.block(Oak, [x, -0.49, 8.21 + side * 0.41], [0.64, 0.86, 0.02]);
+            if side > 0. {
+                b.rounded(Bronze, [x, -0.17, 8.656], [0.24, 0.014, 0.014], 0.006, 0.);
+                for dx in [-0.09, 0.09] {
+                    b.block(Bronze, [x + dx, -0.17, 8.64], [0.01, 0.01, 0.036]);
+                }
+            }
+        }
+    }
     b.block(Stone, [0.38, -0.036, 8.05], [2.27, 0.084, 1.22]);
     for x in [-0.29, 0.96] {
         drum(b, Bronze, [x, 1.39, 8.05], 0.014, 1.);
         drum(b, Clay, [x, 1.18, 8.05], 0.199, 0.24);
         drum(b, Led, [x, 1.16, 8.05], 0.17, 0.025);
-        drum(b, Metal, [x, -1., 7.01], 0.24, 0.046);
-        drum(b, Bronze, [x, -0.96, 7.01], 0.042, 0.56);
-        drum(b, Jade, [x, -0.405, 7.01], 0.242, 0.112);
-        drum(b, Linen, [x, 0.008, 7.76], 0.182, 0.022);
-        drum(b, Mist, [x, 0.034, 7.76], 0.143, 0.009);
+        stool(b, x, 7.01);
+        // A plate with a raised rim, and a bowl on it.
+        let plate = [
+            [0.095, 0.],
+            [0.13, 0.006],
+            [0.176, 0.019],
+            [0.178, 0.022],
+            [0.172, 0.023],
+            [0.13, 0.011],
+            [0.11, 0.009],
+        ];
+        b.turned(Stone, [x, 0.006, 7.76], &plate, 48);
+        b.disc(Stone, [x, 0.015, 7.76], 0.11, 48);
+        let bowl = [
+            [0.036, 0.],
+            [0.04, 0.008],
+            [0.068, 0.024],
+            [0.084, 0.05],
+            [0.087, 0.056],
+            [0.082, 0.056],
+            [0.064, 0.028],
+            [0.036, 0.013],
+        ];
+        b.turned(Clay, [x, 0.015, 7.76], &bowl, 32);
+        b.disc(Clay, [x, 0.028, 7.76], 0.036, 32);
     }
-    vase(b, 0.35, 0.007, 8.22);
+    vase(b, 0.35, 0.006, 8.22);
+}
+/// A sink let into a hole that is so far from its middle to each side: a rim on
+/// the counter, walls that round into the floor, and the drain in that.
+#[cfg(test)]
+fn basin(b: &mut Builder, [x, y, z]: Point, [w, d]: [f32; 2]) {
+    // The corners are round about these, wide enough that the rim covers those
+    // of the hole.
+    let (w, d) = (w - 0.067, d - 0.067);
+    let floor = -0.19;
+    let edges = [
+        [0.099, 0.],
+        [0.098, 0.004],
+        [0.094, 0.005],
+        [0.071, 0.005],
+        [0.067, 0.002],
+        [0.065, -0.006],
+        [0.060, floor + 0.055],
+        [0.055, floor + 0.030],
+        [0.042, floor + 0.011],
+        [0.022, floor + 0.002],
+        [0.004, floor],
+    ];
+    const CORNER: usize = 9;
+    b.surface(Metal, [4 * CORNER, edges.len() - 1], true, |i, j| {
+        let i = i % (4 * CORNER);
+        let (corner, step) = (i / CORNER, i % CORNER);
+        let turn = (corner as f32 + step as f32 / (CORNER - 1) as f32) * FRAC_PI_2;
+        let (s, c) = turn.sin_cos();
+        let a = [w, w, -w, -w][corner];
+        let e = [-d, d, d, -d][corner];
+        let [out, h] = edges[j];
+        ([x + a + out * s, y + h, z + e - out * c], 1.)
+    });
+    b.surface(Metal, [2, 2], false, |i, j| {
+        let (u, v) = (i as f32 - 1., j as f32 - 1.);
+        ([x + (w + 0.004) * u, y + floor, z + (d + 0.004) * v], 1.)
+    });
+    let drain = [x, y + floor, z + 0.05];
+    b.turned(
+        Bronze,
+        drain,
+        &[[0.042, 0.], [0.040, 0.004], [0.031, 0.004], [0.028, 0.001]],
+        28,
+    );
+    b.disc(Bezel, [x, y + floor + 0.001, z + 0.05], 0.03, 28);
+}
+/// A tall spout, bent over toward -z, with its lever on the right.
+#[cfg(test)]
+fn tap(b: &mut Builder, [x, y, z]: Point) {
+    b.turned(
+        Bronze,
+        [x, y, z],
+        &[
+            [0.03, 0.],
+            [0.03, 0.006],
+            [0.022, 0.01],
+            [0.021, 0.07],
+            [0.018, 0.076],
+            [0.012, 0.078],
+        ],
+        24,
+    );
+    let (high, reach, r) = (0.27, 0.085, 0.0125);
+    let mut path = vec![([x, y + 0.07, z], r)];
+    path.extend((0..=12).map(|k| {
+        let (s, c) = (k as f32 / 12. * PI).sin_cos();
+        ([x, y + high + reach * s, z - reach * (1. - c)], r)
+    }));
+    let end = [x, y + high - 0.075, z - 2. * reach];
+    path.extend([
+        (end, r),
+        (end, 0.015),
+        ([end[0], end[1] - 0.022, end[2]], 0.015),
+    ]);
+    path.push((path[path.len() - 1].0, 0.008));
+    b.tube(Bronze, [1., 0., 0.], &path, 16);
+    let lever = [
+        ([x + 0.012, y + 0.045, z], 0.009),
+        ([x + 0.045, y + 0.045, z], 0.009),
+        ([x + 0.055, y + 0.05, z], 0.007),
+        ([x + 0.075, y + 0.105, z], 0.005),
+        ([x + 0.0755, y + 0.107, z], 0.001),
+    ];
+    b.tube(Bronze, [0., 0., 1.], &lever, 12);
+}
+#[cfg(test)]
+fn stool(b: &mut Builder, x: f32, z: f32) {
+    b.turned(
+        Metal,
+        [x, -1., z],
+        &[
+            [0.236, 0.],
+            [0.24, 0.006],
+            [0.235, 0.015],
+            [0.16, 0.026],
+            [0.07, 0.037],
+            [0.042, 0.055],
+            [0.034, 0.09],
+        ],
+        48,
+    );
+    drum(b, Bronze, [x, -0.95, z], 0.03, 0.54);
+    // A ring for the feet.
+    let ring: Vec<_> = (0..=10)
+        .map(|k| {
+            let (s, c) = (k as f32 / 10. * TAU).sin_cos();
+            [0.155 + 0.01 * c, -0.68 + 0.01 * s]
+        })
+        .collect();
+    b.turned(Bronze, [x, 0., z], &ring, 40);
+    b.block(Bronze, [x, -0.68, z], [0.31, 0.012, 0.014]);
+    b.block(Bronze, [x, -0.68, z], [0.014, 0.012, 0.31]);
+    // The cushion, on a plate a little smaller.
+    b.turned(
+        Bronze,
+        [x, -0.43, z],
+        &[[0.05, 0.], [0.205, 0.012], [0.212, 0.02], [0.212, 0.034]],
+        48,
+    );
+    b.turned(
+        Jade,
+        [x, -0.4, z],
+        &[
+            [0.21, 0.],
+            [0.232, 0.010],
+            [0.242, 0.034],
+            [0.241, 0.058],
+            [0.231, 0.078],
+            [0.210, 0.094],
+            [0.18, 0.103],
+            [0.15, 0.1065],
+            [0.12, 0.107],
+        ],
+        48,
+    );
+    b.disc(Jade, [x, -0.293, z], 0.12, 48);
 }
 // A shallow ceiling rosette above the coffee tables. The suspended
 // rings have a rolled outer lip and an opal diffuser underneath.
