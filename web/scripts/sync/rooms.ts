@@ -275,10 +275,11 @@ function lakeShaders(): { times: number[][]; made: number[]; shaders: Record<str
       .replace(must("vec3 lit=lighted(at,N);"), "vec3 lit=dot(n,v)>0.?givenBehind:given;")
       .replace(must("if(material==DOME)return scenery(v);"), "")
       .replace(must("if(material==WATER)return water(at);"), "")
-      .replace(must("if(material==FLAME)return flame();"), ""),
+      .replace(must("if(material==FLAME)return coals(normalize(n));"), ""),
     lakeFlameFrag: only(number("FLAME")),
     lakeWaterFrag: only(number("WATER")),
     lakeBeyondFrag: only(number("DOME")),
+    lakeFireFrag: glsl450ToEs3("fire.frag", "frag"),
     heavensFrag: computeToFragmentEs3("heavens.comp"),
     // The aurora is blended over what is there. Its noise is as strong once
     // that is done.

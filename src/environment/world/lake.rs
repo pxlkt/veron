@@ -19,8 +19,9 @@ pub(super) const SCREEN: Screen = Screen {
     half: [10., 5.625],
     angles: [0.; 3],
 };
-/// The bowls of fire, as FIRE in lake.glsl.
-const FIRE: Point = [4.2, -1.3, -3.7];
+/// The bowls of fire, as FIRE in deck.glsl. Nobody on the deck has one in front
+/// of the screen.
+pub(super) const FIRE: Point = [7.45, -1.3, -0.6];
 const WIDTH: f32 = 1.02;
 const FOOT: f32 = -1.42;
 const HEAD: f32 = 0.98;
@@ -52,6 +53,7 @@ pub(super) fn plan() -> Plan {
         row,
         number: i as u8 + 1,
         eye: [x, y, z],
+        yaw: 0.,
         rest: Rest {
             cushion: 0.615,
             back: 0.37,
@@ -68,12 +70,6 @@ pub(super) fn plan() -> Plan {
                 .to_vec()
         },
     };
-    let arc = |r: f32, from: f32, to: f32, n: usize| {
-        (0..=n).map(move |i| {
-            let (s, c) = (from + (to - from) * i as f32 / n as f32).sin_cos();
-            [r * s, MIDDLE - r * c]
-        })
-    };
     let w = 5.2;
     let front = FRONT.iter().enumerate();
     let back = BACK.iter().enumerate();
@@ -81,25 +77,36 @@ pub(super) fn plan() -> Plan {
         seats: front
             .map(|(i, &x)| seat('A', i, [x, 0., 0.]))
             .chain(back.map(|(i, &x)| seat('B', i, [x, RISER, BACK_ROW])))
+            .chain(cabin::seats())
             .collect(),
         home: 1,
         // The deck, open to the lake, and the screen as if it stood close by.
-        outline: (arc(RADIUS, FRAC_PI_2, FRAC_PI_2 * 3., 32))
+        // Behind the seats there is nothing for as far again, so it ends
+        // sooner here than it does.
+        outline: (0..=32)
+            .map(|i| {
+                let (s, c) = (FRAC_PI_2 * (1. - i as f32 / 16.)).sin_cos();
+                [RADIUS * s, 3. + 1.9 * c]
+            })
             .chain([[-w - 0.4, NEARER], [w + 0.4, NEARER]])
             .collect(),
-        inside: vec![],
-        parts: vec![Part {
-            label: None,
-            screen: SCREEN,
-            stage: vec![
-                [-w, NEARER],
-                [w, NEARER],
-                [w, NEARER + 0.3],
-                [-w, NEARER + 0.3],
-            ],
-            across: [[-w, NEARER + 0.3], [w, NEARER + 0.3]],
-            area: ALL,
-        }],
+        inside: cabin::inside(),
+        parts: vec![
+            Part {
+                label: Some(("Deck", [0., 4.35])),
+                screen: SCREEN,
+                stage: vec![
+                    [-w, NEARER],
+                    [w, NEARER],
+                    [w, NEARER + 0.3],
+                    [-w, NEARER + 0.3],
+                ],
+                across: [[-w, NEARER + 0.3], [w, NEARER + 0.3]],
+                area: [ALL[0], [ALL[1][0], cabin::DOORWAY]],
+                chart: None,
+            },
+            cabin::part(),
+        ],
         ground: ground(),
     }
 }
@@ -123,8 +130,8 @@ fn ground() -> Ground {
         FLOOR + RISER - 0.05,
     ));
     floors.extend(cabin::floors());
-    // The riser is too high to step up but for where the steps are.
-    let mut walls = vec![[[-3.7, TIER - 0.02], [3.7, TIER + 0.02]]];
+    // The riser is a high step, but there are steps for whoever sees them.
+    let mut walls = vec![];
     for side in [-1., 1.] {
         for (k, h) in [(0, 0.207), (1, 0.413)] {
             let (x, z) = (side * 4.35, TIER - 0.46 + 0.3 * k as f32);
@@ -133,11 +140,6 @@ fn ground() -> Ground {
                 FLOOR + h,
             ))
         }
-        walls.push(if side < 0. {
-            [[-RADIUS, TIER - 0.7], [-5., TIER + 0.02]]
-        } else {
-            [[5., TIER - 0.7], [RADIUS, TIER + 0.02]]
-        });
         // The slats behind the seats, which leave the jetty open.
         for i in 0..=20 {
             let [from, to] = WINDBREAK;
@@ -168,7 +170,7 @@ fn around([x, z]: [f32; 2], [w, d]: [f32; 2]) -> Area {
     [[x - w, z - d], [x + w, z + d]]
 }
 pub(super) fn build(b: &mut Builder, plan: &Plan) {
-    for seat in &plan.seats {
+    for seat in plan.seats.iter().filter(|s| s.row < 'C') {
         let start = b.indices.len() as u32;
         chaise(b, seat.eye);
         b.chairs.push(start..b.indices.len() as u32)
@@ -178,6 +180,8 @@ pub(super) fn build(b: &mut Builder, plan: &Plan) {
     for side in [-1., 1.] {
         fire(b, side);
     }
+    let [at, size] = cabin::HEARTH;
+    air(b, at, size);
     for x in FRONT_TABLES {
         table(b, x, FLOOR, 0.1)
     }
@@ -528,8 +532,8 @@ fn deck(b: &mut Builder) {
     let w = half(TIER);
     b.block(
         Metal,
-        [0., FLOOR + RISER / 2., TIER + 0.012],
-        [2. * w, RISER, 0.02],
+        [0., FLOOR + RISER / 2. - 0.012, TIER + 0.012],
+        [2. * w, RISER - 0.024, 0.02],
     );
     for k in 0..3 {
         b.rounded(
@@ -777,21 +781,41 @@ fn fire(b: &mut Builder, side: f32) {
         let [r, h, ao] = bowl[j];
         ([at[0] + r * s, y + h, z - r * c], ao)
     });
-    // What the flames are seen in, down to the embers under them: lake.glsl
-    // follows each ray through it.
+    // Embers, and logs that lean on each other over them.
+    b.disc(Flame, [at[0], y - 0.035, z], 0.40, 40);
+    for (k, turn) in [0.4, 1.9, 3.1, 4.4, 5.5].into_iter().enumerate() {
+        let (s, c) = f32::sin_cos(turn);
+        let r = [0.036, 0.042, 0.033, 0.04, 0.036][k];
+        let up = [0.25, 0.29, 0.22, 0.27, 0.24][k];
+        // They pass each other in the middle.
+        let ends = [(0.27, -0.02), (-0.045, up)].map(|(out, up)| {
+            let past = 0.03 * (k as f32 * 2.1).sin();
+            [at[0] + out * s + past * c, y + up, z - out * c + past * s]
+        });
+        let path = [0., 0.06, 0.94, 1.].map(|u: f32| {
+            let at = std::array::from_fn(|i| ends[0][i] + (ends[1][i] - ends[0][i]) * u);
+            (at, if u == 0. || u == 1. { 0.001 } else { r })
+        });
+        b.tube(Flame, [c, 0., s], &path, 9)
+    }
+    // The air over it, which the flames and what flies up from them are seen in.
+    air(b, [at[0], y - 0.03, z], [0.41, 1.95, 0.41])
+}
+/// The air round a fire, from its foot: so far to either side and up.
+fn air(b: &mut Builder, [x, y, z]: Point, [w, h, d]: [f32; 3]) {
+    const COLS: usize = 24;
+    let first = b.vertices.len();
     turned(
         b,
-        Flame,
-        at,
-        &[
-            [0.415, -0.012, 1.],
-            [0.36, 0.06, 1.],
-            [0.36, 0.40, 1.],
-            [0.22, 0.58, 1.],
-            [0.001, 0.6, 1.],
-        ],
-        40,
+        Fire,
+        [0.; 3],
+        &[[1., 0., 1.], [1., h, 1.], [0.001, h, 1.]],
+        COLS,
     );
+    for v in &mut b.vertices[first..] {
+        let [a, up, c, ..] = *v;
+        v[..3].copy_from_slice(&[x + a * w, y + up, z + c * d])
+    }
 }
 /// A round post beside the jetty, `y` its top, with a band where it is worn.
 fn post(b: &mut Builder, [x, y, z]: Point) {

@@ -73,11 +73,11 @@ describe("sync/rooms", () => {
 
   test("the lake's mesh is as long as it says", () => {
     const buf = Buffer.from(Bun.gunzipSync(readFileSync(join(GENERATED, "lake.bin"))));
-    expect(buf.subarray(0, 4).toString("ascii")).toBe("VRP2");
-    const [vertices, ...passes] = [4, 8, 12, 16, 20].map((at) => buf.readUInt32LE(at));
+    expect(buf.subarray(0, 4).toString("ascii")).toBe("VRP3");
+    const [vertices, ...passes] = [4, 8, 12, 16, 20, 24].map((at) => buf.readUInt32LE(at));
     const indices = passes.reduce((a, b) => a + b);
     expect(passes.every((n) => n > 0 && n % 3 === 0)).toBe(true);
-    expect(buf.byteLength).toBe(24 + vertices! * 24 + indices * 4);
+    expect(buf.byteLength).toBe(28 + vertices! * 24 + indices * 4);
   });
 
   test("the land was drawn by the shaders as they are", () => {

@@ -190,7 +190,9 @@ fn eyes(world: World) -> Vec<V3> {
             .map(|&[x, z]| [x, plan.ground.floor([x, z]) + walk::STANDS, z])
             .collect();
     }
-    let mut all: Vec<V3> = plan.seats.iter().map(|s| s.eye).collect();
+    // From a stool one sees what one does standing there.
+    let seats = plan.seats.iter().filter(|s| s.rest.lean > 0.);
+    let mut all: Vec<V3> = seats.map(|s| s.eye).collect();
     if world == World::Penthouse {
         let walks = [
             [0., 2.6],

@@ -68,8 +68,9 @@ impl Path {
         Self {
             ears,
             dull: (0.6 * turned + 0.3 * behind + 0.012 * away).min(0.85),
-            // The walls hear them as well from anywhere.
-            room: 1. / (1. + 0.12 * (away - 1.).max(0.)),
+            // The walls answer less to who is far off too, or all one would
+            // hear of them is the room.
+            room: 1. / (1. + 0.35 * (away - 1.).max(0.)),
         }
     }
     /// Someone who is nowhere speaks from a meter ahead.

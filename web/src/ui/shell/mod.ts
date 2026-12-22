@@ -444,6 +444,8 @@ export function click(r: Registry, b: Btn): void {
   }
   else if ("Camera" in b) camera.click(r.desktop, b.Camera);
   else if ("Dress" in b) dressing.click(r.desktop, b.Dress);
+  // Together they sit in a room.
+  else if ("Scene" in b && "Ambient" in b.Scene && s.lobby.guest()) return;
   // The host has the seats, and says whether this one is free.
   // Back into their own, the host need not be asked.
   else if ("Seat" in b && s.lobby.guest() && b.Seat !== s.theater.seat[0].seat)
@@ -514,6 +516,16 @@ function recenter(d: Desktop): void {
   view.lean = [azimuth, glide(l.lean.tilt, to.lean.tilt)];
   d.shell.theater.face(now);
   grab.gather(d.shell, now);
+}
+/** The same at once, for whoever sits down: the way they face is ahead from then
+ *  on, and all that stands round them turns as one. It leans as it did. */
+export function turn(d: Desktop, to: Facing): void {
+  const { layout: l } = d;
+  const { view } = d.shell;
+  const by = wrap(to.heading - l.heading);
+  view.center = view.heading = view.lean = null;
+  [l.center, l.heading] = [to.center, to.heading];
+  l.lean.azimuth = wrap(l.lean.azimuth + by);
 }
 /** Have the taskbar, before whoever calls it and wherever they look. */
 export function call(d: Desktop): void {

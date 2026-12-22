@@ -15,11 +15,19 @@ fn every_seat_leaves_room_for_a_head_and_sees_the_whole_picture() {
     use crate::geom::{cross, dot};
     let sub = |a: Point, b: Point| -> Point { std::array::from_fn(|i| a[i] - b[i]) };
     for room in World::ALL {
-        let mesh = room.mesh();
+        let meshes = room.meshes();
         for (i, seat) in room.plan().seats.iter().enumerate() {
             let screen = room.plan().parts[seat.part].screen;
             let [w, h] = screen.half;
-            let targets = [[0., 0.], [-w, -h], [-w, h], [w, -h], [w, h]];
+            // The sofa hides the foot of the picture from the stools, and the
+            // deck does from the cabin's porch.
+            let foot = match (room, seat.row) {
+                (World::Penthouse, 'D') | (World::Lake, 'C') => 0.,
+                // The stove hides some of it from the cabin's.
+                (World::Lake, 'F') => 0.,
+                _ => -h,
+            };
+            let targets = [[0., 0.], [-w, foot], [-w, h], [w, foot], [w, h]];
             let rays = (targets.into_iter())
                 .map(|[x, y]| sub(Pose(screen.pose()).apply([x, y, 0.]), seat.eye));
             // Behind the head there is more: it goes back as they lean.
@@ -41,7 +49,15 @@ fn every_seat_leaves_room_for_a_head_and_sees_the_whole_picture() {
                     [0., 0., 0.16],
                 ])
                 .collect();
-            for (k, triangle) in mesh.indices.as_chunks::<3>().0.iter().enumerate() {
+            let triangles = (meshes.iter()).flat_map(|m| {
+                m.indices
+                    .as_chunks::<3>()
+                    .0
+                    .iter()
+                    .enumerate()
+                    .map(move |t| (m, t))
+            });
+            for (mesh, (k, triangle)) in triangles {
                 // From the ends of a cinema's front rows its curtains cover
                 // a corner. Chairs never do.
                 let chair = |c: &std::ops::Range<u32>| c.contains(&(k as u32 * 3));

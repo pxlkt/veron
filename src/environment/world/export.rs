@@ -28,20 +28,21 @@ impl Serialize for Worlds {
 
 /// The lake is drawn by the same shaders there as here. Its mesh is packed as
 /// those of the other rooms are: positions, normals, materials with their
-/// shade, and triangles in the order they are drawn in: what is near, the
-/// flames, the water, and what is beyond it.
-fn encode_plain(mesh: &Builder) -> (Vec<u8>, [usize; 4]) {
+/// shade, and triangles in the order they are drawn in: what is near, what
+/// burns, the water, what is beyond it, and the flames over all that.
+fn encode_plain(mesh: &Builder) -> (Vec<u8>, [usize; 5]) {
     let pass = |triangle: &[u32; 3]| match mesh.vertices[triangle[0] as usize][6] as u8 {
         m if m == Flame as u8 => 1,
+        m if m == Fire as u8 => 4,
         m if m == Water as u8 => 2,
         m if m == SkyDome as u8 => 3,
         _ => 0,
     };
-    let mut passes: [Vec<[u32; 1]>; 4] = Default::default();
+    let mut passes: [Vec<[u32; 1]>; 5] = Default::default();
     for triangle in mesh.indices.as_chunks::<3>().0 {
         passes[pass(triangle)].extend(triangle.map(|i| [i]))
     }
-    let mut out = b"VRP2".to_vec();
+    let mut out = b"VRP3".to_vec();
     out.extend((mesh.vertices.len() as u32).to_le_bytes());
     for part in &passes {
         out.extend((part.len() as u32).to_le_bytes())

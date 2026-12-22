@@ -164,6 +164,8 @@ const KEEPS: [f32; 5] = [0., 0., 0.75, 0.8, 0.8];
 /// How soon hands close round the controllers, and how soon fingers curl.
 const CLOSES: f32 = 12.;
 const CURLS: f32 = 20.;
+/// How far down a head turns that has the chest go along with it.
+const NODS: f32 = 0.35;
 /// Where elbows point: out, down and back.
 const ELBOW: Point = [0.35, -0.8, -0.45];
 /// How much the shoulder goes along with the arm.
@@ -201,6 +203,13 @@ pub fn gesture(curls: [f32; 5]) -> [f32; 5] {
 }
 /// A body turns once the head has gone this far round.
 const ROUND: f32 = 0.7;
+/// Whoever sits keeps their hips on the seat, and their back turns this far
+/// round after their head at most, this much of it already at the hips.
+const TWISTS: [f32; 2] = [1.2, 0.3];
+/// Behind oneself is behind either shoulder: which one it was, it stays, until
+/// the head is this far round the other way.
+const EITHER: f32 = 2.4;
+const TURNS: f32 = 9.;
 /// The hips go round with a leg that is ahead by this much, and the chest the
 /// other way.
 const TWIST: f32 = 0.13;
@@ -453,6 +462,19 @@ impl Figure {
         let stride = self.gait.now;
         eyes[1] += stride.up;
         let mut head = sub(eyes, turn(look, to_eyes));
+        // Whoever looks at themselves bends all of their neck for it, and their
+        // chest stays under and behind their eyes. The head alone would turn
+        // round them, and have them look out of their chest.
+        let tip = head;
+        if self.own {
+            let level = match now.stance {
+                Stance::Seated(rest) => rest.lean,
+                _ => 0.,
+            };
+            let down = level - NODS - turn(look, AHEAD)[1].clamp(-1., 1.).asin();
+            let nod = about([1., 0., 0.], -down.max(0.));
+            head = sub(eyes, turn(then(look, nod), to_eyes))
+        }
         // They face where the head does, seen from above. Of one that looks
         // straight up or down, its top says where.
         let (nose, top) = (turn(look, AHEAD), turn(look, UP));
@@ -461,7 +483,18 @@ impl Figure {
         let yaw = yaw + stride.round(yaw);
         let seated = matches!(now.stance, Stance::Seated(_)) && rig.hips.is_some();
         if seated {
-            self.yaw = 0.
+            let near = if self.fresh || !self.sits {
+                0.
+            } else {
+                self.yaw
+            };
+            let mut off = crate::geom::wrap(yaw);
+            if off.abs() > EITHER && off * near < 0. {
+                off = EITHER.copysign(near)
+            }
+            let past = off - off.clamp(-ROUND, ROUND);
+            let to = past.clamp(-TWISTS[0], TWISTS[0]);
+            self.yaw = near + (to - near) * (1. - (-since * TURNS).exp())
         } else if rig.hips.is_none() || self.fresh {
             self.yaw = yaw
         } else {
@@ -504,13 +537,15 @@ impl Figure {
         let still = hips;
         let hips = add(hips, stride.lean, -1.);
         let hips = add(hips, turn(body, [1., 0., 0.]), stride.sway);
-        let along = |head, hips| {
+        let line = sub(head, hips);
+        let along = |yaw: f32| {
             if rig.trunk.is_empty() {
                 return look;
             }
-            then(between(unit(turn(body, way)), unit(sub(head, hips))), body)
+            let body = about(UP, yaw);
+            then(between(unit(turn(body, way)), unit(line)), body)
         };
-        let (trunk, line) = (along(head, hips), sub(head, hips));
+        let trunk = along(self.yaw);
         let stretch = if long > 1e-3 { length(line) / long } else { 1. };
         let turned = then(back(trunk), look);
         for &b in &rig.trunk {
@@ -520,6 +555,13 @@ impl Figure {
                 FOLLOW[1]
             } else {
                 0.
+            };
+            // The back of someone who sits turns little by little.
+            let trunk = if seated && share == 0. {
+                let up = rig.way(first, b)[1] / rig.way(first, rig.chest)[1].max(1e-3);
+                along(self.yaw * (TWISTS[1] + (1. - TWISTS[1]) * up.clamp(0., 1.)))
+            } else {
+                trunk
             };
             goal.at[b] = add(hips, turn(trunk, rig.way(first, b)), stretch);
             goal.turns[b] = then(trunk, mix(NONE, turned, share));
@@ -535,7 +577,7 @@ impl Figure {
             }
             set[b] = true
         }
-        goal.at[rig.head] = head;
+        goal.at[rig.head] = if self.own { tip } else { head };
         goal.turns[rig.head] = look;
         set[rig.head] = true;
         goal.follow(rig, set);
@@ -862,15 +904,18 @@ impl Figure {
         self.posed = out
     }
     /// What takes each bone of a model from its rest to where it is, as the
-    /// desktop has its axes, from the seat's eyes. One's own head is all in one
-    /// place at the neck.
+    /// desktop has its axes, from the seat's eyes. One's own head and neck are
+    /// all in one place under the collar: nobody sees past their chin there.
     pub fn bones(&self, model: usize) -> Vec<Matrix> {
         let m = &self.rig.models[model];
-        let neck = flip(self.posed.at[self.rig.head]);
+        let rig = &self.rig;
+        let above = |&b: &usize| rig.at(b)[1] > rig.at(rig.chest)[1];
+        let neck = rig.trunk.last().copied().filter(above);
+        let under = flip(self.posed.at[neck.unwrap_or(rig.head)]);
         (m.bones.iter().zip(&m.model.bones))
             .map(|(&b, rest)| {
-                if self.own && self.rig.crown[b] {
-                    return neck.map(|v| [0., 0., 0., v]);
+                if self.own && (rig.crown[b] || neck == Some(b)) {
+                    return under.map(|v| [0., 0., 0., v]);
                 }
                 let t = self.posed.turns[b];
                 let at = flip(sub(self.posed.at[b], turn(t, sub(rest.at, m.moved))));
@@ -895,14 +940,27 @@ impl Figure {
     /// The lowest and highest corners of what is there of some of their
     /// models, as the desktop has its axes.
     pub fn bounds(&self, models: std::ops::Range<usize>) -> [Point; 2] {
+        self.reach(models, |_| true)
+    }
+    /// The same of their head, with what they have on it.
+    pub fn head(&self) -> [Point; 2] {
+        self.reach(0..self.rig.models.len(), |bone| self.rig.crown[bone])
+    }
+    /// And of what hangs on some of the rig's bones.
+    fn reach(&self, models: std::ops::Range<usize>, counts: impl Fn(usize) -> bool) -> [Point; 2] {
         let (mut low, mut high) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
         for i in models {
             let bones = self.bones(i);
+            let ours = &self.rig.models[i].bones;
             for p in &self.rig.models[i].model.parts {
                 for (corner, rest) in p.corners.iter().zip(&p.rest) {
                     // The bone that has the most of it says where it is.
                     let most = (0..4).max_by_key(|&k| rest.weights[k]).unwrap_or(0);
-                    let bone = Pose(bones[rest.bones[most] as usize]);
+                    let most = rest.bones[most] as usize;
+                    if !counts(ours[most]) {
+                        continue;
+                    }
+                    let bone = Pose(bones[most]);
                     let at = bone.apply([corner[0], corner[1], corner[2]]);
                     for k in 0..3 {
                         low[k] = low[k].min(at[k]);

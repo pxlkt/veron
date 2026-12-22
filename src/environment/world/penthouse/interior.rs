@@ -16,6 +16,10 @@ const PILLOW: f32 = 10.08;
 /// The eyes on the sofa are this far before its middle, clear of the cushion
 /// at their back.
 const FORWARD: f32 = 0.48;
+/// Where the stools stand along the island, how far before it, and how high
+/// one sits on them.
+const STOOLS: [f32; 2] = [-0.29, 0.96];
+const STOOL: [f32; 2] = [7.01, -0.33];
 const RISE: f32 = 1.94;
 const REACH: f32 = 0.606;
 fn canopy() -> Screen {
@@ -48,6 +52,7 @@ pub(super) fn living() -> Part {
         stage: rect(-6.68, BAY, 0.27, 2.1),
         across: TV.across(),
         area: [[-far, FRONT], [DIVIDER, far]],
+        chart: None,
     }
 }
 pub(super) fn bedroom() -> Part {
@@ -58,9 +63,10 @@ pub(super) fn bedroom() -> Part {
         stage: rect(BED, canopy().center[2], canopy().half[0], 0.18),
         across: canopy().across(),
         area: [[DIVIDER, FRONT], [far; 2]],
+        chart: None,
     }
 }
-/// Those on the sofa, then those in the bed.
+/// Those on the sofa, those in the bed, then the stools by the island.
 pub(super) fn seats() -> impl Iterator<Item = Seat> {
     let sofa = (0..3).map(|i| {
         let z = BAY + (1. - i as f32) * 0.94;
@@ -69,6 +75,7 @@ pub(super) fn seats() -> impl Iterator<Item = Seat> {
             row: 'B',
             number: i + 1,
             eye: [SOFA - FORWARD, 0.21, z],
+            yaw: TV.angles[0],
             rest: Rest {
                 cushion: 0.7,
                 back: 0.38,
@@ -88,6 +95,7 @@ pub(super) fn seats() -> impl Iterator<Item = Seat> {
             row: 'C',
             number: i + 1,
             eye: [x, EYE[1], EYE[2]],
+            yaw: 0.,
             rest: Rest {
                 // They sit on the duvet, and lean far back into the pillows.
                 cushion: 0.36,
@@ -101,7 +109,17 @@ pub(super) fn seats() -> impl Iterator<Item = Seat> {
             shape: rect(x, PILLOW, 0.35, 0.37),
         }
     });
-    sofa.chain(bed)
+    let stools = STOOLS.into_iter().enumerate().map(|(i, x)| Seat {
+        part: super::LIVING,
+        row: 'D',
+        number: i as u8 + 1,
+        eye: [x, STOOL[1] + PERCHED, STOOL[0]],
+        // Past whoever sits beside them.
+        yaw: TV.angles[0] + 0.5,
+        rest: perched(STOOL[1] + PERCHED + 0.66),
+        shape: round([x, STOOL[0]], 0.242),
+    });
+    sofa.chain(bed).chain(stools)
 }
 /// What is in the way of whoever walks through the rooms.
 pub(super) fn walls() -> impl Iterator<Item = Area> {
@@ -203,36 +221,6 @@ pub(super) fn build(b: &mut Builder, plan: &Plan) {
 }
 
 // Work in screen coordinates so bezel, rear housing and panel stay parallel.
-#[cfg(test)]
-fn display(b: &mut Builder, s: Screen) {
-    let first = b.vertices.len();
-    let [w, h] = s.half;
-    b.rounded(
-        Metal,
-        [0., 0., -0.061],
-        [2. * w + 0.082, 2. * h + 0.082, 0.096],
-        0.024,
-        0.,
-    );
-    b.block(
-        Bezel,
-        [0., 0., -0.011],
-        [2. * w + 0.049, 2. * h + 0.049, 0.012],
-    );
-    if s.angles[1] != 0. {
-        for x in [-0.72, 0.72] {
-            b.rounded(Metal, [x, 0., -0.118], [0.084, 0.74, 0.042], 0.012, 0.);
-        }
-    }
-    let pose = Pose(s.pose());
-    for v in &mut b.vertices[first..] {
-        let [x, y, z, nx, ny, nz, _, _] = *v;
-        v[..3].copy_from_slice(&pose.apply([x, y, z]));
-        for (i, row) in pose.0.iter().enumerate() {
-            v[i + 3] = row[0] * nx + row[1] * ny + row[2] * nz;
-        }
-    }
-}
 #[cfg(test)]
 fn suite(b: &mut Builder, plan: &Plan) {
     display(b, canopy());
@@ -607,7 +595,7 @@ fn lounge_room(b: &mut Builder, plan: &Plan) {
     b.rounded(Wool, [-4.58, -0.977, BAY], [3.68, 0.046, 4.15], 0.021, 0.);
     b.block(Oak, [SOFA - 0.15, -0.86, BAY], [1.07, 0.19, 3.08]);
     let cushion = Builder::rounded_mesh::<6>;
-    for seat in plan.seats.iter().filter(|s| s.part == super::LIVING) {
+    for seat in plan.seats.iter().filter(|s| s.row == 'B') {
         let z = seat.eye[2];
         let start = b.indices.len() as u32;
         cushion(
@@ -770,11 +758,13 @@ fn kitchen(b: &mut Builder) {
         }
     }
     b.block(Stone, [0.38, -0.036, 8.05], [2.27, 0.084, 1.22]);
-    for x in [-0.29, 0.96] {
+    for x in STOOLS {
         drum(b, Bronze, [x, 1.39, 8.05], 0.014, 1.);
         drum(b, Clay, [x, 1.18, 8.05], 0.199, 0.24);
         drum(b, Led, [x, 1.16, 8.05], 0.17, 0.025);
-        stool(b, x, 7.01);
+        let start = b.indices.len() as u32;
+        stool(b, x, STOOL[0]);
+        b.chairs.push(start..b.indices.len() as u32);
         // A plate with a raised rim, and a bowl on it.
         let plate = [
             [0.095, 0.],

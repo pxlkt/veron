@@ -18,10 +18,13 @@ import worklet from "./worklet.ts?worker&url";
 const OFTEN = 33;
 /** Where it is kept whether their microphone is off. */
 const MUTED = "muted";
-/** What each part of the penthouse sounds like, as `name` in
- *  src/lobby/voice/acoustics.rs has it. */
-const PENTHOUSE = ["Deck", "Living", "Bedroom"];
-const sound = (room: World, part: number): string => (room === "Penthouse" ? PENTHOUSE[part]! : room);
+/** What the parts of each room sound like, as `name` in
+ *  src/lobby/voice/acoustics.rs has them. */
+const SOUNDS: Record<World, string[]> = {
+  Cinema: ["Cinema"],
+  Penthouse: ["Deck", "Living", "Bedroom"],
+  Lake: ["Lake", "Cabin"],
+};
 /** A file of our avatar is sent again after this many milliseconds, longer each
  *  time, this many times. */
 const AGAIN = 500;
@@ -175,16 +178,15 @@ export class Lobby {
     }
     if (lobby.own === null) return;
     this.dress();
-    const { room, environment } = theater;
-    const place = theater.immersion.target() > 0 ? sound(room, theater.part(this.d.now)) : environment;
+    // Without a room nothing answers.
+    const parts = theater.immersion.target() > 0 ? SOUNDS[theater.room] : [];
     // As far as it is in the room, whatever size we are.
     const frame = placeOf(this.d)?.[1] ?? seat(this.d);
     const within = (m: Matrix) => Pose(Pose(m).within(frame)).squared();
     this.voice.stand(
       within(shell.head ?? seat(this.d)),
       new Map(heads(this.d).map(([person, head]) => [person.id, within(head)])),
-      // The real world has a sound of its own already.
-      place === "Passthrough" ? null : place,
+      parts[theater.part(this.d.now)] ?? null,
       (id) => lobby.gain(id),
     );
     lobby.levels = this.voice.levels(lobby.own);

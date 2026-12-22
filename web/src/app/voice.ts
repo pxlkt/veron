@@ -213,7 +213,7 @@ class Speaker {
     const dull = Math.min(0.6 * turned + 0.012 * away, 0.85);
     set(this.muffle.frequency, 1800 + 18000 * (1 - dull) ** 2);
     // The walls hear them as well from anywhere.
-    set(this.room.gain, 1 / (1 + 0.12 * Math.max(away - 1, 0)));
+    set(this.room.gain, 1 / (1 + 0.35 * Math.max(away - 1, 0)));
   }
   /** How loud they are now, while they speak. */
   now(): number | null {

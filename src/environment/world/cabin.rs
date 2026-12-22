@@ -4,8 +4,9 @@
 #[cfg(test)]
 use super::props::*;
 use super::*;
+use std::f32::consts::FRAC_PI_2;
 #[cfg(test)]
-use std::f32::consts::{FRAC_PI_2, PI, TAU};
+use std::f32::consts::{PI, TAU};
 
 /// The room between its walls: half its width, and from the door to the back.
 const SIDE: f32 = 3.2;
@@ -21,22 +22,133 @@ const BOARDS: f32 = -0.55;
 /// Half the way in, and where the door stands that is open.
 const DOOR: f32 = 0.56;
 /// What stands in the room: its middle, its size in x and z.
-const STOVE: [f32; 2] = [2.62, 38.95];
-const SOFA: [f32; 2] = [-2.68, 38.6];
-const CHAIR: [f32; 2] = [2.2, 37.52];
-const TABLE: [f32; 2] = [-1.25, 38.6];
+const STOVE: [f32; 2] = [2.62, 39.42];
+/// The air in it, where its flames are: from their foot, how far to either side
+/// and up. fire.frag has the same.
+pub(super) const HEARTH: [Point; 2] = [[2.62, -0.22, 39.42], [0.17, 0.42, 0.215]];
+const SOFA: [f32; 2] = [-2.68, 38.72];
+const CHAIR: [f32; 2] = [-0.3, 39.92];
+const TABLE: [f32; 2] = [-1.25, 38.72];
 const SHELF: [f32; 2] = [-3.03, 40.28];
 const BED: [f32; 2] = [-1.95, 41.92];
 const STAND: [f32; 2] = [-0.82, 42.72];
 const DINING: [f32; 2] = [0.62, 42.3];
 const KITCHEN: [f32; 2] = [2.88, 41.72];
 const LAMP: [f32; 2] = [-2.85, 37.22];
-const BASKET: [f32; 2] = [1.72, 39.78];
-const PLANT: [f32; 2] = [2.86, 40.12];
+const BASKET: [f32; 2] = [1.78, 40.14];
+const PLANT: [f32; 2] = [2.92, 40.17];
+/// The television in the corner by the window, turned to the sofa, on a chest.
+const TV: Screen = Screen {
+    center: [2.84, 0.47, 37.98],
+    half: [0.78, 0.78 * 9. / 16.],
+    angles: [1.43, 0., 0.],
+};
+/// The middle of the chest under it, half its width and depth, and how high
+/// it is.
+const CHEST: [f32; 2] = [2.83, 37.98];
+const CHESTS: [f32; 3] = [0.74, 0.19, 0.46];
 /// On the porch: a bench, and wood for the stove.
 const BENCH: [f32; 2] = [-1.95, 36.3];
 const WOOD: [f32; 2] = [2.15, 36.42];
-const STOOLS: [[f32; 2]; 2] = [[0.12, 41.72], [1.12, 41.72]];
+const STOOLS: [[f32; 2]; 2] = [[0.02, 41.7], [0.86, 41.7]];
+/// How high the seats of the stools are over the floor.
+const STOOL: f32 = 0.458;
+/// Where the porch ends and the room begins.
+pub(super) const DOORWAY: f32 = FRONT - THICK;
+
+/// The room, with a television of its own.
+pub(super) fn part() -> Part {
+    let far = ALL[1][0];
+    /// How much larger it is on the plan than the deck, for its seats are smaller.
+    const LARGER: f32 = 1.35;
+    let (side, back) = (SIDE + THICK, BACK + THICK);
+    let porch = BENCH[1] - 0.6;
+    let across = TV.across();
+    Part {
+        label: Some(("Cabin", [0.6, 38.7])),
+        screen: TV,
+        stage: turned(CHEST, [CHESTS[0], CHESTS[1]], TV.angles[0]),
+        across,
+        area: [[-far, DOORWAY], [far; 2]],
+        // It is a long way down the jetty. Of its porch there is as much as
+        // the bench stands on.
+        chart: Some(Chart {
+            outline: vec![[-side, porch], [side, porch], [side, back], [-side, back]],
+            at: [-side * LARGER, 5.5],
+            times: LARGER,
+        }),
+    }
+}
+/// The walls beside its door, which hide what is behind them.
+pub(super) fn inside() -> Vec<[[f32; 2]; 2]> {
+    let (side, z) = (SIDE + THICK, DOORWAY);
+    vec![[[-side, z], [-DOOR, z]], [[DOOR, z], [side, z]]]
+}
+/// Those on the bench on the porch, the sofa, the armchair, then the stools.
+pub(super) fn seats() -> impl Iterator<Item = Seat> {
+    /// Where on what `seat` builds someone sits, from its middle on the floor:
+    /// ahead and up.
+    const SITS: [f32; 2] = [0.24, 1.14];
+    let soft = Rest {
+        cushion: 0.7,
+        back: 0.38,
+        lean: 0.14,
+        front: 0.19,
+        feet: SITS[1],
+        lying: false,
+        arms: None,
+    };
+    let ahead = |[x, z]: [f32; 2], yaw: f32, by: f32| [x + by * yaw.sin(), z - by * yaw.cos()];
+    let tv = [TV.center[0], TV.center[2]];
+    // Where their eyes are, and the middle of their half of the sofa.
+    let sofa = [-1., 1.].map(|k| {
+        let [at, half] = [0.39, 0.485].map(|by| [SOFA[0], SOFA[1] + k * by]);
+        (at, half, FRAC_PI_2, 0.485)
+    });
+    let chair = (CHAIR, CHAIR, toward(CHAIR, tv), 0.58);
+    let indoors = (sofa.into_iter().chain([chair]).enumerate()).map(move |(i, place)| {
+        let (at, middle, yaw, wide) = place;
+        let [x, z] = ahead(at, yaw, SITS[0]);
+        let (row, number) = [('D', 1), ('D', 2), ('E', 1)][i];
+        Seat {
+            part: 1,
+            row,
+            number,
+            eye: [x, FLOOR + SITS[1], z],
+            yaw,
+            rest: soft,
+            shape: turned(ahead(middle, yaw, -0.036), [wide, 0.466], yaw),
+        }
+    });
+    let stools = STOOLS.into_iter().enumerate().map(move |(i, at)| Seat {
+        part: 1,
+        row: 'F',
+        number: i as u8 + 1,
+        eye: [at[0], FLOOR + STOOL + PERCHED, at[1]],
+        yaw: toward(at, tv),
+        rest: perched(STOOL + PERCHED),
+        shape: round(at, 0.17),
+    });
+    // They look out over the deck to the screen on the lake.
+    let bench = [-0.37, 0.37].into_iter().enumerate().map(|(i, x)| Seat {
+        part: 0,
+        row: 'C',
+        number: i as u8 + 1,
+        eye: [BENCH[0] + x, BOARDS + 1.16, BENCH[1] - 0.14],
+        yaw: 0.,
+        rest: Rest {
+            cushion: 0.72,
+            back: 0.38,
+            lean: 0.1,
+            front: 0.1,
+            feet: 1.16,
+            lying: false,
+            arms: None,
+        },
+        shape: turned([BENCH[0] + x, BENCH[1] + 0.06], [0.38, 0.297], 0.),
+    });
+    bench.chain(indoors).chain(stools)
+}
 
 pub(super) fn floors() -> [Floor; 2] {
     [
@@ -65,9 +177,8 @@ pub(super) fn walls() -> impl Iterator<Item = Area> {
         [[WIDE - 0.05, PORCH], [WIDE + 0.05, FRONT]],
     ];
     let things = [
-        (STOVE, [0.6, 0.56]),
+        (STOVE, [0.32, 0.38]),
         (SOFA, [0.48, 0.98]),
-        (CHAIR, [0.56, 0.56]),
         (TABLE, [0.32, 0.32]),
         (SHELF, [0.17, 0.46]),
         (BED, [0.86, 1.08]),
@@ -85,11 +196,15 @@ pub(super) fn walls() -> impl Iterator<Item = Area> {
         (BENCH, [0.78, 0.3]),
         (WOOD, [0.75, 0.2]),
     ];
-    (wall.into_iter()).chain(
-        things
-            .into_iter()
-            .map(|([x, z], [w, d])| [[x - w, z - d], [x + w, z + d]]),
-    )
+    let tv = [TV.center[0], TV.center[2]];
+    let askew = [
+        turned(CHAIR, [0.57, 0.47], toward(CHAIR, tv)),
+        turned(CHEST, [CHESTS[0], CHESTS[1]], TV.angles[0]),
+    ];
+    let straight = |([x, z], [w, d]): ([f32; 2], [f32; 2])| [[x - w, z - d], [x + w, z + d]];
+    (wall.into_iter())
+        .chain(things.into_iter().map(straight))
+        .chain(askew.into_iter().flat_map(|shape| strips(&shape)))
 }
 
 /// How high the ceiling is over the walls and in the middle.
@@ -274,6 +389,14 @@ fn window(b: &mut Builder, [w, h]: [f32; 2], [cols, rows]: [usize; 2]) {
         b.block(Beam, [0., y, 0.], [w, 0.028, 0.04]);
     }
 }
+/// Builds what so many people sit on.
+#[cfg(test)]
+fn seated(b: &mut Builder, many: usize, build: impl FnOnce(&mut Builder)) {
+    let start = b.indices.len() as u32;
+    build(b);
+    let chair = start..b.indices.len() as u32;
+    b.chairs.extend(std::iter::repeat_n(chair, many))
+}
 #[cfg(test)]
 pub(super) fn build(b: &mut Builder) {
     shell(b);
@@ -282,8 +405,13 @@ pub(super) fn build(b: &mut Builder) {
     let spot = |[x, z]: [f32; 2]| [x, FLOOR, z];
     put(b, spot(STOVE), FRAC_PI_2, stove);
     // A little apart from the walls, as people have them.
-    put(b, spot(SOFA), -FRAC_PI_2, |b| seat(b, 2));
-    put(b, spot(CHAIR), 0.35 + PI * 0.75, |b| seat(b, 1));
+    seated(b, 2, |b| put(b, spot(SOFA), -FRAC_PI_2, |b| seat(b, 2)));
+    let tv = [TV.center[0], TV.center[2]];
+    seated(b, 1, |b| {
+        put(b, spot(CHAIR), -toward(CHAIR, tv), |b| seat(b, 1))
+    });
+    put(b, spot(CHEST), -TV.angles[0], chest);
+    display(b, TV);
     put(b, spot(TABLE), 0., coffee);
     put(b, spot(SHELF), -FRAC_PI_2, shelf);
     put(b, spot(BED), 0., bed);
@@ -291,7 +419,7 @@ pub(super) fn build(b: &mut Builder) {
     put(b, spot(DINING), 0., dining);
     put(b, spot(KITCHEN), FRAC_PI_2, kitchen);
     for (k, at) in STOOLS.into_iter().enumerate() {
-        put(b, spot(at), 0.4 + k as f32, milking)
+        seated(b, 1, |b| put(b, spot(at), 0.4 + k as f32, milking))
     }
     // A rug between the sofa and the stove.
     b.rounded(
@@ -760,7 +888,8 @@ fn porch(b: &mut Builder) {
             b.turned(Led, [x, y - 0.035, z], &bulb, 10);
         }
     }
-    put(b, [BENCH[0], BOARDS, BENCH[1]], 0., |b| {
+    let bench = [BENCH[0], BOARDS, BENCH[1]];
+    let sat = |b: &mut Builder| {
         for z in [-0.17, -0.02, 0.13] {
             b.rounded(Plank, [0., 0.42, z], [1.5, 0.035, 0.135], 0.01, 0.);
         }
@@ -779,16 +908,8 @@ fn porch(b: &mut Builder) {
             b.rounded(Beam, [x, 0.375, 0.], [0.05, 0.07, 0.42], 0.008, 0.);
             b.rounded(Plank, [x, 0.62, 0.02], [0.075, 0.03, 0.5], 0.01, 0.);
         }
-        b.pillow(
-            Clay,
-            [-0.42, 0.6, 0.18],
-            [0.42, 0.4],
-            [0.07, 0.05],
-            [1.2, 0.12],
-        );
-        b.rounded_mesh::<3>(Throw, [0.33, 0.462, -0.02], [0.44, 0.05, 0.34], 0.022, 0.);
-        b.rounded_mesh::<3>(Throw, [0.335, 0.507, -0.015], [0.42, 0.045, 0.32], 0.02, 0.);
-    });
+    };
+    seated(b, 2, |b| put(b, bench, 0., sat));
     put(b, [WOOD[0], BOARDS, WOOD[1]], 0., |b| {
         for x in [-0.72, 0.72] {
             for z in [-0.12, 0.12] {
@@ -863,28 +984,22 @@ fn seat(b: &mut Builder, many: usize) {
         cushion(b, Mist, [x, 0.6, 0.235], [0.74, 0.42, 0.19], 0.085, 0.16);
     }
     if many == 1 {
-        b.pillow(
-            Jade,
-            [0.05, 0.57, 0.06],
-            [0.42, 0.4],
-            [0.075, 0.06],
-            [1.15, 0.1],
-        );
         return;
     }
+    // Pillows in the corners, where they leave room to sit.
     b.pillow(
         Clay,
-        [-0.5, 0.6, 0.05],
-        [0.45, 0.43],
-        [0.08, 0.06],
-        [1.12, 0.22],
+        [-0.72, 0.58, -0.02],
+        [0.36, 0.36],
+        [0.07, 0.05],
+        [1.2, 1.],
     );
     b.pillow(
         Jade,
-        [0.53, 0.58, 0.05],
-        [0.42, 0.4],
-        [0.075, 0.06],
-        [1.1, -0.25],
+        [0.73, 0.57, 0.],
+        [0.34, 0.34],
+        [0.065, 0.05],
+        [1.2, -0.95],
     );
     // A blanket over the back.
     b.surface(Throw, [16, 18], false, |i, j| {
@@ -953,6 +1068,53 @@ fn mug(b: &mut Builder, [x, y, z]: Point, m: Material) {
         })
         .collect();
     b.tube(m, [0., 0., 1.], &handle, 8);
+}
+/// A low chest of planks with three drawers, on short legs, that the
+/// television stands on.
+#[cfg(test)]
+fn chest(b: &mut Builder) {
+    let [w, d, h] = CHESTS;
+    for x in [-w + 0.05, w - 0.05] {
+        for z in [-d + 0.05, d - 0.05] {
+            b.rounded(Beam, [x, 0.05, z], [0.045, 0.1, 0.045], 0.006, 0.);
+        }
+    }
+    b.rounded(
+        Plank,
+        [0., h / 2. + 0.03, 0.006],
+        [2. * w - 0.02, h - 0.1, 2. * d - 0.02],
+        0.008,
+        0.,
+    );
+    b.rounded(
+        Plank,
+        [0., h - 0.014, 0.],
+        [2. * w, 0.028, 2. * d],
+        0.01,
+        0.,
+    );
+    let wide = (2. * w - 0.05) / 3.;
+    for k in -1..=1 {
+        let x = k as f32 * wide;
+        let front = -d + 0.004;
+        b.rounded(
+            Plank,
+            [x, h / 2. + 0.025, front],
+            [wide - 0.012, h - 0.135, 0.02],
+            0.006,
+            0.,
+        );
+        b.rounded(
+            Bronze,
+            [x, h / 2. + 0.09, front - 0.018],
+            [0.13, 0.012, 0.014],
+            0.005,
+            0.,
+        );
+    }
+    // The foot of the television.
+    b.rounded(Metal, [0., h + 0.006, 0.], [0.46, 0.012, 0.2], 0.005, 0.);
+    b.block(Metal, [0., h + 0.05, 0.07], [0.09, 0.1, 0.03]);
 }
 /// Books and what else has gathered on five shelves.
 #[cfg(test)]
@@ -1423,21 +1585,13 @@ fn stove(b: &mut Builder) {
     for dy in [-0.045, 0.045] {
         b.block(Bronze, [0.215, y + 0.45 + dy, -0.235], [0.01, 0.01, 0.03]);
     }
-    // Logs on the embers, and flames behind and between them.
-    b.block(Flame, [0., y + 0.215, 0.], [0.44, 0.03, 0.3]);
-    for (k, x) in [-0.14, -0.08, -0.02, 0.05, 0.12].into_iter().enumerate() {
-        let high = [0.17, 0.29, 0.22, 0.32, 0.2][k];
-        let z = [0.06, 0.1, 0.03, 0.09, 0.05][k];
-        let path: Vec<_> = (0..=7)
-            .map(|i| {
-                let u = i as f32 / 7.;
-                let sway = 0.028 * u * (u * 5. + k as f32 * 2.3).sin();
-                let r = 0.046 * (0.55 + 1.4 * u) * (1. - u).powf(0.8) + 0.0005;
-                ([x + sway, y + 0.225 + high * u, z], r)
-            })
-            .collect();
-        b.tube(Flame, [0., 0., 1.], &path, 12);
+    // Lined with what does not shine.
+    b.block(Black, [0., y + 0.45, 0.17], [0.5, 0.46, 0.02]);
+    for x in [-1., 1.] {
+        b.block(Black, [x * 0.24, y + 0.45, -0.005], [0.012, 0.46, 0.33]);
     }
+    // Logs on the embers. The flames are the lake's: they move.
+    b.block(Flame, [0., y + 0.215, 0.], [0.44, 0.03, 0.3]);
     for (dx, dy, dz, turn) in [
         (-0.07, 0.27, -0.05, 1.45),
         (0.08, 0.27, -0.04, 1.7),

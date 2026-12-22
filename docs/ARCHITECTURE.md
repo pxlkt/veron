@@ -290,8 +290,10 @@ Theater opens in The Marquee, an Art Deco cinema. The Rooms tab shows the
 room's own plan, seen from above, with your seat on it, and switches for the
 house lights and screen glow. It opens from **Change Seat** under the rooms.
 Press another seat to sit there: the view goes
-dark for a blink and the room is then seen from that seat. Your facing
-stays the same. The room stands so that the seat's eyes are where your head
+dark for a blink and the room is then seen from that seat. Sitting down, also with
+**Sit** or Y, turns you to where the chair faces: in the dark, the desktop comes round
+to your head (`shell::turn`). Once you sit, only your head moves: your body stays with
+the chair. The room stands so that the seat's eyes are where your head
 was when you sat down, however low you sit, and from every seat the whole
 picture clears the chairs in front for someone as tall as people are. The left stick stands you up and walks,
 1.7 m a second, the way you look: your avatar's eyes as high as it has them over
@@ -302,7 +304,12 @@ against something slides along it. What is more than 0.65 m up is no step.
 Held in, the stick runs. A jumps, or gets
 you up, and a tap of Y sits you down on a seat within 0.8 m or gets you up.
 A seat is yours until you are 0.6 m away from it. Press a seat to sit down again, or point at a chair in the room
-and press **Sit**: while standing, or while the taskbar is out with no panel. Ambient restores the sky choices and the adjustable
+and press **Sit**: while standing, or while the taskbar is out with no panel. Only the
+pill itself can be pressed, from up to 4 m, and it stays away while you point at the film's
+screen or right beside it. Every chair, stool and sofa of a room is a seat.
+On the seat map a part that is far from the others, such as the cabin, has a place and a scale of
+its own (`Chart` in src/environment/world.rs). A lobby is always in a room: Ambient is not offered in one,
+and opening one from there leads to the last room. Otherwise, Ambient restores the sky choices and the adjustable
 size and curve. The room
 fits the film to its flat screen and stays fixed when the desktop moves.
 
@@ -332,8 +339,11 @@ Others see you fall and then sitting there again. A plan whose `ground` has
 `water` works like that. The other rooms have none.
 
 From the back of the deck a jetty leads to a cabin on stilts, which can be
-walked into: a porch, and a room with a stove, a sofa, a bed and a kitchen
-(src/environment/world/cabin.rs). It stands no farther off than where others in
+walked into: a porch, and a room with a stove, a sofa, a bed, a kitchen and a
+television, which has the film while you are in there
+(src/environment/world/cabin.rs). The fires, two bowls beside the deck and the stove, are
+marched through by src/fire.frag after the people are drawn, as they are see-through. No
+seat has one before its screen (`no_fire_is_before_the_screen`). It stands no farther off than where others in
 a lobby can still be told of: src/lobby/wire.rs refuses places over 50 m away.
 
 Each physical world in src/environment/world.rs supplies a plan, a preview
@@ -626,8 +636,8 @@ desktop stays where it is.
   treat it as XInput. Sticks, clicks, triggers (analog), grips as bumpers
   and A/B/X/Y map straight across. One knock switches to a layer where Y is
   View, B is Menu and the left stick is the D-pad; knock again to switch
-  back. A knock is an approach that loses 0.17 m/s within 0.05 s with less
-  than 2.7 cm between the controllers' shapes, from their unsmoothed poses
+  back. A knock is a fast approach, of 0.35 m/s or more, that stops with less
+  than 5 cm between the controllers' shapes, from their unsmoothed poses
   (src/gamepad/tap.rs). Bringing them together gently is not one. The first time ever,
   a dialog above the taskbar explains this with a diagram of the mapping, on
   outlines of the Quest 3's controllers and an Xbox pad at one scale. It stays
@@ -774,8 +784,9 @@ reachable. The code friends type is the tunnel's name without its
   late from there on. Nothing takes out echoes, so wear headphones or the
   headset.
 - **Every place sounds as it looks.** acoustics.rs has the size of each room, what
-  its walls swallow and how long it rings, 0.1 to 1.3 s, and works out its first
-  reflections and its tail. Browsers fetch the same as WAV from
+  its walls swallow and how long it rings, and works out its first
+  reflections and its tail. All of it is quiet beside the voice. Under the sky (`open`) there is
+  no tail, only what the floor and a wall nearby give back. Browsers fetch the same as WAV from
   `/lobby/acoustics/`. Passthrough adds nothing.
 - **Captions** are the host's to turn on. A process of their own
   (`veron --captions-worker`, src/dictation/captions.rs) has dictation's models.
@@ -819,7 +830,8 @@ reachable. The code friends type is the tunnel's name without its
   yours and leads to the Dressing Room (src/ui/shell/dressing.rs), where
   Tworpians choose a color and accessories.
 - **You see yourself** in a room as well (src/ui/shell/me.rs), and nowhere else:
-  your avatar without its head. **You look out of its eyes** (`Build` in
+  your avatar without its head, and with a neck that ends under the collar. When you look
+  down at yourself your neck bends and your chest stays behind your eyes. **You look out of its eyes** (`Build` in
   src/avatar/figure.rs, `Theater::world`): the room is scaled about your head by
   how much smaller than people your avatar is, so that you stand as high in it as
   others see you stand, sit as high as it sits, and your own hands fit its arms.

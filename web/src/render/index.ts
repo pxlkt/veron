@@ -427,6 +427,7 @@ export function createRenderer(canvas: HTMLCanvasElement): VeronRenderer {
     const { people = [], own, controllers } = frame;
     const everyone = own ? [...people, own] : people;
     if (everyone.length) figures.draw(everyone, viewPose, fov, sky.shade);
+    if (hasRoom && room.world === "Lake") lake.drawFire(sky, room, viewPose, fov);
 
     // 5. Desktop layer over the room: zero 2nd depth clear via depthRange [0.5, 1.0]!
     const hasDesktop =

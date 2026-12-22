@@ -17,6 +17,7 @@ import {
   hasDaylight,
   nameOf,
   partAt,
+  drawn,
   plan as planOf,
   screenPose,
   seatFrame,
@@ -40,7 +41,7 @@ import {
   tenths,
 } from "../geom.ts";
 import type { Glyph } from "../glyph.ts";
-import type { Facing } from "../layout.ts";
+import { Facing } from "../layout.ts";
 import { type Desktop, type Sample, type Spec, scrolls, touch } from "../mod.ts";
 import { type Registry, placement } from "../registry.ts";
 import { RUN, STANDS, Walk, push, pushed, under } from "../walk.ts";
@@ -52,14 +53,13 @@ import {
   HI,
   type Rect,
   type Seg,
-  UNIT,
   WHITE,
 } from "./canvas.ts";
 import * as camera from "./camera.ts";
 import * as control from "./control.ts";
 import * as dressing from "./dressing.ts";
 import * as lobby from "./lobby.ts";
-import { type Btn, type Shell, aside, stance } from "./mod.ts";
+import { type Btn, type Shell, aside, stance, turn } from "./mod.ts";
 import type { Cinema } from "./services.ts";
 import type { Body } from "./tags.ts";
 import * as tags from "./tags.ts";
@@ -78,11 +78,16 @@ const ENTER = 2;
 const EXIT = 1.3;
 const ASK_IN = 0.35;
 const ASK_OUT = 0.2;
-/** The pill on a chair a hand points at, how far below the eyes of whoever sits
- *  there it is, and from how far away it is there. */
+/** The pill on a chair a hand points at, how far over the cushion it is, and
+ *  from how far away it is there. */
 const SIT: Pair = [84, 36];
-const CHEST = 0.3;
-const FARTHEST = 9.5;
+const OVER = 0.14;
+const FARTHEST = 4;
+/** Whoever points at the picture, or this much of its size past it, does not
+ *  mean a chair that is in between. */
+const AROUND = 0.2;
+/** The least a seat on the plan takes up to be pressed. */
+const PRESSED = 13;
 const CURVE_TIME = 0.8;
 const GLOW_TIME = 0.6;
 /** The other windows sink down and back as they fade. */
@@ -221,6 +226,8 @@ export class Theater {
    *  is seen from: they are in its place, with its eyes. */
   build: Build = { small: 1, sits: null };
   blink = Tween.at(1);
+  /** They sit down, and once it is dark the world comes round to them. */
+  turns = false;
   /** The part of the room the film is on in and the one it was on in before,
    *  and how far it has got from there, 0 to 1. */
   parts: Pair = [0, 0];
@@ -370,6 +377,7 @@ export class Theater {
     // Rounding, which Rust has another of, takes no frame more.
     if ((walk?.fell ?? 0) < LIES - 1e-4) return;
     this.sit(now, seat, head);
+    this.turns = free;
     // Whoever still holds the stick does not go right back.
     this.strides = false;
     if (!free) {
@@ -482,6 +490,17 @@ export class Theater {
     this.carried = Tween.at(still ? 0 : 1);
     if (still) this.carried.set(now, 1, CARRY, "InOut");
   }
+  /** Whether they are in the dark on their way to a seat, which happens once for
+   *  each: their head is the center point from now on. */
+  lands(now: number): boolean {
+    const lands = this.turns && this.blink.value(now) >= SHUT;
+    if (lands) {
+      this.turns = false;
+      this.seat[0].head = [0, 0, 0];
+      this.aside = Tween.at(1);
+    }
+    return lands;
+  }
   /** The world comes round to the user, and its center point to their head. */
   face(now: number): void {
     this.aside.set(now, 0, PANEL_TIME, "InOut");
@@ -513,10 +532,9 @@ export class Theater {
   follow(now: number, to: Hosted, head: Point): void {
     const world = this.immersion.target() > 0 ? this.room : null;
     const click = (b: Btn) => this.click(now, b, head);
-    if (to.world) {
-      if (world !== to.world) click({ Scene: { Room: to.world } });
-    } else if (world || this.environment !== to.environment)
-      click({ Scene: { Ambient: to.environment } });
+    // One from before all lobbies were in a room may have none.
+    const room = to.world ?? world ?? this.room;
+    if (world !== room) click({ Scene: { Room: room } });
     if (this.lights !== to.lights) click("Lights");
     if (this.glow !== to.glow) click("Glow");
     if (this.curve !== to.curve) click("Curve");
@@ -562,6 +580,7 @@ export class Theater {
       const elsewhere = seat !== this.seat[0].seat || this.stood();
       if (seat < planOf(this.room).seats.length && elsewhere) {
         this.sit(now, seat, head);
+        this.turns = true;
         this.blink = Tween.at();
         this.blink.set(now, 1, BLINK, "InOut");
       }
@@ -774,6 +793,8 @@ export function update(r: Registry, since: number): void {
   if (t.trade && t.trade.along.value(d.now) >= 1) t.trade = null;
   t.stroll(d.now, since, d.shell.head, () => d.layout.stands());
   t.wake(d.now, !d.shell.lobby.taken(t.seat[0].seat), aside(d));
+  const to = d.shell.head && Facing.toward(d.shell.head);
+  if (to && t.lands(d.now)) turn(d, to);
   if (t.screen !== null && !t.active() && t.amount(d.now) === 0) {
     t.screen = null;
     // Windows opened in theater take their place on the desktop, and those
@@ -991,24 +1012,30 @@ function chairs(r: Registry, out: Spec[]): void {
   const viewer = Pose(d.shell.head ?? lobby.own(d)).origin();
   const plan = planOf(world);
   const { seats } = plan;
+  // Whoever sits points out over their own chair.
+  const own = t.stood() ? null : t.seat[0].seat;
   let found: number | null = null;
   for (const ray of t.points) {
-    const first = ray && met(seats, Pose(ray).within(frame));
+    if (!ray) continue;
+    const within = Pose(ray).within(frame);
+    const first = met(seats, own, within);
     if (!first) continue;
     const [i, distance] = first;
+    const { screen } = plan.parts[t.parts[0]]!;
+    const past = Pose(within).rayPlane(screenPose(screen));
+    const film = past !== null && past[1].every((v, i) => Math.abs(v) < screen.half[i]! * (1 + 2 * AROUND));
     const beside = t.mini.flatMap(({ id }) => (r.reachable(id) ? (r.windows.get(id) ?? []) : []));
     const other = touch(out, ray) || beside.some((w) => hit(placement(w), ray));
-    const mine = i === t.seat[0].seat && !t.stood();
     // Not one in the next room.
-    const [ax, , az] = Pose(Pose(ray).within(frame)).origin();
+    const [ax, , az] = Pose(within).origin();
     const hidden = between(plan, [ax, az], middle(seats[i]!)[0]);
-    if (other || mine || hidden || found === i || distance > FARTHEST || m.taken(i)) continue;
+    if (other || film || hidden || found === i || distance > FARTHEST || m.taken(i)) continue;
     found = i;
-    // It stands before the back of the chair, toward whoever looks.
+    // It stands over the cushion, toward whoever looks.
     const seat = seats[i]!;
     const [[x, z], [wide]] = middle(seat);
     const up = Pose(frame).axis(1);
-    const at = Pose(frame).apply([x, seat.eye[1] - CHEST, z]);
+    const at = Pose(frame).apply([x, seat.eye[1] - seat.rest.cushion + OVER, z]);
     const to = viewer.map((v, i) => v - at[i]!) as Point;
     const away = Math.sqrt(dot(to, to));
     const near = Math.min((wide * Pose(frame).scale()) / 2, away / 2) / away;
@@ -1019,17 +1046,10 @@ function chairs(r: Registry, out: Spec[]): void {
     c.fill([0, 0, w, h], h / 2, GLASS);
     c.glyph("Seat", [14, 0, 20, h], 20, "Bright");
     c.line([42, 0, w - 50, h], "Sit", 15, "Bright");
-    // The first of them lights up. The second is wherever the laser meets the
-    // chair, which need not be on the pill.
+    // Only this is pressed, and not all of the chair.
     c.hit([0, 0, w, h], h / 2, { Seat: i });
-    const size = tags.sizeAt(away);
-    const on = Pose(ray).rayPlane(pose);
-    if (on) {
-      const [a, b] = on[1].map((v, i) => v / (UNIT * size) + SIT[i]! / 2) as Pair;
-      c.hit([a - h, b - h, 2 * h, 2 * h], h, { Seat: i });
-    }
     const pill = c.finish(`chair.${i}`, pose, 1);
-    pill.scale = size;
+    pill.scale = tags.sizeAt(away);
     pill.solid = false;
     pill.order = "Raised";
     out.push(pill);
@@ -1050,16 +1070,18 @@ function away(seat: Seat, from: Pair): number {
   const out = at.map((v, i) => Math.max(Math.abs(from[i]! - v) - size[i]! / 2, 0));
   return Math.hypot(...out);
 }
-/** The first chair that a ray in the room meets, from outside of it, and how
- *  far along it is. */
-function met(seats: Seat[], ray: Matrix): [number, number] | null {
+/** The first chair that a ray in the room meets below its shoulders, from
+ *  outside of it, and how far along it is. It goes through the one it is
+ *  pointed from. */
+function met(seats: Seat[], own: number | null, ray: Matrix): [number, number] | null {
   const [from, back] = [Pose(ray).origin(), Pose(ray).axis(2)];
   let first: [number, number] | null = null;
   for (const [n, seat] of seats.entries()) {
+    if (n === own) continue;
     const [at, size] = middle(seat);
     const reach = (i: 0 | 1): Pair => [at[i] - size[i] / 2, at[i] + size[i] / 2];
     let [enter, leave] = [0, Infinity];
-    for (const [i, side] of [reach(0), [seat.eye[1] - seat.rest.feet, seat.eye[1]], reach(1)].entries()) {
+    for (const [i, side] of [reach(0), [seat.eye[1] - seat.rest.feet, seat.eye[1] - 0.25], reach(1)].entries()) {
       const to = side.map((v) => (v - from[i]!) / -back[i]!);
       enter = Math.max(enter, Math.min(...to));
       leave = Math.min(leave, Math.max(...to));
@@ -1212,20 +1234,27 @@ function ticket(c: Canvas, t: Theater, m: lobby.State): void {
   const plan = planOf(t.room);
   if (m.guest()) c.line([14, 11, 170, 16], `${nameOf(t.room)} · Pick a seat`, 11.5, "Dim");
   else heading(c, "Change Seat");
-  const axis = (i: number) => plan.outline.map((p) => p[i]!);
+  const charts = plan.parts.flatMap((p) => p.chart ?? []);
+  const corners = [...plan.outline, ...charts.flatMap((v) => v.outline.map((p) => drawn(plan, p)))];
+  const axis = (i: number) => corners.map((p) => p[i]!);
   const low: Pair = [Math.min(...axis(0)), Math.min(...axis(1))];
   const high: Pair = [Math.max(...axis(0)), Math.max(...axis(1))];
   const scale = Math.min(area[2] / (high[0] - low[0]), area[3] / (high[1] - low[1]));
-  const spot = ([x, z]: Pair): Pair => [
-    area[0] + area[2] / 2 + (x - (low[0] + high[0]) / 2) * scale,
-    area[1] + (z - low[1]) * scale,
-  ];
+  const spot = (at: Pair): Pair => {
+    const [x, z] = drawn(plan, at);
+    return [
+      area[0] + area[2] / 2 + (x - (low[0] + high[0]) / 2) * scale,
+      area[1] + (z - low[1]) * scale,
+    ];
+  };
   const on = (line: Pair[]) => line.map(spot);
-  const walls = on(plan.outline);
-  c.shape(walls, [1, 1, 1, 0.04]);
-  const path: Seg[] = walls.map((to) => ({ Line: to }));
-  path.push("Close");
-  c.stroke(path, 1.5, [1, 1, 1, 0.3]);
+  for (const outline of [plan.outline, ...charts.map((v) => v.outline)]) {
+    const walls = on(outline);
+    c.shape(walls, [1, 1, 1, 0.04]);
+    const path: Seg[] = walls.map((to) => ({ Line: to }));
+    path.push("Close");
+    c.stroke(path, 1.5, [1, 1, 1, 0.3]);
+  }
   const line = (ends: Pair[]): Seg[] => on(ends).map((to) => ({ Line: to }));
   for (const wall of plan.inside) c.stroke(line(wall), 1.5, [1, 1, 1, 0.3]);
   for (const [i, { stage, across, label }] of plan.parts.entries()) {
@@ -1253,7 +1282,10 @@ function ticket(c: Canvas, t: Theater, m: lobby.State): void {
     const own = t.seat[0].seat === i && !t.seat[0].left && (t.stood() ? LEFT : WHITE);
     const color: Color = own || (taken ? TAKEN : [1, 1, 1, 0.24]);
     c.shape(shape, color);
-    if (!taken) c.hit([x, y, size[0], size[1]], 3, { Seat: i });
+    if (taken) continue;
+    // A stool is small.
+    const [w, h] = size.map((v) => Math.max(v, PRESSED)) as Pair;
+    c.hit([x + (size[0] - w) / 2, y + (size[1] - h) / 2, w, h], 3, { Seat: i });
   }
   const { walk } = t.seat[0];
   if (walk) {

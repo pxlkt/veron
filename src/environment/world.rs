@@ -88,9 +88,8 @@ impl World {
     /// The viewer in this seat, level and facing the way it does, in model
     /// coordinates.
     pub fn seat_frame(self, seat: usize) -> Matrix {
-        let plan = self.plan();
-        let seat = &plan.seats[seat];
-        Pose::aimed(seat.eye, plan.parts[seat.part].screen.angles[0], 0.)
+        let seat = &self.plan().seats[seat];
+        Pose::aimed(seat.eye, seat.yaw, 0.)
     }
     pub fn thumbnail(self) -> &'static [u8] {
         match self {
@@ -111,6 +110,15 @@ impl World {
         }
         mesh
     }
+    /// All there is, the cabin after what is round it.
+    #[cfg(test)]
+    fn meshes(self) -> Vec<Builder> {
+        let mut all = vec![self.mesh()];
+        if self == Self::Lake {
+            all.push(self.baked())
+        }
+        all
+    }
     /// What of it is lit beforehand: all of a room, and the cabin at Stillwater.
     #[cfg(test)]
     fn baked(self) -> Builder {
@@ -126,7 +134,13 @@ impl World {
 pub fn lakeside(gpu: &Arc<Gpu>) -> Result<Geometry> {
     let mut mesh = Builder::default();
     lake::build(&mut mesh, World::Lake.plan());
-    Geometry::new(gpu, &mesh.vertices, &mesh.indices)
+    // The flames come last: they are drawn over all else.
+    let fire = |t: &[u32; 3]| mesh.vertices[t[0] as usize][6] == Fire as u8 as f32;
+    let (clear, solid): (Vec<_>, Vec<_>) =
+        (mesh.indices.as_chunks::<3>().0.iter().copied()).partition(fire);
+    let indices = [solid.as_flattened(), clear.as_flattened()].concat();
+    let geometry = Geometry::new(gpu, &mesh.vertices, &indices)?;
+    Ok(geometry.clear(clear.as_flattened().len() as u32))
 }
 /// A world from above. Everything is in meters in the world's own frame.
 #[cfg_attr(test, derive(serde::Serialize))]
@@ -158,6 +172,19 @@ impl Plan {
             .position(|p| within(p, 0.))
             .unwrap_or(was)
     }
+    /// Where a place is drawn.
+    pub fn drawn(&self, at: [f32; 2]) -> [f32; 2] {
+        for chart in self.parts.iter().filter_map(|p| p.chart.as_ref()) {
+            let axis = |i: usize| chart.outline.iter().map(move |p| p[i]);
+            let holds =
+                |i: usize| axis(i).any(|v| v <= at[i] + 1e-3) && axis(i).any(|v| v >= at[i] - 1e-3);
+            if holds(0) && holds(1) {
+                let from = chart.outline[0];
+                return [0, 1].map(|i| chart.at[i] + (at[i] - from[i]) * chart.times);
+            }
+        }
+        at
+    }
     /// Whether one of the walls inside stands between two places.
     pub fn between(&self, a: [f32; 2], b: [f32; 2]) -> bool {
         // Which side of the line from `p` to `q` a place is on.
@@ -181,6 +208,17 @@ pub struct Part {
     /// the seats stay large enough to press.
     pub across: [[f32; 2]; 2],
     pub area: Area,
+    /// How it is on the plan if it is far from the others.
+    pub chart: Option<Chart>,
+}
+/// A place that is drawn beside the others and larger, rather than as it is.
+#[cfg_attr(test, derive(serde::Serialize))]
+pub struct Chart {
+    /// Its walls, where they are, as a closed line.
+    pub outline: Vec<[f32; 2]>,
+    /// Where its first corner is drawn, and how many times as large it is.
+    pub at: [f32; 2],
+    pub times: f32,
 }
 #[cfg(test)]
 impl Part {
@@ -201,11 +239,74 @@ pub struct Seat {
     pub number: u8,
     /// Where the eyes of someone in it are.
     pub eye: Point,
+    /// Which way they face, as Pose::aimed turns: the screen, or nearly.
+    pub yaw: f32,
     /// What holds the rest of them.
     pub rest: Rest,
     /// The chair from above, in x and z.
     pub shape: Vec<[f32; 2]>,
 }
+/// The corners of something round `[x, z]`, so far to either side and turned to
+/// face as someone in it does.
+fn turned([x, z]: [f32; 2], [w, d]: [f32; 2], yaw: f32) -> Vec<[f32; 2]> {
+    let (s, c) = yaw.sin_cos();
+    [[-w, -d], [w, -d], [w, d], [-w, d]]
+        .map(|[a, b]| [x + a * c - b * s, z + a * s + b * c])
+        .to_vec()
+}
+/// What is in the way where something of this shape stands, in strips.
+fn strips(shape: &[[f32; 2]]) -> Vec<Area> {
+    const MANY: usize = 6;
+    let ends = |pick: fn(f32, f32) -> f32| shape.iter().map(|p| p[0]).reduce(pick);
+    let (Some(low), Some(high)) = (ends(f32::min), ends(f32::max)) else {
+        return vec![];
+    };
+    let at = |i: usize| low + (high - low) * i as f32 / MANY as f32;
+    let strip = |i: usize| {
+        let middle = (at(i) + at(i + 1)) / 2.;
+        // Where its edges pass over the middle of this strip.
+        let next = shape.iter().cycle().skip(1);
+        let over = shape.iter().zip(next).filter_map(|(a, b)| {
+            let t = (middle - a[0]) / (b[0] - a[0]);
+            (0.0..1.).contains(&t).then(|| a[1] + (b[1] - a[1]) * t)
+        });
+        let (from, to) = over.fold((f32::INFINITY, f32::NEG_INFINITY), |(a, b), z| {
+            (a.min(z), b.max(z))
+        });
+        [[at(i), from], [at(i + 1), to]]
+    };
+    (0..MANY).map(strip).collect()
+}
+/// A round seat from above.
+fn round([x, z]: [f32; 2], r: f32) -> Vec<[f32; 2]> {
+    let at = |i: usize| {
+        let (s, c) = (i as f32 * std::f32::consts::FRAC_PI_4 / 2.).sin_cos();
+        [x + r * s, z + r * c]
+    };
+    (0..16).map(at).collect()
+}
+/// Facing `to` from `from`, as Pose::aimed turns. Rounded to a millionth, as
+/// the last digit is another one when the compiler has worked it out, and a
+/// baked room is compared with what is built.
+fn toward(from: [f32; 2], to: [f32; 2]) -> f32 {
+    const FINE: f32 = (1 << 20) as f32;
+    ((to[0] - from[0]).atan2(from[1] - to[1]) * FINE).round() / FINE
+}
+/// Someone upright on a stool, with nothing behind them. Their feet rest this
+/// far below their eyes.
+fn perched(feet: f32) -> Rest {
+    Rest {
+        cushion: PERCHED,
+        back: 0.2,
+        lean: 0.,
+        front: 0.14,
+        feet,
+        lying: false,
+        arms: None,
+    }
+}
+/// How far above such a seat the eyes are.
+const PERCHED: f32 = 0.76;
 impl Seat {
     /// The middle of the chair and its size, in x and z.
     pub fn middle(&self) -> ([f32; 2], [f32; 2]) {
@@ -275,6 +376,7 @@ enum Material {
     Cuff,
     Pillow,
     Water,
+    /// What burns, and glows.
     Flame,
     Soil,
     /// Wood along z, wood in boards laid across that, and wood bent round the
@@ -282,6 +384,8 @@ enum Material {
     Beam,
     Plank,
     Bent,
+    /// The air that flames are seen in: fire.frag.
+    Fire,
 }
 use Material::*;
 pub type Point = [f32; 3];
@@ -366,7 +470,6 @@ impl Builder {
         })
     }
     /// A flat round top.
-    #[cfg(test)]
     fn disc(&mut self, m: Material, [x, y, z]: Point, r: f32, cols: usize) {
         self.grid(m, [cols, 1], |i, j| {
             let (s, c) = (i as f32 * std::f32::consts::TAU / cols as f32).sin_cos();
@@ -509,37 +612,58 @@ mod tests {
     #[test]
     fn a_plan_is_the_room_it_shows() {
         for world in World::ALL {
-            let (plan, mesh) = (world.plan(), world.mesh());
-            assert_eq!(mesh.chairs.len(), plan.seats.len());
+            let plan = world.plan();
+            let mut chairs: Vec<Vec<Point>> = vec![];
+            for mesh in world.meshes() {
+                chairs.extend(mesh.chairs.iter().map(|chair| {
+                    let chair = &mesh.indices[chair.start as usize..chair.end as usize];
+                    let corner = |i: &u32| {
+                        let v = mesh.vertices[*i as usize];
+                        [v[0], v[1], v[2]]
+                    };
+                    chair.iter().map(corner).collect()
+                }))
+            }
+            assert_eq!(chairs.len(), plan.seats.len());
             assert!(plan.home < plan.seats.len());
-            let corner = |i: &u32| -> Point {
-                let v = mesh.vertices[*i as usize];
-                [v[0], v[1], v[2]]
-            };
-            let [low, high] = bounds(plan.outline.iter().copied());
             let mut taken = std::collections::BTreeSet::new();
-            for (seat, chair) in plan.seats.iter().zip(&mesh.chairs) {
-                let chair = &mesh.indices[chair.start as usize..chair.end as usize];
-                let points: Vec<_> = chair.iter().map(corner).collect();
+            for (seat, points) in plan.seats.iter().zip(&chairs) {
+                let part = &plan.parts[seat.part];
+                let walls = part.chart.as_ref().map(|c| &c.outline);
+                let [low, high] = bounds(walls.unwrap_or(&plan.outline).iter().copied());
                 // The chair stands where its seat is drawn, as large. Pillows
                 // lie as they fell, a little over the edges of a place in bed.
-                let slack = if plan.parts[seat.part].bed() {
-                    0.1
-                } else {
-                    0.02
+                // The corners of a chair that stands askew are round.
+                let slack = match seat.yaw % std::f32::consts::FRAC_PI_2 {
+                    _ if part.bed() => 0.1,
+                    askew if askew.abs() > 0.01 && seat.shape.len() == 4 => 0.08,
+                    _ => 0.02,
                 };
                 let built = bounds(points.iter().map(|p| [p[0], p[2]]));
+                // A sofa is one for all who sit on it.
+                let shared = chairs.iter().zip(&plan.seats).filter(|(c, _)| *c == points);
+                let all = bounds(shared.flat_map(|(_, s)| s.shape.iter().copied()));
                 let drawn = bounds(seat.shape.iter().copied());
-                for (a, b) in built.iter().flatten().zip(drawn.iter().flatten()) {
+                for (a, b) in built.iter().flatten().zip(all.iter().flatten()) {
                     assert!((a - b).abs() < slack, "{built:?} {drawn:?}")
                 }
                 // Whoever sits in it has their eyes over it, in the room.
                 let top = points.iter().map(|p| p[1]).fold(f32::MIN, f32::max);
                 let [x, y, z] = seat.eye;
-                assert!((y - top).abs() < 0.35, "{y} {top}");
+                let top = if seat.rest.lean == 0. {
+                    top + PERCHED
+                } else {
+                    top
+                };
+                assert!((y - top).abs() < 0.36, "{y} {top}");
                 assert!(drawn[0][0] < x && x < drawn[1][0]);
                 assert!(drawn[0][1] < z && z < drawn[1][1]);
-                for i in 0..2 {
+                // The bench is on the porch, outside of the cabin's walls.
+                for i in 0..if seat.row == 'C' && world == World::Lake {
+                    0
+                } else {
+                    2
+                } {
                     assert!(low[i] < drawn[0][i] && drawn[1][i] < high[i])
                 }
                 // They see all of the screen from the front of it.

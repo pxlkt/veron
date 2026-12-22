@@ -344,14 +344,10 @@ mod tests {
     use crate::environment::World;
     use std::collections::{HashMap, HashSet, VecDeque};
 
-    /// What there is of the mesh from above, and its lowest and highest.
-    fn things(world: World) -> Vec<(Area, [f32; 2])> {
-        let mut meshes = vec![world.mesh()];
-        if world == World::Lake {
-            // The cabin is apart from what is round it.
-            meshes.push(world.baked())
-        }
-        (meshes.iter())
+    /// What there is of the mesh from above, its lowest and highest, and its
+    /// corners.
+    fn things(world: World) -> Vec<(Area, [f32; 2], [[f32; 2]; 3])> {
+        (world.meshes().iter())
             .flat_map(|mesh| mesh.indices.chunks(3).map(move |t| (mesh, t)))
             .filter_map(|(mesh, t)| {
                 let p = [0, 1, 2].map(|i| mesh.vertices[t[i] as usize]);
@@ -365,14 +361,125 @@ mod tests {
                 };
                 let ([x0, x1], high, [z0, z1]) = (range(0), range(1), range(2));
                 // The ceiling, the sky and long rails are not in the way.
-                (x1 - x0 < 12. && z1 - z0 < 12.).then_some(([[x0, z0], [x1, z1]], high))
+                (x1 - x0 < 12. && z1 - z0 < 12.).then_some((
+                    [[x0, z0], [x1, z1]],
+                    high,
+                    p.map(|v| [v[0], v[2]]),
+                ))
             })
             .collect()
+    }
+    /// How far it is to a triangle, from above.
+    fn away(at: [f32; 2], t: [[f32; 2]; 3]) -> f32 {
+        let less = |a: [f32; 2], b: [f32; 2]| [a[0] - b[0], a[1] - b[1]];
+        let cross = |a: [f32; 2], b: [f32; 2]| a[0] * b[1] - a[1] * b[0];
+        let side = [0, 1, 2].map(|i| cross(less(t[(i + 1) % 3], t[i]), less(at, t[i])));
+        let flat = cross(less(t[1], t[0]), less(t[2], t[0])).abs() < 1e-6;
+        if !flat && (side.iter().all(|&s| s >= 0.) || side.iter().all(|&s| s <= 0.)) {
+            return 0.;
+        }
+        (0..3)
+            .map(|i| {
+                let (from, along) = (less(at, t[i]), less(t[(i + 1) % 3], t[i]));
+                let long = (along[0] * along[0] + along[1] * along[1]).max(1e-9);
+                let k = ((from[0] * along[0] + from[1] * along[1]) / long).clamp(0., 1.);
+                (from[0] - along[0] * k).hypot(from[1] - along[1] * k)
+            })
+            .fold(f32::INFINITY, f32::min)
     }
     /// Where they stand up to from a seat.
     fn up(world: World, seat: usize) -> [f32; 2] {
         let seat = world.seat_frame(seat);
         Walk::begin(&world.plan().ground, seat, Pose(seat).origin(), STANDS).to
+    }
+    /// Everywhere one gets to on foot from the home seat, in tenths of a meter.
+    fn reached(world: World, plan: &super::super::Plan) -> HashSet<[i32; 2]> {
+        let key = |at: [f32; 2]| at.map(|v| (v * 10.).round() as i32);
+        let start = up(world, plan.home);
+        let mut known = HashSet::from([key(start)]);
+        let mut next = VecDeque::from([start]);
+        while let Some(at) = next.pop_front() {
+            for (dx, dz) in [(0.1, 0.), (-0.1, 0.), (0., 0.1), (0., -0.1)] {
+                let to = [at[0] + dx, at[1] + dz];
+                let Some(clear) = plan.ground.stride(at, to, 0.) else {
+                    continue;
+                };
+                if plan.ground.under(clear).is_none() {
+                    continue;
+                }
+                if (clear[0] - at[0]).hypot(clear[1] - at[1]) < 0.03 {
+                    continue;
+                }
+                if known.insert(key(clear)) {
+                    assert!(known.len() < 100_000, "{world:?} has no end");
+                    next.push_back(clear)
+                }
+            }
+        }
+        known
+    }
+    /// This near is what stops someone.
+    const SEEN: f32 = GIRTH + 0.1;
+    /// What stops someone is there to be seen: nothing is in the way that is
+    /// not near what looks like it.
+    #[test]
+    fn nothing_unseen_is_in_the_way() {
+        let mut all = vec![];
+        for world in World::ALL {
+            let plan = world.plan();
+            let known = reached(world, plan);
+            // How high the floor is that they are stopped on.
+            let mut stops = HashMap::new();
+            for k in &known {
+                for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+                    let to = [k[0] + dx, k[1] + dz];
+                    let [from, at] = [*k, to].map(|k| k.map(|v| v as f32 / 10.));
+                    let gets = |to: [f32; 2]| (to[0] - at[0]).hypot(to[1] - at[1]) < 0.05;
+                    if plan.ground.clear(from).is_some_and(|c| c == from)
+                        && plan.ground.under(at).is_some()
+                        && !plan.ground.stride(from, at, 0.).is_some_and(gets)
+                    {
+                        let floor: &mut f32 = stops.entry(to).or_insert(f32::INFINITY);
+                        *floor = floor.min(plan.ground.floor(from))
+                    }
+                }
+            }
+            for mesh in &world.meshes() {
+                for t in mesh.indices.chunks(3) {
+                    let p = [0, 1, 2].map(|i| mesh.vertices[t[i] as usize]);
+                    let high = p[0][1].max(p[1][1]).max(p[2][1]);
+                    let low = p[0][1].min(p[1][1]).min(p[2][1]);
+                    let flat = p.map(|v| [v[0], v[2]]);
+                    // Only what is that near is worth a closer look.
+                    let [x, z] = [0, 1].map(|a| {
+                        let v = flat.map(|v| v[a]);
+                        let ends = [
+                            v[0].min(v[1]).min(v[2]) - SEEN,
+                            v[0].max(v[1]).max(v[2]) + SEEN,
+                        ];
+                        ends.map(|v| (v * 10.) as i32)
+                    });
+                    if low > 3. {
+                        continue;
+                    }
+                    stops.retain(|&k, &mut floor| {
+                        if k[0] < x[0] || k[0] > x[1] || k[1] < z[0] || k[1] > z[1] {
+                            return true;
+                        }
+                        let at = k.map(|v| v as f32 / 10.);
+                        high < floor + 0.1 || low > floor + 1.9 || away(at, flat) > SEEN
+                    })
+                }
+            }
+            // The penthouse has glass between its posts.
+            let glass = |z: i32| world == World::Penthouse && (36..=42).contains(&z);
+            let mut bad: Vec<_> = stops.into_keys().filter(|k| !glass(k[1])).collect();
+            bad.sort();
+            if !bad.is_empty() {
+                all.push((world, bad))
+            }
+        }
+        assert!(all.is_empty(), "in tenths of a meter: {all:?}")
     }
     #[test]
     fn nobody_walks_into_what_there_is() {
@@ -386,29 +493,7 @@ mod tests {
                 World::Lake => STEP,
                 World::Penthouse => 0.5,
             };
-            // Everywhere one gets to on foot from the home seat.
-            let key = |at: [f32; 2]| at.map(|v| (v * 10.).round() as i32);
-            let start = up(world, plan.home);
-            let mut known = HashSet::from([key(start)]);
-            let mut next = VecDeque::from([start]);
-            while let Some(at) = next.pop_front() {
-                for (dx, dz) in [(0.1, 0.), (-0.1, 0.), (0., 0.1), (0., -0.1)] {
-                    let to = [at[0] + dx, at[1] + dz];
-                    let Some(clear) = plan.ground.stride(at, to, 0.) else {
-                        continue;
-                    };
-                    if plan.ground.under(clear).is_none() {
-                        continue;
-                    }
-                    if (clear[0] - at[0]).hypot(clear[1] - at[1]) < 0.03 {
-                        continue;
-                    }
-                    if known.insert(key(clear)) {
-                        assert!(known.len() < 100_000, "{world:?} has no end");
-                        next.push_back(clear)
-                    }
-                }
-            }
+            let known = reached(world, plan);
             let free: Vec<_> = known.iter().map(|k| k.map(|v| v as f32 / 10.)).collect();
             // By where they are, as there are many.
             let cell = |v: f32| (v / 0.5).floor() as i32;
@@ -429,12 +514,9 @@ mod tests {
                         return None;
                     }
                     let hit = near.get(&[cell(x), cell(z)])?.iter().find(|thing| {
-                        let ([a, b], [low, high]) = thing;
-                        let near = [x.clamp(a[0], b[0]), z.clamp(a[1], b[1])];
+                        let (_, [low, high], shape) = thing;
                         // From their shins to their eyes.
-                        *high > floor + shins
-                            && *low < floor + 1.7
-                            && (x - near[0]).hypot(z - near[1]) < 0.06
+                        *high > floor + shins && *low < floor + 1.7 && away([x, z], *shape) < 0.06
                     })?;
                     Some(([x, z], **hit))
                 })
@@ -456,7 +538,7 @@ mod tests {
                 [-2.6, 35.],
                 [-1.9, 39.6],
                 [-0.8, 41.6],
-                [1.7, 39.],
+                [1.6, 39.3],
                 [2.3, 41.6],
             ];
             for [x, z] in cabin.into_iter().filter(|_| world == World::Lake) {

@@ -178,3 +178,32 @@ pub(super) fn tap(b: &mut Builder, [x, y, z]: Point) {
     ];
     b.tube(Bronze, [0., 0., 1.], &lever, 12);
 }
+pub(super) fn display(b: &mut Builder, s: Screen) {
+    let first = b.vertices.len();
+    let [w, h] = s.half;
+    b.rounded(
+        Metal,
+        [0., 0., -0.061],
+        [2. * w + 0.082, 2. * h + 0.082, 0.096],
+        0.024,
+        0.,
+    );
+    b.block(
+        Bezel,
+        [0., 0., -0.011],
+        [2. * w + 0.049, 2. * h + 0.049, 0.012],
+    );
+    if s.angles[1] != 0. {
+        for x in [-0.72, 0.72] {
+            b.rounded(Metal, [x, 0., -0.118], [0.084, 0.74, 0.042], 0.012, 0.);
+        }
+    }
+    let pose = Pose(s.pose());
+    for v in &mut b.vertices[first..] {
+        let [x, y, z, nx, ny, nz, _, _] = *v;
+        v[..3].copy_from_slice(&pose.apply([x, y, z]));
+        for (i, row) in pose.0.iter().enumerate() {
+            v[i + 3] = row[0] * nx + row[1] * ny + row[2] * nz;
+        }
+    }
+}

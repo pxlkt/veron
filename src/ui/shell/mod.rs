@@ -715,6 +715,8 @@ pub(crate) fn click(r: &mut Registry, b: Btn) {
         Btn::Lobby(act) => lobby::click(r, act),
         Btn::Camera(act) => camera::click(&mut r.desktop, act),
         Btn::Dress(act) => dressing::click(&mut r.desktop, act),
+        // Together they sit in a room.
+        Btn::Scene(theater::Scene::Ambient(_)) if s.lobby.together() => {}
         // The host has the seats, and says whether this one is free.
         // Back into their own, the host need not be asked.
         Btn::Seat(seat) if s.lobby.guest() && seat != s.theater.seat() => s.lobby.link.sit(seat),
@@ -831,6 +833,15 @@ fn recenter(d: &mut Desktop) {
     d.layout.gather();
     grab::gather(&mut d.shell, now);
     porthole::face(d, to)
+}
+/// The same at once, for whoever sits down: the way they face is ahead from then
+/// on, and all that stands round them turns as one. It leans as it did.
+fn turn(d: &mut Desktop, to: crate::layout::Facing) {
+    let (view, l) = (&mut d.shell.view, &mut d.layout);
+    let by = wrap(to.heading - l.heading);
+    (view.center, view.heading, view.lean) = (None, None, None);
+    (l.center, l.heading) = (to.center, to.heading);
+    l.lean.azimuth = wrap(l.lean.azimuth + by)
 }
 /// Face buttons and the stick, which act wherever the lasers point.
 pub fn shortcuts(router: &Router, r: &mut Registry, sample: &Sample, clients: [Option<Client>; 2]) {

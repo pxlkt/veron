@@ -154,6 +154,22 @@ fn a_fall_into_the_lake() -> Result<()> {
     }
     Ok(())
 }
+/// The flames would hide a corner of it from some chairs.
+#[test]
+fn no_fire_is_before_the_screen() {
+    let plan = World::Lake.plan();
+    let screen = lake::SCREEN;
+    let [x, _, z] = lake::FIRE;
+    let stood = (-60..=60).flat_map(|i| (0..=100).map(move |j| [i as f32 * 0.1, j as f32 * 0.1]));
+    let stood = stood.filter(|[x, z]| x.hypot(z - 3.9) < 6.);
+    let seated = plan.seats.iter().filter(|s| s.row < 'C');
+    for [a, b] in stood.chain(seated.map(|s| [s.eye[0], s.eye[2]])) {
+        let far = (screen.center[2] - b) / (z - b);
+        // With the air they sway in, on the side that is nearest to the middle.
+        let past = a.abs() + (x - 0.41 - a.abs()) * far;
+        assert!(z > b || past > screen.half[0], "from {a:.1} {b:.1}: {past}");
+    }
+}
 /// Pictures from the deck, for looking at. `VERON_LAKE_VIEWS` picks some by
 /// their names, `VERON_LAKE_TIMES` the times of day. Without names, or with
 /// `timing`, it is timed too.
@@ -199,14 +215,16 @@ fn lake_views() -> Result<()> {
         drained: 0.,
     });
     let frame = Pose(sky.frame);
-    let picture = sky.room.unwrap().screen();
-    let quad = Quad {
-        image: screen.image().unwrap(),
-        place: Placement::flat(frame.then(picture.pose()), picture.half.map(|v| 2. * v)),
-        alpha: 1.,
-        order: ZOrder::Room,
+    let quad = |room: &Room| {
+        let picture = room.screen();
+        Quad {
+            image: screen.image().unwrap(),
+            place: Placement::flat(frame.then(picture.pose()), picture.half.map(|v| 2. * v)),
+            alpha: 1.,
+            order: ZOrder::Room,
+        }
     };
-    let mut scene = world(sky, &film.image(), vec![quad]);
+    let mut scene = world(sky, &film.image(), vec![quad(&sky.room.unwrap())]);
     let plan = room.plan();
     let home = plan.seats[plan.home].eye;
     let start = std::time::Instant::now();
@@ -254,8 +272,14 @@ fn lake_views() -> Result<()> {
             ("chaise", [-1., 0.48, 1.6], 0.75, -0.75, 0.75),
             ("table", [1.75, -0.1, -0.55], -2.54, -0.57, 0.42),
             ("front", [-0.7, 0.35, -2.], 2.8, -0.42, 0.75),
-            ("bowl", [2.6, 0.48, -1.2], 0.5, -0.45, 0.6),
-            ("rim", [-3.6, 0.48, -0.6], -0.6, -0.65, 0.8),
+            ("bowl", [5.75, 0.48, 1.9], 0.5, -0.45, 0.6),
+            // One fire after another moment, from near.
+            ("flames-0", [-6.45, 0.3, 1.1], -0.49, -0.52, 0.42),
+            ("flames-1", [-6.45, 0.3, 1.1], -0.49, -0.52, 0.42),
+            ("flames-2", [-6.45, 0.3, 1.1], -0.49, -0.52, 0.42),
+            ("hearth-0", [1.4, 0.7, 39.42], FRAC_PI_2, -0.5, 0.4),
+            ("hearth-1", [1.4, 0.7, 39.42], FRAC_PI_2, -0.5, 0.4),
+            ("rim", [-6.75, 0.48, 2.5], -0.2, -0.65, 0.8),
             ("steps", [5.1, 0.48, 0.2], 0.55 + PI, -0.6, 0.8),
             ("wall", [0.9, 1.1, 6.6], 2.4, -0.2, 0.9),
             ("lamp", [0.1, 1.05, 10.6], PI - 0.18, -0.1, 0.6),
@@ -270,15 +294,37 @@ fn lake_views() -> Result<()> {
             ("sofa", [1.5, 1.1, 40.], -1.2, -0.25, 1.),
             ("out", [0.2, 1.1, 42.2], 0., -0.02, 1.25),
             ("roof", [0.4, 1.1, 41.4], 0., 0.75, 1.2),
+            // With the film on the television.
+            ("tv", plan.seats[10].eye, FRAC_PI_2, -0.05, 0.9),
+            (
+                "tv-stool",
+                plan.seats[13].eye,
+                plan.seats[13].yaw,
+                -0.1,
+                0.9,
+            ),
+            ("tv-chair", [1.9, 1.1, 41.1], -0.95, -0.25, 0.95),
+            ("tv-room", [0.1, 1.1, 37.1], PI, -0.1, 1.25),
+            ("tv-out", home, PI, 0.05, 1.15),
+            ("tv-lake", home, 0., 0.1, 1.25),
         ] {
             if !export && name != "ahead" || !wanted.is_empty() && !wanted.contains(name) {
                 continue;
+            }
+            let part = usize::from(name.starts_with("tv"));
+            let now = scene.sky.room.as_mut().unwrap();
+            if now.part != part {
+                now.part = part;
+                scene.quads = vec![quad(now)];
+                scene.room = Some(hall.whole(&scene.sky, &film, Some(&screen), true)?)
             }
             let view = View {
                 pose: frame.then(eye(at, yaw, pitch)),
                 fov: [-wide, wide, wide * 0.625, -wide * 0.625],
             };
-            draw(&mut viewport, &view, &scene, 40., &[], &[])?;
+            let later = name.rsplit_once('-').and_then(|v| v.1.parse().ok());
+            let seconds = 40. + 0.43 * later.unwrap_or(0.);
+            draw(&mut viewport, &view, &scene, seconds, &[], &[])?;
             let pixels = viewport.texture.pixels()?;
             png(&format!("lake-{phase}-{name}"), size, &pixels)?;
             if name == "ahead" && phase == "night" {

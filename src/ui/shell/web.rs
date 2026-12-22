@@ -950,8 +950,35 @@ fn cases() -> Vec<(&'static str, Vec<Step>)> {
         Look(None),
         At(time + 1000),
         Look(Some("in-bed")),
+        // Whoever sits down looking elsewhere has all of it ahead there.
+        Head(Pose::aimed([0.1, 1.1, 0.2], 0.9, -0.4)),
+        Press(Btn::Seat(5)),
+        At(time + 1100),
+        Look(None),
+        At(time + 1160),
+        At(time + 1200),
+        Look(None),
+        At(time + 2000),
+        Look(Some("turned")),
     ]);
     cases.push(("carries", steps));
+    // The cabin is on the plan as well, beside the deck, and has its own film.
+    let mut steps = theater();
+    steps.extend([
+        Press(Btn::Scene(Scene::Room(World::Lake))),
+        Press(Btn::Side(Side::Seats)),
+        At(6500),
+        Look(Some("stillwater-seats")),
+        Press(Btn::Seat(9)),
+        At(6700),
+        At(7600),
+        Look(Some("cabin-sofa")),
+        Press(Btn::Seat(12)),
+        At(7800),
+        At(8600),
+        Look(Some("cabin-stool")),
+    ]);
+    cases.push(("cabin", steps));
     // Chairs that hands point at, seated with the menu out and stood up.
     let mut steps = theater();
     let mut time = 6000;
@@ -1359,6 +1386,12 @@ fn cases() -> Vec<(&'static str, Vec<Step>)> {
     ]);
     cases.push(("windows", steps));
     // Someone else's lobby, whose host decides about the room.
+    // We are the second, and stay where we are.
+    const MANY: &[(&str, usize)] = &{
+        let mut all = [("a", 0); 12];
+        all[1].1 = 17;
+        all
+    };
     let three: &[_] = &[("Pxl", 18), ("Fox", 17), ("Someone with a long name", 3)];
     let mut steps = theater();
     steps.extend([
@@ -1412,11 +1445,13 @@ fn cases() -> Vec<(&'static str, Vec<Step>)> {
         Press(Btn::Lobby(lobby::Act::Everyone)),
         At(8908),
         Look(Some("lobby-unheard")),
+        // Together they stay in a room.
         Press(Btn::Scene(Scene::Ambient(Environment::Black))),
         At(8910),
         At(10400),
-        Look(Some("lobby-ambient")),
-        Lobby(Some(1), &[("a", 0); 12]),
+        Look(Some("lobby-indoors")),
+        Lobby(Some(1), MANY),
+        Others(&TURNED, &[]),
         At(10410),
         Look(None),
         // Leaving theater leaves them, so it asks.

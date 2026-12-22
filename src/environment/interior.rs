@@ -49,7 +49,7 @@ struct Files {
 }
 static CINEMA: Files = room!("cinema", [2, 3], [4], [2, 3]);
 /// The cabin at Stillwater.
-static CABIN: Files = room!("cabin", [0, 1, 2, 3], [4], [0, 1, 2, 3]);
+static CABIN: Files = room!("cabin", [0, 1, 2, 3], [4, 5], [0, 1, 2, 3]);
 static PENTHOUSE: Files = room!("penthouse", [0, 1, 2, 3], [4, 5, 6], [0, 1, 2, 3]);
 /// Kinds of light but for the film's.
 const GROUPS: usize = 4;

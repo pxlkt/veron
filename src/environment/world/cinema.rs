@@ -68,6 +68,7 @@ pub(super) fn plan() -> Plan {
                 row: (b'A' + r as u8) as char,
                 number: col as u8 + 1,
                 eye: [x, floor + EYES, z],
+                yaw: 0.,
                 rest: Rest {
                     cushion: 0.86,
                     back: 0.13,
@@ -116,6 +117,7 @@ pub(super) fn plan() -> Plan {
             stage: vec![[-half, back], [half, back], [half, lip], [-half, lip]],
             across: SCREEN.across(),
             area: ALL,
+            chart: None,
         }],
         seats,
         home: HOME[0] * COLUMNS + HOME[1],
@@ -124,13 +126,14 @@ pub(super) fn plan() -> Plan {
 }
 /// The aisles, the way along each row, and the floor before the stage.
 fn ground() -> Ground {
-    let wall = SIDE - 0.42;
+    // The rail along the walls stands out from them.
+    let wall = SIDE - 0.27;
     let lip = STAGE[1] + STAGE[2] / 2.;
     let mut walls = vec![
         [[-9., -9.], [9., lip]],
         [[-9., -9.], [-wall, 9.]],
         [[wall, -9.], [9., 9.]],
-        [[-9., row(ROWS - 1)[0] + BEHIND + SHELL[1]], [9., 9.]],
+        [[-9., REAR - 0.4], [9., 9.]],
     ];
     let mut floors = vec![Floor::new([[-9., -9.], [9., 9.]], -2.4)];
     for r in 0..ROWS {

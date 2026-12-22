@@ -592,8 +592,11 @@ pub fn update(r: &mut Registry, since: f32) {
     let members = &m.link.members;
     m.who = m.who.filter(|id| members.iter().any(|p| p.id == *id));
     portray(m, &mut s.dressing, s.gpu.as_ref());
-    let (room, seat) = (s.theater.room(), s.theater.seat());
     let guest = m.link.guest();
+    if guest || m.hosting().is_some() {
+        s.theater.indoors(now, head)
+    }
+    let (room, seat) = (s.theater.room(), s.theater.seat());
     let screen = s.theater.screen.filter(|_| s.theater.active());
     let playing = screen.and_then(|id| r.windows.get(&id)?.pid);
     let volume = s.theater.volume.percent() as f32 / 100.;

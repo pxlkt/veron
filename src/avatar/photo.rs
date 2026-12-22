@@ -31,6 +31,8 @@ pub struct Frame {
 const LENS: f32 = 0.16;
 /// Room round what is shown.
 const ROOM: f32 = 1.06;
+/// As much as a circle leaves of the corners of a head, and some room.
+const AIR: f32 = 1.5;
 /// No picture shows less than this, in meters.
 const LEAST: f32 = 0.09;
 impl Frame {
@@ -63,13 +65,18 @@ impl Frame {
     }
     /// Their head down to the shoulders, to go in a circle.
     fn portrait(f: &Figure) -> Self {
-        let [_, high] = f.bounds(0..1);
+        let [low, high] = f.head();
         let at = Pose(f.eyes()).origin();
-        let up = (high[1] - at[1]).clamp(LEAST, 0.5);
+        let up = (high[1] - at[1]).clamp(LEAST, 0.6);
+        // Hair may go on for long below it, and behind.
+        let down = (at[1] - low[1]).clamp(LEAST, up);
+        let back = ((low[2] + high[2]) / 2. - at[2]).clamp(0., up);
+        let half = (up + down) / 2. * AIR;
         Self {
-            // They turn round the middle of their head, which is behind the eyes.
-            middle: [at[0], at[1] + up * 0.02, at[2] + up * 0.45],
-            half: [up * 1.18; 2],
+            // They turn round the middle of their head, which is behind the
+            // eyes. There is some more below, where their shoulders are.
+            middle: [at[0], at[1] + (up - down) / 2. - half * 0.22, at[2] + back],
+            half: [half; 2],
         }
     }
     /// One of the models they have on, with their face if it is near.
@@ -126,13 +133,13 @@ pub enum Shot {
 /// Large enough for the headset, in the shape the Dressing Room has them.
 pub const SIZE: [u32; 2] = [280, 280];
 /// Another number takes all of them again.
-const TAKE: u32 = 3;
+const TAKE: u32 = 4;
 /// Long enough for hair to hang, and before they blink.
 const POSE: [f32; 2] = [1.4, 1. / 60.];
 /// Hair is seen from behind and a little to the side: most of it is there.
 const BEHIND: f32 = 2.4;
 /// In a portrait they look a little to the left, as others see it.
-const ASIDE: f32 = -0.45;
+const ASIDE: f32 = -0.35;
 
 type Order = (Arc<Avatar>, Shot, String);
 #[derive(Default)]

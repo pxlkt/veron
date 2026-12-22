@@ -37,6 +37,10 @@ export interface Part {
   /** The ends of the screen. One that is far away is drawn nearer. */
   across: [Pair, Pair];
   area: Area;
+  /** How it is on the plan if it is far from the others: its walls, as a closed
+   *  line, where the first of its corners is drawn, and how many times as large
+   *  it is. */
+  chart: { outline: Pair[]; at: Pair; times: number } | null;
 }
 export interface Seat {
   /** Which of the plan's parts it is in. */
@@ -45,6 +49,8 @@ export interface Seat {
   number: number;
   /** Where the eyes of someone in it are. */
   eye: Point;
+  /** Which way they face, as `aimed` turns: the screen, or nearly. */
+  yaw: number;
   /** What holds them there. */
   rest: Rest;
   /** The chair from above, in x and z. */
@@ -87,6 +93,19 @@ export function between({ inside }: Plan, a: Pair, b: Pair): boolean {
     (q[0] - p[0]) * (r[1] - p[1]) > (q[1] - p[1]) * (r[0] - p[0]);
   return inside.some(([c, d]) => side(a, b, c) !== side(a, b, d) && side(c, d, a) !== side(c, d, b));
 }
+/** Where a place is on the plan. */
+export function drawn({ parts }: Plan, at: Pair): Pair {
+  for (const { chart } of parts) {
+    if (!chart) continue;
+    const { outline, times } = chart;
+    const holds = (i: 0 | 1) =>
+      outline.some((p) => p[i] <= at[i] + 1e-3) && outline.some((p) => p[i] >= at[i] - 1e-3);
+    const from = outline[0]!;
+    if (holds(0) && holds(1))
+      return [chart.at[0] + (at[0] - from[0]) * times, chart.at[1] + (at[1] - from[1]) * times];
+  }
+  return at;
+}
 /** `Screen::pose` in Rust. */
 export function screenPose({ center, angles: [yaw, pitch, roll] }: Screen): Matrix {
   const pose = Pose(aimed(center, yaw, pitch));
@@ -94,9 +113,8 @@ export function screenPose({ center, angles: [yaw, pitch, roll] }: Screen): Matr
 }
 /** The viewer in this seat, level and facing the way it does. */
 export function seatFrame(w: World, seat: number): Matrix {
-  const { seats, parts } = plan(w);
-  const { eye, part } = seats[seat]!;
-  return aimed(eye, parts[part]!.screen.angles[0], 0);
+  const { eye, yaw } = plan(w).seats[seat]!;
+  return aimed(eye, yaw, 0);
 }
 /** Environments cross-fade when switched. */
 const SWITCH = 0.9;

@@ -231,6 +231,36 @@ fn sitting_down_takes_a_moment() {
     sat.step(&now(Stance::Seated(CINEMA)), 1. / 90.);
     assert!(turn::length(turn::sub(was, sat.posed.at[knee])) < 1e-4)
 }
+/// Whoever looks round from a seat turns their back with their neck, not only
+/// their neck, and does not spin when they look behind them.
+#[test]
+fn who_looks_round_from_a_seat_turns_with_it() {
+    let mut f = walker();
+    let turned = |f: &Figure, bone: usize| {
+        let [x, _, z] = turn::turn(f.posed.turns[bone], [0., 0., 1.]);
+        x.atan2(z)
+    };
+    let (hips, chest) = (f.rig.hips.unwrap(), f.rig.chest);
+    let mut was = 0.;
+    for i in 0..900 {
+        // Round to the left until it is behind them, and past that.
+        let yaw = (i as f32 / 200.).min(3.4);
+        let head = Pose::aimed([0.; 3], yaw, 0.);
+        let now = Now {
+            head,
+            ..now(Stance::Seated(CINEMA))
+        };
+        f.step(&now, 1. / 90.);
+        let (low, high) = (turned(&f, hips).abs(), turned(&f, chest));
+        assert!((high - was).abs() < 0.06, "{yaw}: {was} to {high}");
+        assert!(low < 0.5, "{yaw}: {low}");
+        if yaw > 1. && yaw < 2.5 {
+            assert!(yaw - high.abs() < 1.45, "{yaw}: {high}")
+        }
+        was = high
+    }
+    assert!(was.abs() > 1.)
+}
 /// A walk with all there is to one, which web/src/avatar/figure.test.ts takes
 /// too. Set VERON_WALK to write down anew how it goes.
 #[test]
@@ -558,15 +588,21 @@ fn look_at_oneself() -> Result<()> {
     ] {
         let mut dressed = Dressed::new(&gpu, &avatar, &worn, 7, &Default::default())?;
         dressed.figure.own = true;
-        for (from, pitch) in [("down", -1.05), ("hands", -0.55)] {
+        for (from, yaw, pitch) in [
+            ("down", 0., -1.05),
+            ("hands", 0., -0.55),
+            ("round", 1.5, -0.8),
+            // With their chin on their chest.
+            ("under", 0., -1.3),
+        ] {
             // Who lies flat looks up at the ceiling.
             let pitch = pitch
-                + if plan.seats[seat].rest.lean > 1. {
+                + if from != "under" && plan.seats[seat].rest.lean > 1. {
                     0.9
                 } else {
                     0.
                 };
-            let head = Pose::aimed([0.; 3], 0., pitch);
+            let head = Pose::aimed([0.; 3], yaw, pitch);
             let now = Now {
                 head,
                 hands,
@@ -697,6 +733,8 @@ fn look_at_who_sits() -> Result<()> {
                 ("rest", Pose::aimed([0.; 3], 0., ahead)),
                 ("high", Pose::aimed([0., 0.14, 0.], 0., ahead)),
                 ("lean", Pose::aimed([0.12, -0.05, -0.2], 0.5, -0.3)),
+                ("aside", Pose::aimed([0.05, 0., 0.], -1.5, 0.)),
+                ("behind", Pose::aimed([0.05, 0., 0.], 2.7, 0.)),
             ] {
                 let mut dressed = Dressed::new(&gpu, &avatar, &worn, 7, &Default::default())?;
                 let now = Now {

@@ -2,7 +2,7 @@
 // from one place to the next, so the browser's client has it for each vertex.
 
 // Two bowls of fire by the bow, and the lamps along the jetty.
-const vec3 FIRE=vec3(4.2,-1.3,-3.7);
+const vec3 FIRE=vec3(7.45,-1.3,-.6);
 const vec3 WARM=vec3(1.,.46,.13);
 
 float day(){return max(0.,1.-p.light.w);}
@@ -11,6 +11,11 @@ float night(){return max(0.,p.light.w-1.);}
 vec3 timed(vec3 a,vec3 b,vec3 c){return a*day()+b*dusk()+c*night();}
 // Lamps and fires follow the house lights. By day they hardly show.
 float lamps(){return (.25+1.1*p.light.x)*(1.-.8*day());}
+// What burns is bright in itself, by day as well.
+float burns(){return (.62+.5*p.light.x)*(1.-.3*day());}
+float smoke(vec3 q){
+    return mix(noise2(q.xy+q.z*1.7),noise2(q.zy+q.x*1.3+5.),.5);
+}
 // With the lights down the valley makes way for the picture.
 float dimmed(){return mix(.62,1.15,p.light.x);}
 float flicker(float side){

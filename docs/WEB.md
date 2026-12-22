@@ -127,7 +127,7 @@ has. They are told of and do not count.
 ## Changing the rooms
 
 Change the Rust or the shaders and run `bun run parity rooms`. It exports them
-anew, draws 234 views in both and holds each to an average, to its structure
+anew, draws 261 views in both and holds each to an average, to its structure
 and to its worst patch of 16 x 16 pixels, so that a missing lamp counts.
 
 The client runs the same room shaders, and light is worked out beforehand for

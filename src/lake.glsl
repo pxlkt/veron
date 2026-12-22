@@ -209,14 +209,6 @@ vec3 water(vec3 from){
     }
     return c;
 }
-// What is behind something see-through: the lake, or what is beyond it.
-vec3 behind(vec3 v){
-    if(v.y>-.0004)return scenery(v);
-    return water(p.eye.xyz+v*((LAKE-p.eye.y)/v.y));
-}
-float smoke(vec3 q){
-    return mix(noise2(q.xy+q.z*1.7),noise2(q.zy+q.x*1.3+5.),.5);
-}
 // Stones in the bowl, `q` from its middle, that glow where they lie on the
 // embers under them.
 vec3 embers(vec2 q,float side){
@@ -241,42 +233,17 @@ vec3 embers(vec2 q,float side){
     c+=(vec3(1.,.26,.035)*glow*2.6+vec3(1.,.36,.07)*.16*(.4+.6*N.y))*much*lamps()*min(1.,lamps()*1.6);
     return c*(1.-.7*smoothstep(.12,.17,dot(q,q)));
 }
-// Flames in a column over a bowl, summed along the ray through it.
-vec3 flame(){
-    float side=sign(at.x),t=p.eye.w;
-    vec3 v=normalize(at-p.eye.xyz);
-    vec3 from=p.eye.xyz-FIRE*vec3(side,1.,1.);
-    // What goes in over the lip of the bowl ends on the stones, or on the far
-    // side of the lip.
-    vec2 lip=from.xz+v.xz*((.010-from.y)/v.y),bed=from.xz+v.xz*((-.012-from.y)/v.y);
-    vec3 c;
-    if(v.y>=0.||dot(lip,lip)>.2134)c=behind(v);
-    else if(dot(bed,bed)<.176)c=embers(bed,side);
-    else{
-        vec3 to=vec3(lip.x,.01,lip.y);
-        c=vec3(.105,.100,.096)*lighted(FIRE*vec3(side,1.,1.)+to,normalize(vec3(-lip.x,.45,-lip.y)));
-    }
-    float near=-dot(from.xz,v.xz)/dot(v.xz,v.xz);
-    vec2 by=from.xz+v.xz*near;
-    if(dot(by,by)>.11)return c;
-    float sum=0.,core=0.;
-    const int STEPS=9;
-    // Steps that start elsewhere in each pixel do not show as layers.
-    float start=fract(52.98*fract(dot(gl_FragCoord.xy,vec2(.0671,.00584))))-4.5;
-    for(int i=0;i<STEPS;i++){
-        vec3 q=from+v*(near+(float(i)+start)*.075);
-        float up=q.y/.56;
-        if(up<0.||up>1.)continue;
-        vec3 swirl=vec3(q.x*5.2+side*9.,q.y*4.3-t*2.6,q.z*5.2);
-        float lick=smoke(swirl)*.65+smoke(swirl*2.1+vec3(0.,-t*1.9,3.))*.35;
-        float wide=.30*pow(1.-up,.75)*(.45+up*1.3*(1.-up)+.6*lick);
-        float r=length(q.xz+vec2(lick-.5,.5-lick)*.22*up);
-        float dense=smoothstep(wide,wide*.35,r)*smoothstep(.95,.2,up-.55*(lick-.5))*smoothstep(0.,.14,up);
-        sum+=dense;
-        core+=dense*dense*(1.-up);
-    }
-    float much=lamps()*flicker(side)*min(1.,lamps()*1.3);
-    return c+(vec3(1.,.30,.045)*sum*.42+vec3(1.,.72,.30)*core*.42)*much;
+// What burns: the stones, and logs that are charred, with embers in their cracks.
+vec3 coals(vec3 N){
+    float side=sign(at.x);
+    vec3 q=at-FIRE*vec3(side,1.,1.);
+    if(N.y>.95&&q.y<-.02)return embers(q.xz,side)*burns()/max(lamps(),.01);
+    float t=p.eye.w;
+    float grain=smoke(q*vec3(31.,17.,31.)+side*4.),patch_=smoke(q*8.+vec3(0.,-t*.12,side));
+    float crack=1.-smoothstep(.02,.13,abs(grain-.5));
+    float hot=exp2(-9.*dot(q.xz,q.xz))*exp2(-3.2*max(q.y,0.))*(.75+.25*sin(t*1.3+patch_*9.));
+    vec3 c=vec3(.016,.013,.011)*(.5+grain)*lighted(at,N);
+    return c+(vec3(1.,.30,.045)*crack*2.2+vec3(1.,.24,.03)*smoothstep(.42,.75,patch_)*.9)*hot*burns();
 }
 float seam(float distance,float width){
     float pixel=max(.0005,fwidth(distance));
@@ -345,7 +312,7 @@ vec3 stillwater(){
     vec3 v=normalize(at-p.eye.xyz);
     if(material==DOME)return scenery(v);
     if(material==WATER)return water(at);
-    if(material==FLAME)return flame();
+    if(material==FLAME)return coals(normalize(n));
     if(material==LED)return WARM*(1.15*lamps()+.05)*(.7+.45*abs(dot(normalize(n),v)));
     vec3 N=normalize(n);
     if(dot(N,v)>0.)N=-N;

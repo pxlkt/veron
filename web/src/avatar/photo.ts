@@ -14,6 +14,8 @@ import type { Avatar } from "./mod.ts";
 const LENS = 0.16;
 const ROOM = 1.06;
 const LEAST = 0.09;
+/** As much as a circle leaves of the corners of a head, and some room. */
+const AIR = 1.5;
 export const HERE: Matrix = [
   [1, 0, 0, 0],
   [0, 1, 0, 0],
@@ -47,12 +49,16 @@ export class Frame {
   }
   /** Their head down to the shoulders, to go in a circle. */
   static portrait(f: Figure): Frame {
-    const [, high] = f.bounds(0, 1);
+    const [low, high] = f.head();
     const at = Pose(f.eyes()).origin();
-    const up = clamp(high[1] - at[1], LEAST, 0.5);
-    // They turn round the middle of their head, which is behind the eyes.
-    const middle: Point = [at[0], at[1] + up * 0.02, at[2] + up * 0.45];
-    return new Frame(middle, [up * 1.18, up * 1.18]);
+    const up = clamp(high[1] - at[1], LEAST, 0.6);
+    // Hair may go on for long below it, and behind.
+    const down = clamp(at[1] - low[1], LEAST, up);
+    const back = clamp((low[2] + high[2]) / 2 - at[2], 0, up);
+    const half = ((up + down) / 2) * AIR;
+    // They turn round the middle of their head, which is behind the eyes. There
+    // is some more below, where their shoulders are.
+    return new Frame([at[0], at[1] + (up - down) / 2 - half * 0.22, at[2] + back], [half, half]);
   }
   /** One of the models they have on, with their face if it is near. */
   static item(f: Figure, model: number): Frame {
@@ -100,7 +106,7 @@ const STEPS = 12;
 /** Hair is seen from behind and a little to the side: most of it is there. */
 const BEHIND = 2.4;
 /** In a portrait they look a little to the left, as others see it. */
-const ASIDE = -0.45;
+const ASIDE = -0.35;
 /** What takes a picture, as wide as it is high. */
 export type Camera = (person: Person, view: View, size: number) => CanvasImageSource;
 

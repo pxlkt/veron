@@ -106,6 +106,8 @@ const STRAIGHT = 0.995;
 const KEEPS = [0, 0, 0.75, 0.8, 0.8];
 const CLOSES = 12;
 const CURLS = 20;
+/** How far down a head turns that has the chest go along with it. */
+const NODS = 0.35;
 const ELBOW: Point = [0.35, -0.8, -0.45];
 const SHRUG = 0.14;
 const FOLLOW = [0.22, 0.55] as const;
@@ -127,6 +129,13 @@ export function gesture(curls: number[]): number[] {
   return curls;
 }
 const ROUND = 0.7;
+/** Whoever sits keeps their hips on the seat, and their back turns this far
+ *  round after their head at most, this much of it already at the hips. */
+const TWISTS = [1.2, 0.3] as const;
+/** Behind oneself is behind either shoulder: which one it was, it stays, until
+ *  the head is this far round the other way. */
+const EITHER = 2.4;
+const TURNS = 9;
 const TWIST = 0.13;
 const ARMS = 0.42;
 const RISE = 0.45;
@@ -346,6 +355,14 @@ export class Figure {
     const stride = this.gait.now;
     eyes[1] += stride.up;
     let head = sub(eyes, turn(look, toEyes));
+    // Whoever looks at themselves bends all of their neck for it, and their
+    // chest stays under and behind their eyes. The head alone would turn round
+    // them, and have them look out of their chest.
+    const tip = head;
+    if (this.own) {
+      const down = (rest?.lean ?? 0) - NODS - Math.asin(clamp(turn(look, AHEAD)[1], -1, 1));
+      head = sub(eyes, turn(then(look, about(ACROSS, -Math.max(down, 0))), toEyes));
+    }
     // They face where the head does, seen from above. Of one that looks
     // straight up or down, its top says where.
     const [nose, top] = [turn(look, AHEAD), turn(look, UP)];
@@ -353,8 +370,13 @@ export class Figure {
     let yaw = Math.atan2(facing[0], facing[2]);
     yaw += round(stride, yaw);
     const seated = rest !== null && rig.hips !== null;
-    if (seated) this.yaw = 0;
-    else if (rig.hips === null || this.fresh) this.yaw = yaw;
+    if (seated) {
+      const near = this.fresh || !this.sits ? 0 : this.yaw;
+      let off = wrap(yaw);
+      if (Math.abs(off) > EITHER && off * near < 0) off = EITHER * Math.sign(near);
+      const past = off - clamp(off, -ROUND, ROUND);
+      this.yaw = near + (clamp(past, -TWISTS[0], TWISTS[0]) - near) * (1 - Math.exp(-since * TURNS));
+    } else if (rig.hips === null || this.fresh) this.yaw = yaw;
     else {
       const off = wrap(yaw - this.yaw);
       const past = off - clamp(off, -ROUND, ROUND);
@@ -383,14 +405,22 @@ export class Figure {
     // Feet belong under where the hips would be without a step in them.
     let still = hips;
     hips = add(add(hips, stride.lean, -1), turn(body, ACROSS), stride.sway);
-    const along = (line: Point) =>
-      rig.trunk.length ? then(between(unit(turn(body, spine)), unit(line)), body) : look;
     const line = sub(head, hips);
-    const trunk = along(line);
+    const along = (yaw: number) => {
+      const body = about(UP, yaw);
+      return rig.trunk.length ? then(between(unit(turn(body, spine)), unit(line)), body) : look;
+    };
+    const upper = along(this.yaw);
     const stretch = torso > 1e-3 ? length(line) / torso : 1;
-    const turned = then(back(trunk), look);
+    const turned = then(back(upper), look);
     for (const b of rig.trunk) {
       const share = b === rig.chest ? FOLLOW[0] : at(b)[1] > at(rig.chest)[1] ? FOLLOW[1] : 0;
+      // The back of someone who sits turns little by little.
+      let trunk = upper;
+      if (seated && share === 0) {
+        const up = way(rig, first, b)[1] / Math.max(way(rig, first, rig.chest)[1], 1e-3);
+        trunk = along(this.yaw * (TWISTS[1] + (1 - TWISTS[1]) * clamp(up, 0, 1)));
+      }
       goal.at[b] = add(hips, turn(trunk, way(rig, first, b)), stretch);
       goal.turns[b] = then(trunk, mix(NONE, turned, share));
       if (stride.much > 0) {
@@ -399,7 +429,7 @@ export class Figure {
       }
       set[b] = true;
     }
-    goal.at[rig.head] = head;
+    goal.at[rig.head] = this.own ? tip : head;
     goal.turns[rig.head] = look;
     set[rig.head] = true;
     follow(goal, rig, set);
@@ -643,12 +673,18 @@ export class Figure {
    *  desktop has its axes, from the seat's eyes: three rows for each. */
   bones(model: number, out: Float32Array): void {
     const m = this.rig.models[model]!;
-    const neck = flip(this.posed.at[this.rig.head]!);
+    const { rig } = this;
+    // One's own head and neck are all in one place under the collar: nobody
+    // sees past their chin there.
+    const last = rig.trunk.at(-1);
+    const above = last !== undefined && rig.bones[last]!.at[1] > rig.bones[rig.chest]!.at[1];
+    const neck = above ? last : null;
+    const under = flip(this.posed.at[neck ?? rig.head]!);
     for (let i = 0; i < m.bones.length; i++) {
       const [bone, rest] = [m.bones[i]!, m.model.bones[i]!.at];
-      if (this.own && this.rig.crown[bone]) {
+      if (this.own && (rig.crown[bone] || bone === neck)) {
         out.fill(0, i * 12, i * 12 + 12);
-        for (let k = 0; k < 3; k++) out[i * 12 + k * 4 + 3] = neck[k]!;
+        for (let k = 0; k < 3; k++) out[i * 12 + k * 4 + 3] = under[k]!;
         continue;
       }
       const [x, y, z, w] = this.posed.turns[bone]!;
@@ -682,10 +718,18 @@ export class Figure {
   /** The lowest and highest corners of some of their models, as the desktop
    *  has its axes. */
   bounds(from: number, to: number): [Point, Point] {
+    return this.reach(from, to, () => true);
+  }
+  /** The same of their head, with what they have on it. */
+  head(): [Point, Point] {
+    return this.reach(0, this.rig.models.length, (bone) => this.rig.crown[bone]!);
+  }
+  /** And of what hangs on some of the rig's bones. */
+  private reach(from: number, to: number, counts: (bone: number) => boolean): [Point, Point] {
     const low: Point = [Infinity, Infinity, Infinity];
     const high: Point = [-Infinity, -Infinity, -Infinity];
     for (let m = from; m < to; m++) {
-      const { model } = this.rig.models[m]!;
+      const { model, bones } = this.rig.models[m]!;
       const rows = new Float32Array(model.bones.length * 12);
       this.bones(m, rows);
       for (const { corners, rest } of model.parts)
@@ -694,7 +738,9 @@ export class Figure {
           let most = 0;
           for (let k = 1; k < 4; k++)
             if (rest[i * REST + 12 + k]! >= rest[i * REST + 12 + most]!) most = k;
-          const b = rest[i * REST + 8 + most]! * 12;
+          const bone = rest[i * REST + 8 + most]!;
+          if (!counts(bones[bone]!)) continue;
+          const b = bone * 12;
           for (let k = 0; k < 3; k++) {
             const o = b + k * 4;
             const c = i * CORNER;

@@ -565,7 +565,7 @@ fn hands_out_the_page() -> Result<()> {
     assert!(ask("/", CLOSE)?.ends_with("the page"));
     assert!(ask("/assets/Living%20Room.png", CLOSE)?.ends_with("a room"));
     assert!(ask("/../Cargo.toml", CLOSE)?.starts_with("HTTP/1.1 404"));
-    assert!(ask("/lobby/acoustics/Black.wav", CLOSE)?.contains("WAVEfmt"));
+    assert!(ask("/lobby/acoustics/Cabin.wav", CLOSE)?.contains("WAVEfmt"));
     assert!(ask("/lobby/acoustics/Elsewhere.wav", CLOSE)?.starts_with("HTTP/1.1 404"));
     let about = ask(wire::ABOUT, CLOSE)?;
     assert!(about.contains(r#""host":"Pxl""#) && about.contains(r#""password":true"#));

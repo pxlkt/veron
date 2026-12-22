@@ -35,6 +35,8 @@ pub(super) struct Pipelines {
     cabin: vk::Pipeline,
     /// How far away the lake's mesh is, before any of it is lit.
     depth: vk::Pipeline,
+    /// The flames there, over all of it.
+    fire: vk::Pipeline,
     /// Sheets that only glow, and ones that hide what is behind them.
     sheet: [vk::Pipeline; 2],
     real: vk::Pipeline,
@@ -57,6 +59,8 @@ enum Shape {
     Lake,
     /// The same for its depth alone.
     Depth,
+    /// What of that is see-through.
+    Fire,
     /// A room of its own kind, with the vertices of `Geometry::room`.
     Room(i32),
     /// A strip the vertex shader lays out, blended over what is there.
@@ -108,6 +112,7 @@ impl Pipelines {
                 worlds,
                 cabin,
                 depth,
+                fire,
                 real,
                 resolve,
                 word,
@@ -116,7 +121,7 @@ impl Pipelines {
                 ..
             } = self;
             let others = [
-                sky, iris, model, cabin, depth, real, resolve, glow, solid, worn, clear, word,
+                sky, iris, model, cabin, depth, fire, real, resolve, glow, solid, worn, clear, word,
             ];
             for p in others.into_iter().chain(worlds) {
                 d.destroy_pipeline(p, None)
@@ -277,6 +282,7 @@ impl Pipelines {
             let cabin = Shape::Room(WORLDS as i32 - 1);
             let cabin = pipeline(spv!("room.vert"), spv!("room.frag"), cabin)?;
             let depth = pipeline(spv!("lake.vert"), spv!("lake.frag"), Shape::Depth)?;
+            let fire = pipeline(spv!("lake.vert"), spv!("fire.frag"), Shape::Fire)?;
             let model = pipeline(spv!("model.vert"), spv!("model.frag"), Shape::Mesh)?;
             let [worn, clear] = [false, true].map(|clear| {
                 pipeline(
@@ -316,6 +322,7 @@ impl Pipelines {
                 worlds,
                 cabin,
                 depth,
+                fire,
                 sheet,
                 real,
                 resolve,
@@ -413,16 +420,22 @@ impl Pipelines {
                     .vertex_binding_descriptions(&worn)
                     .vertex_attribute_descriptions(&dressed)
             }
-            if room || matches!(shape, Shape::Mesh | Shape::Lake | Shape::Depth) {
+            if room
+                || matches!(
+                    shape,
+                    Shape::Mesh | Shape::Lake | Shape::Depth | Shape::Fire
+                )
+            {
                 input = input
                     .vertex_binding_descriptions(&buffers)
                     .vertex_attribute_descriptions(&attributes)
             }
             let sheet = matches!(shape, Shape::Sheet { .. } | Shape::Real | Shape::Word);
             let behind = matches!(shape, Shape::Sky | Shape::Iris);
+            let clear = matches!(shape, Shape::Fire | Shape::Figure { clear: true });
             // Pictures are premultiplied.
             let blend = [vk::PipelineColorBlendAttachmentState::default()
-                .blend_enable(sheet || behind || shape == Shape::Figure { clear: true })
+                .blend_enable(sheet || behind || clear)
                 .src_color_blend_factor(vk::BlendFactor::ONE)
                 .dst_color_blend_factor(vk::BlendFactor::ONE_MINUS_SRC_ALPHA)
                 .color_blend_op(vk::BlendOp::ADD)
@@ -538,6 +551,8 @@ pub struct Geometry {
     vertices: HostBuffer,
     indices: HostBuffer,
     count: u32,
+    /// How many of them, at the end, are of what is see-through.
+    clear: u32,
     /// Triangles that are near each other, in order, where that is known.
     clusters: Vec<Cluster>,
 }
@@ -573,6 +588,10 @@ impl Geometry {
         let bytes = |v: &[f32]| v.iter().flat_map(|x| x.to_ne_bytes()).collect::<Vec<_>>();
         let indices: Vec<_> = indices.iter().flat_map(|i| i.to_ne_bytes()).collect();
         Self::store(g, &bytes(vertices.as_flattened()), &indices)
+    }
+    /// As many of its last indices are of what is see-through.
+    pub fn clear(self, clear: u32) -> Self {
+        Self { clear, ..self }
     }
     /// A room's, as world/bake.rs writes it, gzipped. Also the materials its
     /// pictures have to be of.
@@ -648,6 +667,7 @@ impl Geometry {
             vertices: store(vertices, vk::BufferUsageFlags::VERTEX_BUFFER)?,
             indices: store(indices, vk::BufferUsageFlags::INDEX_BUFFER)?,
             count: (indices.len() / 4) as u32,
+            clear: 0,
             clusters: vec![],
         })
     }
@@ -655,7 +675,15 @@ impl Geometry {
         unsafe {
             d.cmd_bind_vertex_buffers(cmd, 0, &[self.vertices.buffer], &[0]);
             d.cmd_bind_index_buffer(cmd, self.indices.buffer, 0, vk::IndexType::UINT32);
-            d.cmd_draw_indexed(cmd, self.count, 1, 0, 0, 0)
+            d.cmd_draw_indexed(cmd, self.count - self.clear, 1, 0, 0, 0)
+        }
+    }
+    /// What is see-through.
+    unsafe fn draw_clear(&self, d: &Device, cmd: vk::CommandBuffer) {
+        unsafe {
+            d.cmd_bind_vertex_buffers(cmd, 0, &[self.vertices.buffer], &[0]);
+            d.cmd_bind_index_buffer(cmd, self.indices.buffer, 0, vk::IndexType::UINT32);
+            d.cmd_draw_indexed(cmd, self.clear, 1, self.count - self.clear, 0, 0)
         }
     }
     /// As much of it as is in view of `clip`.
@@ -687,6 +715,8 @@ pub struct WorldDraw<'a> {
     /// A house that stands in it, with a room's vertices and views.
     pub house: Option<(&'a Arc<Geometry>, &'a [View])>,
     pub clip: [[f32; 4]; 4],
+    /// How much of the sky it has replaced.
+    pub amount: f32,
     /// House lights, screen glow, visibility during a blink and time of day.
     pub light: [f32; 4],
     /// Centre and half width, then yaw, pitch, roll and half height.
@@ -970,24 +1000,30 @@ impl Viewport {
                         .max_depth(1.)],
                 );
                 d.cmd_set_scissor(cmd, 0, &[area]);
-                if let Some(w) = world {
-                    let look = |views: &[View]| {
-                        for (i, view) in views.iter().enumerate() {
-                            let sampler = if view.repeated {
-                                g.repeating
-                            } else {
-                                g.sampler
-                            };
-                            show_at(2 + i as u32, &view.image, sampler)
-                        }
-                    };
-                    show(w.film);
+                let look = |views: &[View]| {
+                    for (i, view) in views.iter().enumerate() {
+                        let sampler = if view.repeated {
+                            g.repeating
+                        } else {
+                            g.sampler
+                        };
+                        show_at(2 + i as u32, &view.image, sampler)
+                    }
+                };
+                // For a world of which so much is there.
+                let place = |w: &WorldDraw, much: f32| -> Result<()> {
                     let mut words = w.clip.as_flattened().to_vec();
-                    words.extend(w.light);
+                    let [house, glow, seen, time] = w.light;
+                    words.extend([house, glow, seen * much, time]);
                     words.extend(w.screen);
                     words.extend(w.eye);
                     words.extend(w.orientation);
                     d.cmd_push_constants(cmd, p.layout, STAGES, 0, &constants(&bits(&words))?);
+                    Ok(())
+                };
+                if let Some(w) = world {
+                    show(w.film);
+                    place(w, 1.)?;
                     if let Some((geometry, views)) = w.house {
                         bind(p.cabin);
                         look(views);
@@ -1067,7 +1103,13 @@ impl Viewport {
                     pipelines: p.figure,
                 };
                 painter.paint(people, STAGES)?;
-                if world.is_some() {
+                if let Some(w) = world {
+                    if w.geometry.clear > 0 {
+                        bind(p.fire);
+                        look(w.views);
+                        place(w, w.amount)?;
+                        w.geometry.draw_clear(d, cmd)
+                    }
                     let depth = vk::ClearAttachment::default()
                         .aspect_mask(vk::ImageAspectFlags::DEPTH)
                         .clear_value(vk::ClearValue::default());

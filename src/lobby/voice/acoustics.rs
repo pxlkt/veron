@@ -3,10 +3,7 @@
 //! is noise that dies away as fast as the place lets it. Browsers get the same
 //! from the host, as a WAV file.
 use super::{EAR, RATE, SOUND};
-use crate::{
-    environment::{Environment, World},
-    lobby::wire::Room,
-};
+use crate::{environment::World, lobby::wire::Room};
 
 pub struct Acoustics {
     /// What it is called in the address browsers find it at.
@@ -22,120 +19,81 @@ pub struct Acoustics {
     times: [f32; 3],
     /// How loud it all is, for a voice that is as loud as 1 from a meter.
     wet: f32,
-    /// A single one from far away: how long it takes, and how loud it is.
-    echo: Option<(f32, f32)>,
+    /// Under the sky, where a sound is gone once it is past: only what is right
+    /// there answers, and nothing goes on after that.
+    open: bool,
 }
-const PLACES: [Acoustics; 10] = [
-    // Large, with a carpet, curtains and a hundred soft seats.
+const PLACES: [Acoustics; 6] = [
+    // Large, with a carpet, curtains and a hundred soft seats: a cinema is
+    // built to be dry.
     Acoustics {
         name: "Cinema",
         size: [10.4, 5.6, 10.4],
         ears: [5.2, 2., 6.2],
-        walls: [[0.55, 0.55], [0.2, 0.6], [0.35, 0.5]],
-        times: [1., 0.7, 0.42],
-        wet: 0.34,
-        echo: None,
+        walls: [[0.45, 0.45], [0.15, 0.5], [0.3, 0.4]],
+        times: [0.6, 0.42, 0.26],
+        wet: 0.13,
+        open: false,
     },
-    // Open air: the wood below, the glass behind, and the city.
+    // Open air: the wood below and the glass behind.
     Acoustics {
         name: "Deck",
         size: [14., 60., 9.],
         ears: [7., 1.2, 5.],
-        walls: [[0.05, 0.05], [0.6, 0.], [0.1, 0.75]],
-        times: [0.35, 0.25, 0.15],
-        wet: 0.13,
-        echo: None,
+        walls: [[0., 0.], [0.5, 0.], [0., 0.6]],
+        times: [0.; 3],
+        wet: 0.04,
+        open: true,
     },
     Acoustics {
         name: "Living",
         size: [9., 3., 7.],
         ears: [5., 1.2, 3.6],
-        walls: [[0.7, 0.8], [0.4, 0.75], [0.8, 0.6]],
-        times: [0.65, 0.52, 0.38],
-        wet: 0.3,
-        echo: None,
+        walls: [[0.6, 0.7], [0.3, 0.65], [0.7, 0.5]],
+        times: [0.42, 0.34, 0.24],
+        wet: 0.12,
+        open: false,
     },
     // Small, and mostly bed.
     Acoustics {
         name: "Bedroom",
         size: [5., 2.9, 7.],
         ears: [2.5, 1.1, 4.],
-        walls: [[0.6, 0.5], [0.25, 0.65], [0.55, 0.5]],
-        times: [0.4, 0.3, 0.2],
-        wet: 0.2,
-        echo: None,
+        walls: [[0.5, 0.45], [0.2, 0.55], [0.5, 0.45]],
+        times: [0.28, 0.22, 0.15],
+        wet: 0.08,
+        open: false,
     },
-    // Open water around, slats behind, and mountains that answer late.
+    // Nothing but the wood below, and slats behind that let most of it out.
     Acoustics {
         name: "Lake",
         size: [90., 80., 90.],
-        ears: [45., 1.2, 84.],
-        walls: [[0., 0.], [0.7, 0.], [0., 0.3]],
-        times: [1.1, 0.8, 0.35],
-        wet: 0.11,
-        echo: Some((0.94, 0.07)),
+        ears: [45., 1.2, 86.],
+        walls: [[0., 0.], [0.5, 0.], [0., 0.15]],
+        times: [0.; 3],
+        wet: 0.03,
+        open: true,
     },
-    // Nowhere there is, so it may be as large as it looks.
+    // Small, of boards that give, with a rug, a bed and a sofa.
     Acoustics {
-        name: "Sclimmer",
-        size: [24., 14., 30.],
-        ears: [12., 5., 16.],
-        walls: [[0.5, 0.5], [0.5, 0.5], [0.5, 0.5]],
-        times: [2.2, 1.9, 1.1],
-        wet: 0.32,
-        echo: None,
-    },
-    // Deep water swallows what is high.
-    Acoustics {
-        name: "Undertow",
-        size: [30., 20., 30.],
-        ears: [15., 6., 15.],
-        walls: [[0.4, 0.4], [0.7, 0.5], [0.4, 0.4]],
-        times: [2.6, 1.1, 0.25],
-        wet: 0.45,
-        echo: None,
-    },
-    // A planetarium's dome.
-    Acoustics {
-        name: "Orrery",
-        size: [26., 16., 26.],
-        ears: [13., 2., 15.],
-        walls: [[0.75, 0.75], [0.5, 0.85], [0.75, 0.75]],
-        times: [2.8, 2.4, 1.4],
-        wet: 0.34,
-        echo: None,
-    },
-    // A lake at night, and hills on its far side.
-    Acoustics {
-        name: "Lanterns",
-        size: [80., 80., 80.],
-        ears: [40., 1.4, 40.],
-        walls: [[0., 0.], [0.85, 0.], [0., 0.]],
-        times: [0.9, 0.7, 0.3],
-        wet: 0.12,
-        echo: Some((0.52, 0.09)),
-    },
-    // As good as nowhere.
-    Acoustics {
-        name: "Black",
-        size: [4., 3., 4.],
-        ears: [2., 1.2, 2.],
-        walls: [[0.2, 0.2], [0.2, 0.2], [0.2, 0.2]],
-        times: [0.2, 0.15, 0.1],
-        wet: 0.06,
-        echo: None,
+        name: "Cabin",
+        size: [6.4, 3.2, 6.2],
+        ears: [3., 1.2, 2.6],
+        walls: [[0.55, 0.55], [0.35, 0.4], [0.5, 0.45]],
+        times: [0.34, 0.26, 0.18],
+        wet: 0.1,
+        open: false,
     },
 ];
-/// The place's name, for ears in this part of the room. The real world has a
-/// sound of its own already.
+/// The place's name, for ears in this part of the room. Without a room nothing
+/// answers.
 pub fn name(room: &Room, part: usize) -> Option<&'static str> {
-    match (room.world, room.environment) {
-        (Some(World::Cinema), _) => Some("Cinema"),
-        (Some(World::Penthouse), _) => Some(["Deck", "Living", "Bedroom"][part]),
-        (Some(World::Lake), _) => Some("Lake"),
-        (None, Environment::Passthrough) => None,
-        (None, e) => Some(e.name()),
-    }
+    let parts: &[_] = match room.world? {
+        World::Cinema => &["Cinema"],
+        World::Penthouse => &["Deck", "Living", "Bedroom"],
+        World::Lake => &["Lake", "Cabin"],
+    };
+    parts.get(part).copied()
 }
 pub fn of(name: &str) -> Option<&'static Acoustics> {
     PLACES.iter().find(|p| p.name == name)
@@ -184,11 +142,12 @@ impl Acoustics {
     /// What each ear hears of a clap of 1 a meter away, after the clap.
     pub fn answer(&self) -> [Vec<f32>; 2] {
         let longest = self.times.into_iter().fold(0.15, f32::max);
-        let far = self.echo.map_or(0., |(after, _)| after + 0.4);
-        let len = (longest.max(far) * RATE as f32) as usize;
+        let len = (longest * RATE as f32) as usize;
         let mut out = [vec![0.; len], vec![0.; len]];
         self.reflect(&mut out);
-        self.linger(&mut out);
+        if !self.open {
+            self.linger(&mut out)
+        }
         // As loud in every place as it says, whatever made it up.
         let energy = out.iter().flatten().map(|v| v * v).sum::<f32>() / 2.;
         let gain = self.wet / energy.sqrt().max(1e-9);
@@ -270,13 +229,7 @@ impl Acoustics {
                 let all: f32 = (bands.iter().zip(self.times))
                     .map(|(v, time)| v * die(t, time))
                     .sum();
-                *v += all * level * (t / mixed).min(1.).powi(2);
-                if let Some((after, loud)) = self.echo
-                    && t > after
-                {
-                    let swell = ((t - after) / 0.06).min(1.);
-                    *v += (below + low) * loud * level * 12. * swell * die(t - after, 0.5)
-                }
+                *v += all * level * (t / mixed).min(1.).powi(2)
             }
         }
     }
@@ -334,28 +287,28 @@ mod tests {
             let end = end.unwrap() as f32 / RATE as f32;
             eprintln!("{}: {end:.2} s", place.name);
             lengths.push((place.name, end));
-            // The ears do not hear the same.
+            // The ears do not hear the same, unless it is from right below.
             let both: f32 = answer[0].iter().zip(&answer[1]).map(|(a, b)| a * b).sum();
-            assert!(both / all < 0.9, "{}: {}", place.name, both / all);
+            assert!(
+                place.open || both / all < 0.9,
+                "{}: {}",
+                place.name,
+                both / all
+            );
             let wav = place.wav();
             assert_eq!(wav.len(), 44 + answer[0].len() * 4)
         }
         let long = |name| lengths.iter().find(|v| v.0 == name).unwrap().1;
-        assert!(long("Black") < long("Bedroom") && long("Bedroom") < long("Living"));
-        assert!(long("Living") < long("Cinema") && long("Cinema") < long("Orrery"));
+        assert!(long("Bedroom") < long("Cabin") && long("Cabin") < long("Living"));
+        assert!(long("Living") < long("Cinema") && long("Cinema") < 0.6);
+        // There is no echo outside.
+        assert!(long("Lake") < 0.05 && long("Deck") < 0.05);
         for world in World::ALL {
             let room = crate::lobby::hall::tests::room(Some(world));
             for part in 0..world.plan().parts.len() {
                 assert!(of(name(&room, part).unwrap()).is_some())
             }
         }
-        for environment in Environment::ALL {
-            let mut room = crate::lobby::hall::tests::room(None);
-            room.environment = environment;
-            assert_eq!(
-                name(&room, 0).and_then(of).is_none(),
-                environment == Environment::Passthrough
-            )
-        }
+        assert!(name(&crate::lobby::hall::tests::room(None), 0).is_none())
     }
 }

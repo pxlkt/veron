@@ -4,6 +4,7 @@
 import type { Matrix, Room, Sky } from "../contract.ts";
 import {
   auroraFrag,
+  lakeFireFrag,
   lakeBeyondFrag,
   lakeFlameFrag,
   lakeMade,
@@ -27,9 +28,9 @@ import { type Fov, clipMatrix, within } from "./math.ts";
 import { meshFile, weaver } from "./meshes.ts";
 import { WORLDS } from "./worlds.ts";
 
-const MAGIC = 0x56525032; // VRP2
-/** Bytes ahead of the vertices: the magic and five counts. */
-const HEADER = 24;
+const MAGIC = 0x56525033; // VRP3
+/** Bytes ahead of the vertices: the magic and six counts. */
+const HEADER = 28;
 /** What a meter is in there. */
 const PLACES = 4096;
 const MESH_URL = new URL("../../generated/lake.bin", import.meta.url).href;
@@ -59,6 +60,8 @@ const PASSES = [
   ["lake flame", lakeVert, lakeFlameFrag],
   ["lake water", lakeVert, lakeWaterFrag],
   ["lake beyond", lakeVert, lakeBeyondFrag],
+  // Seen through, so it is drawn on its own once everyone is there.
+  ["lake fire", lakeVert, lakeFireFrag],
 ] as const;
 /** The textures of lake.frag, each at the unit of its place here. */
 const SAMPLERS = ["film", "mirror", "aurora", "heavens", "land", "colors", "reliefs"] as const;
@@ -173,9 +176,9 @@ export class LakeRenderer {
   private build(buffer: ArrayBuffer): void {
     const gl = this.gl;
     const view = new DataView(buffer);
-    if (view.getUint32(0) !== MAGIC) throw new Error("The lake's mesh is not VRP2");
+    if (view.getUint32(0) !== MAGIC) throw new Error("The lake's mesh is not VRP3");
     const vertices = view.getUint32(4, true);
-    const counts = [8, 12, 16, 20].map((at) => view.getUint32(at, true));
+    const counts = [8, 12, 16, 20, 24].map((at) => view.getUint32(at, true));
 
     this.auroraProg = linkProgram(gl, FULLSCREEN_VERT, auroraFrag, "aurora");
     this.auroraU = {
@@ -344,12 +347,11 @@ export class LakeRenderer {
     this.lastMs = nowMs;
   }
 
+  /** All but the flames. */
   draw(sky: Sky, room: Room, viewPose: Matrix, fov: Fov, film: WebGLTexture): void {
-    const { gl, targets, clip, seen } = this;
+    this.look(room, viewPose, fov);
+    const { gl, targets, clip } = this;
     if (!targets) return;
-    clipMatrix(viewPose, fov, room.frame, this.reversedZ, clip, seen);
-    within(viewPose, room.frame, seen);
-    const { center, half, angles } = WORLDS.Lake.plan.parts[0]!.screen;
     const day = Math.max(0, 1 - room.time);
     const dusk = 1 - Math.abs(room.time - 1);
     const night = Math.max(0, room.time - 1);
@@ -380,18 +382,46 @@ export class LakeRenderer {
     gl.colorMask(false, false, false, false);
     gl.drawElements(gl.TRIANGLES, near.count, gl.UNSIGNED_INT, near.start);
     gl.colorMask(true, true, true, true);
-    for (const pass of this.passes) {
-      gl.useProgram(pass.program);
-      gl.uniform4fv(pass.clip, clip);
-      gl.uniform4f(pass.light, sky.shade, sky.glow ? sky.glow.amount : 0, 1 - room.blink, room.time);
-      gl.uniform4f(pass.screen, center[0], center[1], center[2], half[0]);
-      gl.uniform4f(pass.eye, seen[3]!, seen[7]!, seen[11]!, sky.seconds);
-      gl.uniform4f(pass.orientation, angles[0], angles[1], angles[2], half[1]);
-      gl.uniform3fv(pass.times, this.times);
-      gl.drawElements(gl.TRIANGLES, pass.count, gl.UNSIGNED_INT, pass.start);
-    }
+    for (const pass of this.passes.slice(0, -1)) this.pass(pass, sky, room, 1 - room.blink);
     gl.bindVertexArray(null);
     gl.activeTexture(gl.TEXTURE0);
+  }
+
+  /** The flames, over all that is in the room by then. */
+  drawFire(sky: Sky, room: Room, viewPose: Matrix, fov: Fov): void {
+    const { gl, targets } = this;
+    if (!targets) return;
+    this.look(room, viewPose, fov);
+    this.bind(2, targets.aurora.texture);
+    gl.enable(gl.DEPTH_TEST);
+    gl.depthMask(false);
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+    gl.disable(gl.CULL_FACE);
+    gl.bindVertexArray(this.vao);
+    this.pass(this.passes.at(-1)!, sky, room, (1 - room.blink) * room.amount);
+    gl.bindVertexArray(null);
+    gl.depthMask(true);
+    gl.disable(gl.BLEND);
+    gl.activeTexture(gl.TEXTURE0);
+  }
+
+  private look(room: Room, viewPose: Matrix, fov: Fov): void {
+    clipMatrix(viewPose, fov, room.frame, this.reversedZ, this.clip, this.seen);
+    within(viewPose, room.frame, this.seen);
+  }
+
+  private pass(pass: Pass, sky: Sky, room: Room, light: number): void {
+    const { gl, seen } = this;
+    const { center, half, angles } = WORLDS.Lake.plan.parts[room.part]!.screen;
+    gl.useProgram(pass.program);
+    gl.uniform4fv(pass.clip, this.clip);
+    gl.uniform4f(pass.light, sky.shade, sky.glow ? sky.glow.amount : 0, light, room.time);
+    gl.uniform4f(pass.screen, center[0], center[1], center[2], half[0]);
+    gl.uniform4f(pass.eye, seen[3]!, seen[7]!, seen[11]!, sky.seconds);
+    gl.uniform4f(pass.orientation, angles[0], angles[1], angles[2], half[1]);
+    gl.uniform3fv(pass.times, this.times);
+    gl.drawElements(gl.TRIANGLES, pass.count, gl.UNSIGNED_INT, pass.start);
   }
 
   dispose(): void {

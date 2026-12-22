@@ -42,6 +42,7 @@ fn deck_seats() -> impl Iterator<Item = Seat> {
             row: 'A',
             number: (i + 2) as u8,
             eye: [x, 0., 0.],
+            yaw: 0.,
             rest: Rest {
                 cushion: 0.48,
                 back: 0.1,
@@ -78,6 +79,7 @@ pub(super) fn plan() -> Plan {
         stage: vec![[-w, RAIL], [w, RAIL], [w, -4.7], [-w, -4.7]],
         across: SCREEN.across(),
         area: [[-far; 2], [far, FRONT]],
+        chart: None,
     };
     let [front, back] = PASSAGE;
     let [[a, b], [c, d]] = OPEN;
@@ -106,7 +108,7 @@ fn around([x, z]: [f32; 2], [w, d]: [f32; 2]) -> Area {
     [[x - w, z - d], [x + w, z + d]]
 }
 fn ground() -> Ground {
-    let (rail, side) = (RAIL + 0.1, EDGE - 0.42);
+    let (rail, side) = (RAIL + 0.1, EDGE - 0.1);
     let w = SCREEN.half[0] + 0.06;
     let mut walls = vec![
         [[-9., -9.], [9., rail]],
@@ -126,9 +128,9 @@ fn ground() -> Ground {
     // The glass, but for the doors that stand open, and the posts.
     let [[a, b], [c, d]] = OPEN;
     for [from, to] in [[-9., a], [b, c], [d, 9.]] {
-        walls.push([[from, FRONT - 0.18], [to, FRONT + 0.06]])
+        walls.push([[from, FRONT - 0.1], [to, FRONT]])
     }
-    walls.push(around([DIVIDER, FRONT - 0.17], [0.24, 0.28]));
+    walls.extend([-EDGE, DIVIDER, EDGE].map(|x| around([x, FRONT - 0.17], [0.24, 0.28])));
     walls.extend(interior::walls());
     Ground {
         floors: vec![Floor::new([[-9.; 2], [9., 12.]], FLOOR)],
