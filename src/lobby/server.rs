@@ -16,6 +16,7 @@ use axum::{
     http::{HeaderMap, StatusCode, Uri, header},
     response::{IntoResponse, Response},
     routing::get,
+    serve::ListenerExt,
 };
 use std::{collections::HashMap, path::Path, sync::Arc, time::Duration};
 use tokio::{
@@ -76,6 +77,10 @@ impl Server {
             .route(&format!("{}{{name}}", wire::ACOUSTICS), get(answer))
             .fallback(get(file))
             .with_state(shared);
+        // Small messages do not wait for more.
+        let listener = listener.tap_io(|socket| {
+            let _ = socket.set_nodelay(true);
+        });
         runtime.spawn(async move {
             if let Err(e) = axum::serve(listener, app).await {
                 eprintln!("lobby: {e}")

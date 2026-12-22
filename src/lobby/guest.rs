@@ -17,7 +17,7 @@ use std::{
     time::Duration,
 };
 use tokio::{sync::mpsc as queue, time::timeout};
-use tokio_tungstenite::{connect_async, tungstenite::Message};
+use tokio_tungstenite::{connect_async_with_config, tungstenite::Message};
 
 /// The app ID of the film's window.
 pub const APP: &str = "veron-lobby";
@@ -132,7 +132,9 @@ async fn attend(
         if said.is_closed() {
             return Ok("");
         }
-        match timeout(PATIENCE, connect_async(address)).await {
+        // A voice is many small messages, and none waits for the next.
+        let connecting = connect_async_with_config(address, None, true);
+        match timeout(PATIENCE, connecting).await {
             Ok(Ok((socket, _))) => break socket,
             failed => {
                 tries += 1;

@@ -9,8 +9,9 @@ const RATE = 48000;
 /** Every packet is this many samples: 20 ms. */
 const PACKET = 960;
 const BITRATE = 32000;
-/** So much of what someone says is there before it is played, in seconds, so
- *  that what comes late is still on time. More than `FULL` never waits. */
+/** So much of what someone says is there before it is played, in seconds, or
+ *  this long after its beginning came, so that what comes late is still on
+ *  time. More than `FULL` never waits. */
 const READY = 0.1;
 const FULL = 0.5;
 /** They are shown to speak this long after their last sound. */
@@ -136,6 +137,9 @@ class Speaker {
   /** When what follows the last begins, and how loud each part is. */
   private next = 0;
   private parts: [number, number][] = [];
+  /** They begin, and this is not played yet. */
+  private waiting: AudioBuffer[] = [];
+  private patience = 0;
   private level = 0;
   /** Duller the further they turn away. */
   private muffle: BiquadFilterNode;
@@ -178,14 +182,25 @@ class Speaker {
     sound.close();
     if (this.context.state !== "running") return;
     const now = this.context.currentTime;
-    // They begin, or what they say came too late.
-    if (this.next < now) this.next = now + READY;
     if (this.next > now + FULL) return;
+    if (this.next >= now) return this.follow(buffer);
+    // They begin, or what they say came too late.
+    if (!this.waiting.length) this.patience = window.setTimeout(() => this.begin(), READY * 1000);
+    this.waiting.push(buffer);
+    if (this.waiting.reduce((sum, v) => sum + v.duration, 0) >= READY) this.begin();
+  }
+  private begin(): void {
+    clearTimeout(this.patience);
+    this.next = this.context.currentTime;
+    for (const buffer of this.waiting.splice(0)) this.follow(buffer);
+  }
+  /** Play this after what came before it. */
+  private follow(buffer: AudioBuffer): void {
     const source = new AudioBufferSourceNode(this.context, { buffer });
     source.connect(this.muffle);
     source.connect(this.room);
     source.start(this.next);
-    this.parts.push([this.next, shown(loud(samples))]);
+    this.parts.push([this.next, shown(loud(buffer.getChannelData(0)))]);
     this.next += buffer.duration;
   }
   /** They are at `head`, and we at `ears`. */
@@ -225,6 +240,7 @@ class Speaker {
     return this.level;
   }
   close(): void {
+    clearTimeout(this.patience);
     if (this.decoder && this.decoder.state !== "closed") this.decoder.close();
     this.panner.disconnect();
     this.room.disconnect();
