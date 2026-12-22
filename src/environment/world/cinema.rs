@@ -214,8 +214,8 @@ fn stage(b: &mut Builder) {
             (Brass, 0.006, 0.023),
             (Brass, 0.048, 0.009),
         ] {
-            b.grid(material, [90, 6], |i, j| {
-                let t = i as f32 / 90.;
+            b.grid(material, [160, 6], |i, j| {
+                let t = i as f32 / 160.;
                 let wave = (t * PI).sin();
                 let fold = t * TAU * 10.;
                 let h = offset + height * j as f32 / 6.;
@@ -261,28 +261,36 @@ fn stage(b: &mut Builder) {
                 0.74 + 0.26 * a.cos(),
             )
         });
-        // Gilded ropes gathering the curtain, and a hanging tassel.
-        for k in 0..3 {
-            b.grid(Brass, [48, 1], |i, j| {
-                let t = i as f32 / 48.;
-                (
-                    [
-                        side * (3.42 + t * 1.76),
-                        0.44 - 0.34 * (t * PI).sin() + k as f32 * 0.032 + j as f32 * 0.022,
-                        -3.47 - t * 0.27,
-                    ],
-                    [side * 0.14, 0., 1.],
-                    1.,
-                )
-            });
+        // Gilded ropes gathering the curtain, round its edge from behind, and
+        // a tassel that hangs from them.
+        for k in 0..2 {
+            let rope: Vec<_> = (0..=32)
+                .map(|i| {
+                    let t = i as f32 / 32.;
+                    let edge = (1. - t * 9.).max(0.);
+                    let at = [
+                        side * (3.47 + t * 1.71),
+                        0.40 - 0.30 * (t * PI).sin() + k as f32 * 0.036,
+                        -3.47 - t * 0.27 - 0.16 * edge * edge,
+                    ];
+                    (at, 0.017)
+                })
+                .collect();
+            b.tube(Brass, [0., 0., 1.], &rope, 8);
         }
-        for k in -3..=3 {
-            b.block(
-                Brass,
-                [side * (3.55 + k as f32 * 0.021), 0.18, -3.45],
-                [0.015, 0.36, 0.04],
-            );
-        }
+        let tassel = [
+            [0.042, 0.],
+            [0.040, 0.10],
+            [0.030, 0.20],
+            [0.016, 0.235],
+            [0.026, 0.25],
+            [0.034, 0.275],
+            [0.026, 0.30],
+            [0.010, 0.315],
+            [0.006, 0.36],
+        ]
+        .map(|[r, h]| ([side * 3.62, h - 0.02, -3.445], r));
+        b.tube(Brass, [0., 0., -1.], &tassel, 16);
     }
 }
 #[cfg(test)]
@@ -440,14 +448,14 @@ fn ceiling(b: &mut Builder) {
 #[cfg(test)]
 fn chair(b: &mut Builder, x: f32, y: f32, z: f32) {
     b.block(Leather, [x, y + 0.27, z - 0.12], [0.46, 0.53, 0.52]);
-    b.rounded(
+    b.rounded_mesh::<2>(
         Velvet,
         [x, y + 0.55, z + CUSHION[0]],
         [0.53, 0.18, CUSHION[1]],
         0.08,
         0.,
     );
-    b.rounded(
+    b.rounded_mesh::<2>(
         Leather,
         [x, y + 0.83, z + 0.16],
         [SHELL[0], 0.88, 0.19],
@@ -484,7 +492,7 @@ fn chair(b: &mut Builder, x: f32, y: f32, z: f32) {
             1.,
         )
     });
-    b.rounded(
+    b.rounded_mesh::<2>(
         Velvet,
         [x, y + 1.17, z + 0.045],
         [0.49, 0.2, 0.18],
@@ -500,11 +508,12 @@ fn chair(b: &mut Builder, x: f32, y: f32, z: f32) {
             0.,
         );
         let arm = x + side * ARM[0];
-        b.block(Brass, [arm, y + 0.67, z - 0.416], [0.055, 0.018, 0.018]);
+        // Clear of the end of the arm, which is round.
+        b.block(Brass, [arm, y + 0.67, z - 0.431], [0.055, 0.018, 0.022]);
         // Cup well with polished lip.
         for (mat, r, width, h) in [(Black, 0., 0.034, 0.767), (Brass, 0.034, 0.005, 0.769)] {
-            b.grid(mat, [16, 1], |i, j| {
-                let a = i as f32 * TAU / 16.;
+            b.grid(mat, [28, 1], |i, j| {
+                let a = i as f32 * TAU / 28.;
                 let f = r + j as f32 * width;
                 (
                     [arm + f * a.cos(), y + h, z - 0.32 + f * a.sin()],

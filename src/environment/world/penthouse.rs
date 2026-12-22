@@ -169,7 +169,7 @@ fn lounge(b: &mut Builder, x: f32) {
     }
     b.block(Metal, [x, -0.74, BEHIND - 0.76], [0.95, 0.08, 1.88]);
     for z in [-1.23, -0.32].map(|z| BEHIND + z) {
-        b.rounded(Linen, [x, -0.59, z], [0.90, 0.22, 0.90], 0.08, 0.);
+        b.rounded_mesh::<3>(Linen, [x, -0.59, z], [0.90, 0.22, 0.90], 0.08, 0.);
     }
     b.rounded(
         Teak,
@@ -178,21 +178,21 @@ fn lounge(b: &mut Builder, x: f32) {
         0.025,
         0.5,
     );
-    b.rounded(
+    b.rounded_mesh::<3>(
         Linen,
         [x, -0.18, BEHIND + 0.09],
         [0.90, 0.78, 0.18],
         0.08,
         0.5,
     );
-    b.rounded(
+    b.rounded_mesh::<3>(
         Jade,
         [x, -0.36, BEHIND - 0.17],
         [0.73, 0.27, 0.24],
         0.10,
         0.35,
     );
-    b.rounded(
+    b.rounded_mesh::<3>(
         Linen,
         [x, 0.055, BEHIND + 0.096],
         [0.68, 0.21, 0.17],
@@ -202,8 +202,13 @@ fn lounge(b: &mut Builder, x: f32) {
 }
 #[cfg(test)]
 fn drum(b: &mut Builder, m: Material, [x, y, z]: Point, r: f32, h: f32) {
-    b.grid(m, [32, 3], |i, j| {
-        let (s, c) = (i as f32 * TAU / 32.).sin_cos();
+    let cols = match r {
+        ..0.25 => 32,
+        ..0.6 => 64,
+        _ => 96,
+    };
+    b.grid(m, [cols, 3], |i, j| {
+        let (s, c) = (i as f32 * TAU / cols as f32).sin_cos();
         let d = if j == 3 { 0. } else { r };
         (
             [x + c * d, y + h * j.min(1) as f32, z + s * d],

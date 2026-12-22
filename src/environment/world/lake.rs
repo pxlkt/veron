@@ -234,11 +234,12 @@ fn chaise(b: &mut Builder, [x, eye, z]: Point) {
         0.065,
         0.55,
     );
-    // A blanket over the foot, down both of its sides.
+    // A blanket over the foot, down both of its sides. It is as wide as it is
+    // so that these are between two of the stripes that lake.glsl gives it.
     b.rounded_mesh::<2>(
         Throw,
         at(0.40, FOOT + 0.40),
-        [WIDTH - 0.02, 0.25, 0.52],
+        [WIDTH + 0.02, 0.25, 0.52],
         0.075,
         0.,
     );
@@ -270,24 +271,31 @@ fn table(b: &mut Builder, x: f32, floor: f32, z: f32) {
         32,
     );
     // A small lamp, no higher than the armrest it stands by.
-    turned(
-        b,
+    let at = [x + 0.07, floor + 0.44, z + 0.05];
+    b.turned(
         Bronze,
-        [x + 0.07, floor + 0.44, z + 0.05],
-        &[[0.045, 0., 0.8], [0.045, 0.02, 1.], [0.03, 0.022, 1.]],
-        16,
+        at,
+        &[[0.046, 0.], [0.046, 0.008], [0.042, 0.013], [0.027, 0.016]],
+        20,
     );
-    turned(
-        b,
+    b.turned(
         Led,
-        [x + 0.07, floor + 0.462, z + 0.05],
+        at,
+        &[[0.024, 0.014], [0.029, 0.03], [0.029, 0.072], [0.024, 0.09]],
+        20,
+    );
+    b.turned(
+        Bronze,
+        at,
         &[
-            [0.03, 0., 1.],
-            [0.034, 0.05, 1.],
-            [0.024, 0.09, 1.],
-            [0.001, 0.10, 1.],
+            [0.026, 0.085],
+            [0.036, 0.085],
+            [0.036, 0.09],
+            [0.028, 0.101],
+            [0.012, 0.107],
+            [0.001, 0.108],
         ],
-        16,
+        20,
     );
 }
 fn deck(b: &mut Builder) {
@@ -481,22 +489,26 @@ fn slat(b: &mut Builder, [x, y, z]: Point, h: f32, turn: f32) {
 fn fire(b: &mut Builder, side: f32) {
     let [x, y, z] = FIRE;
     let at = [side * x, y, z];
-    turned(
-        b,
-        Stone,
-        at,
-        &[
-            [0.10, -2.6, 0.5],
-            [0.11, -0.42, 0.7],
-            [0.26, -0.33, 0.6],
-            [0.43, -0.12, 0.8],
-            [0.47, 0., 1.],
-            [0.44, 0.012, 1.],
-            [0.40, -0.03, 0.8],
-            [0.33, -0.05, 0.6],
-        ],
-        40,
-    );
+    turned(b, Stone, at, &[[0.10, -2.6, 0.5], [0.11, -0.42, 0.7]], 40);
+    // A bowl with a round belly and a lip.
+    let bowl = [
+        [0.11, -0.42, 0.6],
+        [0.20, -0.39, 0.6],
+        [0.30, -0.32, 0.65],
+        [0.38, -0.23, 0.72],
+        [0.435, -0.12, 0.85],
+        [0.46, -0.02, 1.],
+        [0.468, 0., 1.],
+        [0.458, 0.012, 1.],
+        [0.438, 0.006, 0.95],
+        [0.40, -0.03, 0.8],
+        [0.33, -0.05, 0.6],
+    ];
+    b.surface(Stone, [56, bowl.len() - 1], true, |i, j| {
+        let (s, c) = ((i % 56) as f32 * TAU / 56.).sin_cos();
+        let [r, h, ao] = bowl[j];
+        ([at[0] + r * s, y + h, z - r * c], ao)
+    });
     turned(
         b,
         Led,

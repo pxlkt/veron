@@ -297,6 +297,75 @@ impl Builder {
             }
         }
     }
+    /// A curved surface through points and the light that reaches them. It
+    /// faces the way its columns are from its rows, clockwise, and has an edge
+    /// where two rows are the same. `closed` is for one whose last column is
+    /// its first.
+    fn surface(
+        &mut self,
+        m: Material,
+        [cols, rows]: [usize; 2],
+        closed: bool,
+        point: impl Fn(usize, usize) -> (Point, f32),
+    ) {
+        let step = |[a, b]: [(usize, usize); 2]| -> Point {
+            let [a, b] = [a, b].map(|(i, j)| point(i, j).0);
+            std::array::from_fn(|k| b[k] - a[k])
+        };
+        self.grid(m, [cols, rows], |i, j| {
+            let beside = if closed && i % cols == 0 {
+                [(cols - 1, j), (1, j)]
+            } else {
+                [(i.saturating_sub(1), j), ((i + 1).min(cols), j)]
+            };
+            let along = [(i, j.saturating_sub(1)), (i, (j + 1).min(rows))];
+            let n = crate::geom::cross(step(along), step(beside));
+            let long = crate::geom::dot(n, n).sqrt();
+            let n = if long > 1e-9 {
+                n.map(|x| x / long)
+            } else {
+                [0., 1., 0.]
+            };
+            let (p, ao) = point(i, j);
+            (p, n, ao)
+        })
+    }
+    /// A round thing: the radius and height of each of its edges, up its
+    /// outside and then in over its top. Its seam is away from -z.
+    fn turned(&mut self, m: Material, [x, y, z]: Point, edges: &[[f32; 2]], cols: usize) {
+        self.surface(m, [cols, edges.len() - 1], true, |i, j| {
+            let (s, c) = ((i % cols) as f32 * std::f32::consts::TAU / cols as f32).sin_cos();
+            let [r, h] = edges[j];
+            ([x - r * s, y + h, z + r * c], 1.)
+        })
+    }
+    /// A flat round top.
+    #[cfg(test)]
+    fn disc(&mut self, m: Material, [x, y, z]: Point, r: f32, cols: usize) {
+        self.grid(m, [cols, 1], |i, j| {
+            let (s, c) = (i as f32 * std::f32::consts::TAU / cols as f32).sin_cos();
+            let r = if j == 0 { r } else { 0. };
+            ([x + r * s, y, z - r * c], [0., 1., 0.], 1.)
+        })
+    }
+    /// A pipe through places that all lie square to `side`, and how thick it is
+    /// at each.
+    #[cfg(test)]
+    fn tube(&mut self, m: Material, side: Point, path: &[(Point, f32)], cols: usize) {
+        self.surface(m, [cols, path.len() - 1], true, |i, j| {
+            let (s, c) = ((i % cols) as f32 * std::f32::consts::TAU / cols as f32).sin_cos();
+            let (from, to) = (
+                path[j.saturating_sub(1)].0,
+                path[(j + 1).min(path.len() - 1)].0,
+            );
+            let way: Point = std::array::from_fn(|k| to[k] - from[k]);
+            let long = crate::geom::dot(way, way).sqrt().max(1e-9);
+            let other = crate::geom::cross(way.map(|x| x / long), side);
+            let (p, r) = path[j];
+            let at = std::array::from_fn(|k| p[k] + r * (c * side[k] - s * other[k]));
+            (at, 1.)
+        })
+    }
     fn block(&mut self, m: Material, center: Point, size: Point) {
         self.rounded(m, center, size, 0., 0.);
     }
