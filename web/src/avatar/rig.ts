@@ -13,10 +13,11 @@ import {
   type Spring,
   seen,
 } from "./folder.ts";
-import { type Closed, MOVES, SHUT, closed, joints, lift, surface, wrist } from "./hold.ts";
+import { type Closed, MOVES, SHUT, closed, joints, lift, moved, surface, whole, wrist } from "./hold.ts";
 import { BONES, type Bone, CORNER, type Model } from "./model.ts";
 import {
   ACROSS,
+  NONE,
   type Turn,
   UP,
   about,
@@ -303,28 +304,25 @@ function holds(
   if (!body) return null;
   const at = bones[arm.hand]!.at;
   const has = new Set([arm.hand, ...arm.fingers.flat().map(([bone]) => bone)]);
-  const skin = surface(body.model, (b) => has.has(body.bones[b]!)).map(([b, p]): [number, Point] => [
-    body.bones[b]!,
-    p,
-  ]);
-  const palm = skin.filter(([b]) => b === arm.hand).map(([, p]) => p);
+  const own = surface(body.model, (b) => has.has(body.bones[b]!));
+  const skin = new Map([...own].map(([b, points]) => [body.bones[b]!, points]));
+  const palm = skin.get(arm.hand) ?? new Float32Array();
   const fingers = arm.fingers.map((finger) => joints(finger, bones, skin));
-  const handle = surface(controllers, (b) => b === hand);
+  const handle = whole(surface(controllers, (b) => b === hand));
   const placed = () => {
     const [from, turned] = wrist(arm, hand, 1, small);
-    return handle.map(([, p]) => add(at, turn(back(turned), scale(sub(p, from), small)), 1));
+    return moved(handle, back(turned), small, add(at, turn(back(turned), from), -small));
   };
   arm.reach[1] = lift(arm, bones, palm, placed()) ?? 0;
   arm.closed = closed(fingers, placed());
 
   const held = worn.findLast((w) => w.held[hand]);
   if (!held) return null;
-  let thing = surface(held.model, () => true).map(([, p]) => p);
+  let thing = whole(surface(held.model, () => true));
   const by = held.held[1 - hand] ? null : lift(arm, bones, palm, thing);
   if (by !== null && Math.abs(by) < MOVES) {
-    const moved = turn(arm.palm, [by, 0, 0]);
-    held.moved = moved;
-    thing = thing.map((p) => add(p, moved, 1));
+    held.moved = turn(arm.palm, [by, 0, 0]);
+    thing = moved(thing, NONE, 1, held.moved);
   }
   return closed(fingers, thing);
 }
