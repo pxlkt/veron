@@ -1,16 +1,17 @@
 //! src/ui/shell/lobby.rs, of which a browser has the guest's side: the way
 //! into a lobby, and once they are in one who is there. Everyone else has a
 //! page, with how loud they are to us.
-import { gesture } from "../../avatar/figure.ts";
+import { type Curls, gesture } from "../../avatar/figure.ts";
 import { type Matrix, type Pair, type Point, Pose, clamp } from "../geom.ts";
 import type { Glyph } from "../glyph.ts";
-import type { Desktop } from "../mod.ts";
-import { BUTTON_RADIUS, type Canvas, GLASS, HI, type Ink, type Rect, WHITE } from "./canvas.ts";
+import type { Desktop, Spec } from "../mod.ts";
+import { BUTTON_RADIUS, Canvas, GLASS, HI, type Ink, type Rect, WHITE } from "./canvas.ts";
 import type { World } from "../environment.ts";
 import { plan, seatFrame } from "../environment.ts";
 import type { Person } from "../../contract.ts";
 import type { Avatar, Fetch, Look } from "../../avatar/mod.ts";
 import type * as dressing from "./dressing.ts";
+import * as camera from "./camera.ts";
 import * as tags from "./tags.ts";
 
 /** The card. */
@@ -21,6 +22,9 @@ const INNER = CARD - 2 * EDGE;
 /** The card's last buttons, and how far up they begin. */
 const LAST = 40;
 const FOOT = HEIGHT - EDGE - LAST;
+/** The question before leaving theater. */
+const ASK: Pair = [330, 126];
+const TILT = 10;
 /** People stand below each other, and in two columns if they are more than
  *  there are rows. That is room for all that a lobby holds. */
 const ROWS = 6;
@@ -47,7 +51,10 @@ export type Act =
   | "Everyone"
   /** Have them louder or quieter here, or not at all. */
   | { Volume: number }
-  | "Quiet";
+  | "Quiet"
+  /** Leave theater, which leaves the lobby, or do not. */
+  | "Exit"
+  | "Stay";
 /** How someone is heard here. */
 interface Volume {
   steps: number;
@@ -155,6 +162,19 @@ export class State {
     const has = (p: Member) => p.seat === seat && !this.bodies.get(p.id)?.left;
     return this.members.some((p) => p.id !== (this.own ?? 0) && has(p));
   }
+}
+/** Whether to leave theater, when others are there. */
+export function ask(d: Desktop, a: number): Spec {
+  const [w, h] = ASK;
+  const c = new Canvas(w, h);
+  c.fill([0, 0, w, h], 22, GLASS);
+  c.line([18, 14, w - 36, 24], "Leave the lobby?", 16, "Bright");
+  c.line([18, 38, w - 36, 18], "Exiting theater takes you out of it.", 12.5, "Dim");
+  const half = (w - 2 * EDGE - 8) / 2;
+  const y = h - EDGE - LAST;
+  c.button([EDGE, y, half, LAST], { Text: "Stay" }, { Lobby: "Stay" });
+  c.primary([EDGE + half + 8, y, half, LAST], { Text: "Exit theater" }, { Lobby: "Exit" });
+  return c.finish("leave", d.shell.above(d, "Leave", h, TILT), a);
 }
 /** The card, `x` from the left. */
 export function draw(c: Canvas, s: State, x: number): void {
@@ -276,13 +296,14 @@ export function eyes(d: Desktop): Matrix | null {
 }
 /** How we are, from our seat, as someone would be who is as tall as people are:
  *  so it fits an avatar of any size. */
-export function body(d: Desktop, hands: tags.Body["hands"], curls: tags.Body["curls"]): tags.Body {
-  const { theater } = d.shell;
+export function body(d: Desktop): tags.Body {
+  const { theater, hands, curls, bare } = d.shell;
   const from = own(d);
   const head = eyes(d);
   const at = head ? Pose(head).origin() : ([0, 0, 0] as Point);
   const to = theater.human(at);
   const { small } = theater.build;
+  const holds = theater.menu && !bare;
   const human = (m: Matrix | null) =>
     m && (m.map(([a, b, c, v], i) => [a, b, c, to[i]! + (v - at[i]!) / small]) as Matrix);
   const within = (m: Matrix | null) => m && Pose(Pose(m).within(from)).squared();
@@ -290,12 +311,12 @@ export function body(d: Desktop, hands: tags.Body["hands"], curls: tags.Body["cu
     head: human(head),
     hands: [human(within(hands[0])), human(within(hands[1]))],
     // The controllers are in their hands as they are, or nobody sees them.
-    curls: theater.menu ? curls : [gesture(curls[0]), gesture(curls[1])],
+    curls: curls.map((c) => (holds || bare ? c : gesture(c))) as Curls,
     stands: theater.stood(),
     left: theater.seat[0].left,
     jumps: theater.jumps(),
-    holds: theater.menu,
-    camera: null,
+    holds,
+    camera: within(camera.shown(d)),
   };
 }
 /** Everyone else and where they sit, while in theater. */

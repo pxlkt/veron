@@ -9,6 +9,7 @@ import { QUICK, Tween } from "../anim.ts";
 import { type Matrix, type Pair, type Point, Pose, aimed, clamp, dot } from "../geom.ts";
 import type { Desktop, Spec } from "../mod.ts";
 import { Canvas, type Color, DARK, GLASS, UNIT, WHITE } from "./canvas.ts";
+import { flown } from "./camera.ts";
 import * as lobby from "./lobby.ts";
 import * as talk from "./talk.ts";
 
@@ -254,7 +255,13 @@ function tag(p: Person, picture: string | undefined, now: number): Canvas {
   return c;
 }
 /** A camera is a circle, under whose it is. */
-function camera([w, name]: [number, string]): Canvas {
+function camera(whose: [number, string] | null): Canvas {
+  if (!whose) {
+    const c = new Canvas(CIRCLE, CIRCLE);
+    c.fill([0, 0, CIRCLE, CIRCLE], CIRCLE / 2, WHITE);
+    return c;
+  }
+  const [w, name] = whose;
   const wide = w + 28;
   const high = HEIGHT + UNDER;
   const c = new Canvas(wide, high + CIRCLE);
@@ -295,15 +302,20 @@ export function draw(d: Desktop, out: Spec[]): void {
     words.page([side, over, w, h], page, 0);
     hang(words, `said.${p.id}`, high + tall / 2 - 10 * (1 - shown), shown);
   }
-  for (const [p, at] of lobby.cameras(d)) {
+  const all = lobby.cameras(d).map(
+    ([p, at]): [string, [number, string] | null, Matrix] => [`camera.${p.id}`, p.camera, at],
+  );
+  const own_ = flown(d);
+  if (own_) all.push(["camera.own", null, own_]);
+  for (const [key, whose, at] of all) {
     const middle = Pose(at).origin();
     const away = middle.map((v, i) => v - viewer[i]!) as Point;
     const size = sizeAt(Math.sqrt(dot(away, away)));
-    const c = camera(p.camera);
+    const c = camera(whose);
     // The circle is where the camera is.
     const by = ((c.size[1] - CIRCLE) / 2) * UNIT * size;
     const pose = Pose(aimed(middle.map((v, i) => v + up[i]! * by) as Point, 0, 0)).facing(viewer, up);
-    const spec = c.finish(`camera.${p.id}`, pose, there);
+    const spec = c.finish(key, pose, there);
     out.push(Object.assign(spec, { scale: size, solid: false, order: "Raised" }));
   }
 }

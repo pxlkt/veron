@@ -1,5 +1,6 @@
 //! src/ui/shell/mod.rs: what the surfaces share: which panel is open, pointer
 //! routing, and the per-frame update.
+import { type Curls, RELAXED } from "../../avatar/figure.ts";
 import { type Matrix, type Pair, type Point, Pose, clamp, toRadians, wrap } from "../geom.ts";
 import { Glide, PANEL, QUICK, Tween } from "../anim.ts";
 import * as chrome from "../chrome.ts";
@@ -10,8 +11,10 @@ import { type Desktop, type Router, type Sample, type Spec, touch } from "../mod
 import { PAGE_VIEW } from "../../contract.ts";
 import type { Registry } from "../registry.ts";
 import * as activity from "./activity.ts";
+import * as camera from "./camera.ts";
 import { UNIT } from "./canvas.ts";
 import * as dressing from "./dressing.ts";
+import * as grab from "./grab.ts";
 import * as lobby from "./lobby.ts";
 import * as me from "./me.ts";
 import * as now from "./now.ts";
@@ -31,6 +34,7 @@ import * as theater from "./theater.ts";
 
 /** How far the surroundings darken around an open panel. */
 const DIM_SKY = 0.48;
+const DIM_WINDOWS = 0.55;
 /** A panel rises this far as it opens. */
 const PANEL_RISE = 0.06;
 /** Panels float just behind the taskbar and this far above its top edge. */
@@ -38,7 +42,7 @@ const PANEL_BEHIND = 0.035;
 const PANEL_GAP = 0.045;
 /** A page has room for this many mockup pixels. Panels are a little over its
  *  middle, and the taskbar's place is this far below that of the desktop's. */
-const PAGE: Pair = [900, 640];
+export const PAGE: Pair = [900, 640];
 const RAISED = 0.045;
 const MIDDLE = taskbar.TOP + 0.2;
 /** Radians a second that the stick turns by, and how soon it does. */
@@ -62,6 +66,7 @@ const PANELS = [
   "Control",
   "Theater",
   "Share",
+  "Leave",
   "Activity",
   "Dressing",
 ] as const;
@@ -96,6 +101,7 @@ export type Btn =
   | "Cinema"
   | "Exit"
   | { Lobby: lobby.Act }
+  | { Camera: camera.Act }
   /** In the Dressing Room. */
   | { Dress: dressing.Act }
   | { Close: number }
@@ -115,7 +121,8 @@ export function same(a: Btn | null, b: Btn | null): boolean {
 }
 /** Handles are held, not pressed, so they never light up. */
 const lights = (b: Btn): boolean =>
-  b !== "Grip" && !(typeof b === "object" && "Surface" in b);
+  b !== "Grip" &&
+  !(typeof b === "object" && ("Surface" in b || ("Camera" in b && b.Camera === "Body")));
 /** Turning and facing the user move the world and everything in it; both
  *  ease. */
 interface View {
@@ -144,8 +151,18 @@ export class Shell {
   theater = new theater.Theater();
   open: Panel | null = null;
   panels = Object.fromEntries(PANELS.map((p) => [p, Tween.at()])) as Record<Panel, Tween>;
-  /** 0 to 1 while a panel is open. */
+  /** 0 to 1 while a panel is open, and how much windows give way to it. */
   dim = 0;
+  hush = 0;
+  /** Where their hands are, unless there is only a pointer, how far the fingers
+   *  of each are curled, and whether they hold no controllers. */
+  hands: Sample["poses"] = [null, null];
+  curls: Curls = [RELAXED, RELAXED];
+  bare = false;
+  /** On the page: the pointer has moved since it went down, and what is pressed
+   *  only if it has not when it comes up. */
+  dragged = false;
+  later: Btn | null = null;
   view: View = { heading: null, center: null, lean: null, turns: 0, spin: 0, latched: false, facing: null };
   pressed = false;
   bar = new taskbar.State();
@@ -154,6 +171,9 @@ export class Shell {
   share = new share.State();
   lobby = new lobby.State();
   dressing = new dressing.State();
+  camera = new camera.State();
+  /** What a hand has hold of. */
+  grab: grab.Grab | null = null;
   me = new me.State();
   /** How far the taskbar, with all that is attached to it, has been moved from
    *  its home in the world. */
@@ -179,6 +199,14 @@ export class Shell {
   }
   progress(now: number, p: Panel): number {
     return this.panels[p].value(now);
+  }
+  /** How bright the surroundings are left by an open panel. */
+  dimmed(): number {
+    return 1 - DIM_SKY * this.dim;
+  }
+  /** Windows and their chrome keep this much of their opacity. */
+  veil(): number {
+    return 1 - this.hush;
   }
   send(request: Request): void {
     this.services?.(request);
@@ -275,6 +303,7 @@ export function update(r: Registry, time: number): void {
   s.me.measure(d);
   theater.update(r, since);
   dressing.update(d, since);
+  camera.update(d, since);
   s.lobby.update(d, since);
   share.update(r);
   const open = [...r.windows.values()].map((w): [number, string] => [w.id, chrome.label(w)[0]]);
@@ -286,6 +315,7 @@ export function update(r: Registry, time: number): void {
     0,
     ...PANELS.filter((p) => p !== "Activity").map((p) => s.progress(now_, p)),
   );
+  s.hush = s.dim * DIM_WINDOWS;
   // Without a taskbar, the menu is whatever is open.
   if (s.guest && s.open === null) s.theater.menu = false;
   // The taskbar steps away in theater until X calls it back, and carries the
@@ -296,7 +326,7 @@ export function update(r: Registry, time: number): void {
   now.update(r);
   activity.update(d);
   s.environment = s.theater.amount(now_) > 0.5 ? s.theater.environment : d.environment;
-  s.shade = (1 - DIM_SKY * s.dim) * s.theater.houseLights(now_);
+  s.shade = s.dimmed() * s.theater.houseLights(now_);
   r.arrange();
 }
 /** Turn and move the world as far as it has come. */
@@ -329,12 +359,12 @@ export function surfaces(r: Registry): Spec[] {
   const out: Spec[] = [];
   if (s.bar.show.value(d.now) > 0) {
     if (!s.guest) out.push(taskbar.draw(r));
-    // The film in a lobby is its host's to play.
-    if (!s.lobby.guest() || !s.guest) out.push(...now.draw(d));
+    out.push(...now.draw(d));
   }
   for (const [p, draw] of [
     ["Theater", (a) => theater.draw(r, a)],
     ["Share", (a) => share.draw(r, a)],
+    ["Leave", (a) => lobby.ask(d, a)],
     ["Activity", (a) => activity.draw(d, a)],
     ["Dressing", (a) => dressing.draw(d, a)],
   ] as [Panel, (a: number) => Spec][]) {
@@ -352,6 +382,8 @@ export function surfaces(r: Registry): Spec[] {
   }
   theater.extras(r, out);
   tags.draw(d, out);
+  const window = camera.draw(d);
+  if (window) out.push(window);
   // Glass lights one region: the brightest lit target on the surface.
   const lit = d.highlights.lit(d.now);
   for (const spec of out) {
@@ -362,6 +394,7 @@ export function surfaces(r: Registry): Spec[] {
       break;
     }
   }
+  out.push(...camera.extras(d));
   return out;
 }
 export function click(r: Registry, b: Btn): void {
@@ -370,7 +403,10 @@ export function click(r: Registry, b: Btn): void {
   r.desktop.highlights.press(b, now);
   const s = r.desktop.shell;
   if (b === "Recenter") recenter(r.desktop);
-  else if (b === "Exit") theater.exit(r);
+  else if (b === "Exit") {
+    if (s.lobby.guest()) s.show(now, "Leave");
+    else theater.exit(r);
+  }
   else if (b === "Curve" || b === "Lights" || b === "Glow")
     s.theater.click(now, b, head);
   else if (b === "Cinema") {
@@ -396,10 +432,17 @@ export function click(r: Registry, b: Btn): void {
   else if ("Lobby" in b) {
     const act = b.Lobby;
     if (act === "Leave") s.send({ lobby: "leave" });
+    // Without a taskbar, the panel is the way on.
+    else if (act === "Stay") s.show(now, s.guest ? "Theater" : null);
+    else if (act === "Exit") {
+      s.send({ lobby: "leave" });
+      theater.exit(r);
+    }
     else if (act === "Mic") s.send({ lobby: "mic" });
     else if (typeof act === "object" && "Type" in act) s.send({ lobby: "join" });
     else s.lobby.click(act);
   }
+  else if ("Camera" in b) camera.click(r.desktop, b.Camera);
   else if ("Dress" in b) dressing.click(r.desktop, b.Dress);
   // The host has the seats, and says whether this one is free.
   // Back into their own, the host need not be asked.
@@ -470,6 +513,7 @@ function recenter(d: Desktop): void {
     l.lean.tilt === 0 ? Tween.at(to.lean.azimuth) : turn(l.lean.azimuth, to.lean.azimuth);
   view.lean = [azimuth, glide(l.lean.tilt, to.lean.tilt)];
   d.shell.theater.face(now);
+  grab.gather(d.shell, now);
 }
 /** Have the taskbar, before whoever calls it and wherever they look. */
 export function call(d: Desktop): void {
@@ -478,9 +522,7 @@ export function call(d: Desktop): void {
   s.theater.menu = true;
   const to = s.head && Facing.toward(s.head);
   if (!to) return;
-  const at = Pose(to.frame()).within(layout.frame());
-  if (s.bar.show.value(now) === 0) s.dock.snap(at);
-  else s.dock.set(now, at, PANEL, "InOut");
+  grab.bring(s, now, Pose(to.frame()).within(layout.frame()));
 }
 /** Face buttons and the stick, which act wherever the lasers point. */
 export function shortcuts(router: Router, r: Registry, sample: Sample): void {
@@ -503,15 +545,17 @@ export function shortcuts(router: Router, r: Registry, sample: Sample): void {
     if (left) d.cues.push(["press", 0, left]);
   }
   const [x, y] = sample.scroll;
+  // Lists go down as the stick does.
+  const down = -y;
   if (Math.abs(x) < PUSH[1]) view.latched = false;
   // In the Dressing Room it scrolls what there is to wear, and turns who wears
   // it.
   if (s.open === "Dressing") {
-    s.dressing.stick(now, [x, y]);
+    s.dressing.stick(now, [x, down]);
     view.latched ||= Math.abs(x) >= PUSH[1];
   }
   const up = s.open === "Activity" && Math.abs(y) > Math.abs(x);
-  s.activity.stick(now, up ? y : 0);
+  s.activity.stick(now, up ? down : 0);
   // A scroll that drifts sideways is not a turn.
   const begins = Math.abs(x) > PUSH[0] && Math.abs(x) > Math.abs(y);
   const turns = Math.abs(x) > PUSH[1] && !view.latched && (begins || view.turns !== 0);
@@ -538,11 +582,17 @@ export function route(
 ): void {
   const d = r.desktop;
   const [now, s] = [d.now, d.shell];
+  // Whatever is in the hand takes the pointer until it is let go.
+  if (grab.hold(d, sample)) return;
   if (s.pressed) {
     s.pressed = sample.clicks.includes(true);
+    if (s.pressed) return;
+    if (s.later && !s.dragged) click(r, s.later);
+    s.later = null;
     return;
   }
-  const hand = router.hand();
+  const grip = [0, 1].find((i) => sample.grips[i] && !router.last.grips[i]);
+  const hand = grip ?? router.hand();
   const ray = sample.poses[hand];
   if (!ray) return;
   // The first thing the laser meets has the pointer, whatever is behind.
@@ -561,8 +611,17 @@ export function route(
   // behind it is not pressed through it.
   if (!b) return;
   if (lights(b)) d.highlights.hover = b;
-  if (!down) return;
+  // On the page it is held by what it is pressed with.
+  const held = s.page !== null && !!down && same(b, { Camera: "Body" });
+  const handle = grip !== undefined || held ? grab.handleOf(spec.key) : null;
+  if (handle) {
+    grab.take(d, handle, hand, ray, met.distance);
+    s.pressed = held;
+  }
+  if (!down || handle) return;
   if (lights(b)) d.cues.push(["press", hand, spec.pose]);
   s.pressed = true;
-  click(r, b);
+  // What is worn is on a list that is dragged along, too.
+  if (s.page !== null && typeof b === "object" && "Dress" in b) s.later = b;
+  else click(r, b);
 }

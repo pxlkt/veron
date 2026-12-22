@@ -92,6 +92,8 @@ export interface Surface {
   /** Read over everything: it keeps its color where all else has lost it. */
   word?: boolean;
   highlight: Highlight | null;
+  /** Nothing but what is drawn on it, without glass. */
+  plain?: boolean;
 }
 /** A laser from a hand. It ends at `length`. */
 export interface Beam {
@@ -138,6 +140,16 @@ export interface Mirror {
   size: [number, number];
   places: { place: Placement; alpha: number }[];
 }
+/** What our camera sees, and where that is shown. */
+export interface Finder {
+  view: View;
+  /** Everyone in it, us too. */
+  people: Person[];
+  /** Brightness of the room in it. */
+  shade: number;
+  place: Placement;
+  alpha: number;
+}
 export interface Frame {
   sky: Sky;
   screen: Screen | null;
@@ -151,6 +163,7 @@ export interface Frame {
    *  desktop too, round them. */
   controllers?: Person | null;
   mirror?: Mirror | null;
+  finder?: Finder | null;
 }
 /** How far up the page shows, for each meter ahead. */
 export const PAGE_VIEW = 0.72;
@@ -166,6 +179,8 @@ export interface Renderer {
   /** Someone on their own, with nothing round them, this many pixels wide and
    *  high. */
   photograph(person: Person, view: View, size: number): CanvasImageSource;
+  /** What the camera of this frame sees, this many pixels wide and high. */
+  film(frame: Frame, finder: Finder, size: [number, number]): OffscreenCanvas;
   /** The WebXR session to draw for, or null when it ends. */
   present(session: XRSession | null): Promise<void>;
   dispose(): void;

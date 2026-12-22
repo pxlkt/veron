@@ -56,6 +56,8 @@ export type Item =
   | { Icon: [Rect, string, number] }
   /** The pill of a window: its app and its title. */
   | { Pill: [Rect, string, string] }
+  /** The pill of one that can only be closed: its title, and how lit that is. */
+  | { Lone: [Rect, string, number] }
   | { Preview: [Rect, string] }
   /** Corner radius, picture, opacity. */
   | { Art: [Rect, number, string, number, Fit] }
@@ -115,6 +117,10 @@ export class Canvas {
   shout(rect: Rect, text: string, px: number, ink: Ink): void {
     this.items.push({ Text: { rect, text, px, ink, align: "Center", weight: "Bold" } });
   }
+  /** A large, light, centered numeral. */
+  numeral(rect: Rect, text: string, px: number): void {
+    this.items.push({ Text: { rect, text, px, ink: "Bright", align: "Center", weight: "Light" } });
+  }
   /** Left-aligned, ellipsized line. */
   line(rect: Rect, text: string, px: number, ink: Ink): void {
     this.items.push({ Text: { rect, text, px, ink, align: "Start", weight: "Medium" } });
@@ -129,6 +135,10 @@ export class Canvas {
   /** A window's pill, without what its buttons do. */
   pill(r: Rect, [app, title]: [string, string]): void {
     this.items.push({ Pill: [r, app, title] });
+  }
+  /** The pill of a window that can only be closed. */
+  lone(r: Rect, title: string, lit: number): void {
+    this.items.push({ Lone: [r, title, lit] });
   }
   /** A picture file, filling `r`. Returns whether it has loaded; until then
    *  nothing is drawn. */
@@ -278,7 +288,8 @@ export class Canvas {
       } else if ("Pill" in item) {
         const [r, app, title] = item.Pill;
         chrome.pillIn(c, r, [app, title]);
-      } else if ("Box" in item) {
+      } else if ("Lone" in item) chrome.loneIn(c, ...item.Lone);
+      else if ("Box" in item) {
         const [r, radius, color] = item.Box;
         round(r, radius);
         c.fillStyle = rgba(color);

@@ -221,7 +221,7 @@ export class SurfaceManager {
         !matrixEquals(entry.pose, s.place.pose) ||
         !matrixEquals(entry.skyFrame, sky.frame);
 
-      if (!glassDirty) continue;
+      if (!glassDirty || s.plain) continue;
 
       if (!glassStateBound) {
         gl.disable(gl.DEPTH_TEST);
@@ -313,8 +313,10 @@ export class SurfaceManager {
     }
   }
 
-  textureOf(key: string): WebGLTexture | null {
-    return this.entries.get(key)?.glassRt.texture ?? null;
+  /** `plain` is its picture alone. */
+  textureOf({ key, plain }: Surface): WebGLTexture | null {
+    const entry = this.entries.get(key);
+    return (plain ? entry?.inkTex : entry?.glassRt.texture) ?? null;
   }
 
   private disposeEntry(entry: SurfaceEntry): void {

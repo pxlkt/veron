@@ -3327,6 +3327,7 @@ fn a_browser_watches_along() -> Result<()> {
     let start = Instant::now();
     let mut seats = std::collections::BTreeSet::new();
     let (mut came, mut heard, mut muted, mut said) = (None, false, false, false);
+    let mut filmed = false;
     let ended = loop {
         anyhow::ensure!(start.elapsed() < Duration::from_secs(150), "it hangs");
         step(&mut app)?;
@@ -3343,6 +3344,7 @@ fn a_browser_watches_along() -> Result<()> {
             seats.insert(them.seat);
             heard |= link.level(them.id).is_some();
             muted |= them.muted;
+            filmed |= link.others.iter().any(|o| o.body.camera.is_some());
             let people = &app.server.registry.desktop.shell.lobby.people;
             said |= people.iter().any(|p| p.said().split(' ').count() > 5);
         }
@@ -3359,6 +3361,7 @@ fn a_browser_watches_along() -> Result<()> {
     assert!(ended.success());
     assert_eq!(seats.len(), 2, "they stayed in their seat");
     assert!(heard && muted, "heard: {heard}, muted: {muted}");
+    assert!(filmed, "nobody saw their camera");
     assert!(said || !captions, "nothing was written down");
     Ok(())
 }

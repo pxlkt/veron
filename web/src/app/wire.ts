@@ -113,26 +113,30 @@ function bodies(view: DataView): Map<number, Body> {
   }
   return all;
 }
-/** Ours, which has no camera: a browser takes no pictures. */
-export function body({ head, hands, curls, ...rest }: Omit<Body, "camera">): Uint8Array<ArrayBuffer> {
+export function body({ head, hands, curls, camera, ...rest }: Body): Uint8Array<ArrayBuffer> {
   const does = Object.entries(DOES).reduce(
     (bits, [what, bit]) => bits | (rest[what as keyof typeof DOES] ? bit : 0),
     0,
   );
   const parts = [head, ...hands];
   const sizes = parts.map((p, i) => (p ? PART + (i > 0 ? FINGERS : 0) : 0));
-  const view = new DataView(new ArrayBuffer(2 + sizes.reduce((a, b) => a + b, 0)));
+  const all = 2 + sizes.reduce((a, b) => a + b, 0);
+  const view = new DataView(new ArrayBuffer(all + (camera ? PART : 0)));
   view.setUint8(0, BODIES!);
-  view.setUint8(1, parts.reduce((bits, p, i) => bits | (p ? 1 << i : 0), does));
+  view.setUint8(1, parts.reduce((bits, p, i) => bits | (p ? 1 << i : 0), does | (camera ? CAMERA : 0)));
   let at = 2;
-  for (const [i, part] of parts.entries()) {
-    if (!part) continue;
+  const place = (part: Matrix) => {
     for (const v of [1, 2, 3].flatMap((axis) => Pose(part).axis(axis))) {
       view.setFloat32(at, v, true);
       at += 4;
     }
+  };
+  for (const [i, part] of parts.entries()) {
+    if (!part) continue;
+    place(part);
     for (const v of i > 0 ? curls[i - 1]! : []) view.setUint8(at++, Math.round(v * 255));
   }
+  if (camera) place(camera);
   return new Uint8Array(view.buffer);
 }
 /** What we say, on its way to the host. */

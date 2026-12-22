@@ -5,7 +5,7 @@ import type { Ask, What } from "./share.ts";
 import type { Message as Said } from "./talk.ts";
 
 /** Feedback for something the user did, by the name of its sound. */
-export type Cue = "press" | "pickup" | "place" | "open" | "theater-enter" | "theater-exit";
+export type Cue = "press" | "tick" | "pickup" | "place" | "open" | "theater-enter" | "theater-exit";
 export type MediaAction =
   | "previous"
   | "next"

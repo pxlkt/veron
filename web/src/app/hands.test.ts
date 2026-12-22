@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { PAGE_VIEW } from "../contract.ts";
 import { CENTER, type Matrix, type Pair, Pose } from "../ui/geom.ts";
-import { Headset, Page } from "./hands.ts";
+import { Headset, Page, bent } from "./hands.ts";
 
 /** A page this large, and what it is told of. */
 function page([w, h]: Pair) {
@@ -143,4 +143,59 @@ test("controllers come as hands", async () => {
   expect(sample.clicks).toEqual([false, true]);
   expect([sample.taskbar, sample.face]).toEqual([true, false]);
   expect([sample.scroll[0], sample.stick]).toEqual([0.9, 1]);
+});
+test("what else wants the arrows has them, and nobody looks round", () => {
+  const { at, key } = page([1600, 800]);
+  key("keydown", "ArrowRight");
+  key("keydown", "ArrowUp");
+  const { head, sample } = at.read(0.1, false, true);
+  expect(ahead(head!)[0]).toBeCloseTo(0);
+  expect(sample.sticks[1]).toEqual([1, 1]);
+});
+test("a finger is curled as far as its joints are bent", () => {
+  const finger = (turn: number) => {
+    const at: [number, number, number][] = [[0, 0, 0]];
+    for (let i = 0, a = 0; i < 4; i++, a += turn)
+      at.push([0, at[i]![1] - Math.sin(a) * 0.03, at[i]![2] - Math.cos(a) * 0.03]);
+    return bent(at, 3.6);
+  };
+  expect(finger(0)).toBe(0);
+  expect(finger(0.6)).toBeCloseTo(0.5);
+  expect(finger(1.3)).toBe(1);
+});
+test("a bare fist holds on until it opens", async () => {
+  const session = Object.assign(new EventTarget(), {
+    requestReferenceSpace: async () => ({}),
+    inputSources: [] as unknown[],
+  });
+  const at = await Headset.of(session as unknown as XRSession);
+  let turn = 0;
+  /** Where each joint is, by its name, of a hand with its fingers turned so. */
+  const place = (name: string) => {
+    const parts = ["metacarpal", "phalanx-proximal", "phalanx-intermediate", "phalanx-distal", "tip"];
+    const nth = parts.findIndex((p) => name.endsWith(p));
+    let [y, z] = [0, 0];
+    for (let i = 0; i < nth; i++) {
+      y -= Math.sin(i * turn) * 0.03;
+      z -= Math.cos(i * turn) * 0.03;
+    }
+    return { transform: { matrix: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, y, z, 1] } };
+  };
+  session.inputSources = [{ handedness: "right", hand: { get: (name: string) => name }, targetRaySpace: "tip" }];
+  const read = (to: number) => {
+    turn = to;
+    return at.read({
+      getViewerPose: () => null,
+      getPose: (name: string) => place(name),
+      getJointPose: (name: string) => place(name),
+    } as unknown as XRFrame);
+  };
+  const open = read(0);
+  expect(open).toMatchObject({ bare: true, sample: { grips: [false, false] } });
+  expect(open.curls[1]).toEqual([0, 0, 0, 0, 0]);
+  expect(read(1.2).sample.grips).toEqual([false, true]);
+  // Not at the first finger that is a little looser.
+  expect(read(0.8).sample.grips).toEqual([false, true]);
+  expect(read(0.5).sample.grips).toEqual([false, false]);
+  expect(read(0.8).sample.grips).toEqual([false, false]);
 });

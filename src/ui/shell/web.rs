@@ -55,6 +55,11 @@ enum Step {
     Jump,
     /// Where the hands point.
     Point([Option<Matrix>; 2]),
+    /// Both sticks, right and up, and whether the right trigger is held, for the
+    /// drone.
+    Fly([[f32; 2]; 2], bool),
+    /// The right hand points there with its grip held, or not.
+    Grip(Matrix, bool),
     /// We wear an avatar with this wardrobe.
     Wardrobe(Value),
     /// The stick, held up or down for this many steps of 20 ms.
@@ -284,13 +289,14 @@ impl Export {
                     json!({ "rect": g.rect, "radius": g.radius, "action": action })
                 })
                 .collect();
-            let Material::Glass(highlight) = spec.material else {
-                unreachable!()
+            let (highlight, plain) = match spec.material {
+                Material::Glass(highlight) => (highlight, false),
+                _ => (None, true),
             };
             out.push(json!({
                 "key": spec.key, "owner": spec.owner, "pose": spec.pose, "size": spec.size,
                 "scale": spec.scale, "alpha": spec.alpha, "order": spec.order, "solid": spec.solid,
-                "highlight": highlight, "regions": regions, "items": drawing.items,
+                "highlight": highlight, "plain": plain, "regions": regions, "items": drawing.items,
             }))
         }
         let cues: Vec<_> = (d.cues.iter())
@@ -493,6 +499,21 @@ fn play(export: &mut Export, name: &str, steps: Vec<Step>) -> Result<Value> {
                     ..Default::default()
                 };
                 theater::stride(&mut app.server.registry, sample, None);
+            }
+            Fly(sticks, trigger) => {
+                let mut sample = Sample {
+                    sticks: sticks.map(|[right, up]| [right, -up]),
+                    ..Default::default()
+                };
+                sample.clicks[1] = trigger;
+                camera::fly(&mut app.server.registry.desktop, sample);
+            }
+            Grip(ray, grips) => {
+                let r = &mut app.server.registry;
+                r.desktop.frame = surfaces(r);
+                let mut sample = Sample::default();
+                (sample.poses[1], sample.grips[1]) = (Some(ray), grips);
+                route(&Router::default(), r, &sample, [None; 2]);
             }
             Wardrobe(items) => {
                 let closet = &mut app.server.registry.desktop.shell.dressing.closet;
@@ -1398,14 +1419,136 @@ fn cases() -> Vec<(&'static str, Vec<Step>)> {
         Lobby(Some(1), &[("a", 0); 12]),
         At(10410),
         Look(None),
-        Lobby(None, &[]),
-        At(10420),
-        At(10600),
+        // Leaving theater leaves them, so it asks.
+        Press(Btn::Exit),
+        At(10411),
+        At(10500),
         Look(None),
+        At(11200),
+        Hover(Some(Btn::Lobby(lobby::Act::Exit))),
+        At(11300),
+        Look(Some("lobby-leave")),
+        Hover(None),
+        Press(Btn::Lobby(lobby::Act::Stay)),
+        At(11310),
         At(11400),
+        Look(None),
+        At(12400),
+        Lobby(None, &[]),
+        At(12420),
+        At(12600),
+        Look(None),
+        At(13400),
         Look(None),
     ]);
     cases.push(("lobby", steps));
+    // Our camera, in the hand and out of it.
+    let hold = |yaw, rise| Pose::aimed(Pose(HEAD).origin(), yaw, rise);
+    let press = |act| Press(Btn::Camera(act));
+    let mut steps = theater();
+    steps.extend([
+        press(camera::Act::Toggle),
+        At(6010),
+        At(6100),
+        Look(None),
+        At(7000),
+        Look(Some("camera")),
+        Hover(Some(Btn::Camera(camera::Act::Take))),
+        At(7100),
+        Look(None),
+        press(camera::Act::Take),
+        At(7110),
+        At(7200),
+        Look(Some("camera-taken")),
+        Hover(Some(Btn::Camera(camera::Act::Close))),
+        press(camera::Act::Flip),
+        press(camera::Act::Zoom(1)),
+        press(camera::Act::Timer),
+        At(7700),
+        Look(Some("camera-counts")),
+        At(9900),
+        Look(None),
+        Hover(None),
+        press(camera::Act::Timer),
+        press(camera::Act::Zoom(-1)),
+        press(camera::Act::Zoom(-1)),
+        press(camera::Act::Zoom(-1)),
+        Grip(hold(0., 0.), true),
+        At(9910),
+        Look(None),
+    ]);
+    for i in 1..=12 {
+        steps.push(Grip(hold(i as f32 * 0.05, i as f32 * 0.03), true));
+        steps.push(At(9910 + i * 20));
+    }
+    steps.extend([
+        Look(None),
+        Grip(hold(0.6, 0.36), false),
+        At(10160),
+        At(10300),
+        Look(None),
+        press(camera::Act::Drone),
+        At(11000),
+        Look(Some("camera-drone")),
+    ]);
+    for i in 1..=20 {
+        steps.push(Fly([[0.4, 1.], [-0.7, 0.6]], i > 12));
+        steps.push(At(11000 + i * 20));
+    }
+    steps.extend([
+        Look(None),
+        Walk([0., 1.]),
+        At(11500),
+        Look(None),
+        press(camera::Act::Flip),
+        Hover(Some(Btn::Camera(camera::Act::Land))),
+        press(camera::Act::Drone),
+        At(11600),
+        Look(Some("camera-left")),
+        Hover(None),
+        // Its panel has the lasers.
+        Menu,
+        Press(Btn::Open(Panel::Theater)),
+        At(11610),
+        At(12600),
+        Look(Some("camera-behind")),
+        Press(Btn::Open(Panel::Theater)),
+        press(camera::Act::Land),
+        At(12610),
+        Look(None),
+        press(camera::Act::Close),
+        At(12700),
+        Look(None),
+        At(13400),
+        Look(None),
+    ]);
+    cases.push(("camera", steps));
+    // The taskbar and what stands over it, in the hand.
+    const LOW: f32 = -0.47;
+    let mut steps = theater();
+    steps.extend([Grip(hold(0., LOW), true), At(6010), Look(None)]);
+    for i in 1..=30 {
+        let far = i as f32 * 0.03;
+        steps.push(Grip(hold(far, LOW + far * -0.3), true));
+        steps.push(At(6010 + i * 20));
+        if i % 10 == 0 {
+            steps.push(Look(None))
+        }
+    }
+    steps.extend([
+        Grip(hold(0.9, LOW - 0.27), false),
+        At(6650),
+        Look(None),
+        At(7500),
+        Look(None),
+        Press(Btn::Recenter),
+        At(7510),
+        At(7700),
+        Look(None),
+        At(9000),
+        Look(None),
+    ]);
+    cases.push(("held", steps));
     // What we wear.
     let mut steps = theater();
     let dress = |act| Press(Btn::Dress(act));

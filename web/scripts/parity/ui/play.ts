@@ -3,9 +3,10 @@ import tworpian from "../../../../assets/avatars/tworpian/avatar.json";
 import { read } from "../../../src/avatar/folder.ts";
 import { Avatar, PLAIN } from "../../../src/avatar/mod.ts";
 import type { Matrix, Pair } from "../../../src/ui/geom.ts";
-import { IDLE, Router, touch } from "../../../src/ui/mod.ts";
+import { IDLE, Router, type Sample, touch } from "../../../src/ui/mod.ts";
 import { Registry } from "../../../src/ui/registry.ts";
 import type { Message } from "../../../src/ui/shell/services.ts";
+import * as camera from "../../../src/ui/shell/camera.ts";
 import * as shell from "../../../src/ui/shell/mod.ts";
 import * as share from "../../../src/ui/shell/share.ts";
 import { NOBODY } from "../../../src/ui/shell/tags.ts";
@@ -24,6 +25,8 @@ type Step =
   | "Tap"
   | "Jump"
   | { Point: [Matrix | null, Matrix | null] }
+  | { Fly: [[Pair, Pair], boolean] }
+  | { Grip: [Matrix, boolean] }
   | { Wardrobe: unknown }
   | { Stick: Pair }
   | { Open: [string, string, Pair] }
@@ -91,7 +94,15 @@ export function* play(
     else if ("Run" in step)
       theater.stride(d, { ...IDLE, sticks: [step.Run, [0, 0]], run: true }, false);
     else if ("Point" in step) theater.stride(d, { ...IDLE, poses: step.Point }, false);
-    else if ("Wardrobe" in step) {
+    else if ("Fly" in step) {
+      const [sticks, trigger] = step.Fly;
+      camera.fly(d, { ...IDLE, sticks, clicks: [false, trigger] });
+    } else if ("Grip" in step) {
+      const [ray, grips] = step.Grip;
+      d.frame = shell.surfaces(r);
+      const sample: Sample = { ...IDLE, poses: [null, ray], grips: [false, grips] };
+      shell.route(new Router(), r, sample, [Infinity, Infinity]);
+    } else if ("Wardrobe" in step) {
       const { closet } = d.shell.dressing;
       const wardrobe = step.Wardrobe;
       const folder = read(JSON.stringify({ ...tworpian, name: "Fox", wardrobe }));
@@ -146,7 +157,7 @@ function look(r: Registry, rust: Look): Look {
       opacity,
       order,
     })),
-    surfaces: frame.map(({ revision: _, draw: _draw, ...spec }) => spec),
+    surfaces: frame.map(({ revision: _, draw: _draw, plain = false, ...spec }) => ({ ...spec, plain })),
     touches: rust.touches.map(({ ray }: Look) => {
       const met = touch(frame, ray);
       return met && { key: met.spec.key, distance: met.distance, action: met.action };

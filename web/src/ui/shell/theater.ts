@@ -55,10 +55,11 @@ import {
   UNIT,
   WHITE,
 } from "./canvas.ts";
+import * as camera from "./camera.ts";
 import * as control from "./control.ts";
 import * as dressing from "./dressing.ts";
 import * as lobby from "./lobby.ts";
-import { type Btn, aside, stance } from "./mod.ts";
+import { type Btn, type Shell, aside, stance } from "./mod.ts";
 import type { Cinema } from "./services.ts";
 import type { Body } from "./tags.ts";
 import * as tags from "./tags.ts";
@@ -579,7 +580,13 @@ export function stride(d: Desktop, sample: Sample, over: boolean): Sample {
   const { theater: t, open } = d.shell;
   t.points = sample.poses;
   // An open panel keeps the laser from what is behind it.
-  const busy = open === "Activity" || open === "Dressing" || (over && !d.shell.holds());
+  const busy =
+    open === "Activity" ||
+    open === "Dressing" ||
+    (over && !d.shell.holds()) ||
+    sample.grips.includes(true) ||
+    // It has the sticks even while something else borrows them.
+    d.shell.camera.flies();
   const [left, right] = sample.sticks;
   t.push = [0, 0];
   t.runs = sample.run && t.roams();
@@ -1082,12 +1089,20 @@ export function draw(r: Registry, a: number): Spec {
     if (room) ticket(c, t, m);
     else c.line([14, 11, 170, 16], "Screen", 11.5, "Dim");
     volume(c, t, [INSET, BOTTOM, INNER, 32]);
-  } else if (t.side === "Scenes") picker(c, t, room);
+    corner(c, s);
+  } else if (t.side === "Scenes") {
+    picker(c, t, room);
+    corner(c, s);
+  }
   else if (room) ticket(c, t, m);
   else screen(c, t, d.now);
   lobby.draw(c, m, LOBBY);
   dressing.card(c, s.dressing, left);
   return c.finish("theater", pose, a);
+}
+/** The camera, in the corner of the picker. */
+function corner(c: Canvas, s: Shell): void {
+  camera.button(c, s.camera, [PICKER - INSET - 34, 5, 34, 27]);
 }
 /** What the picker has given way to, and the way back to it. */
 function heading(c: Canvas, title: string): void {

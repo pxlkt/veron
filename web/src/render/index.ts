@@ -1,5 +1,5 @@
 //! Veron's WebGL2 / WebXR renderer.
-import { type Frame, type Matrix, PAGE_VIEW, type Placement, type Renderer, type Surface, type World } from "../contract.ts";
+import { type Finder, type Frame, type Matrix, PAGE_VIEW, type Placement, type Renderer, type Surface, type World } from "../contract.ts";
 import {
   drainedFrag,
   eyeFrag,
@@ -13,8 +13,11 @@ import {
   type EyeTarget,
   FULLSCREEN_VERT,
   createEyeTarget,
+  type RenderTarget2D,
+  createRenderTarget2D,
   createTexture2D,
   disposeEyeTarget,
+  disposeRenderTarget2D,
   linkProgram,
   queryCaps,
 } from "./gl.ts";
@@ -90,8 +93,9 @@ interface SheetUniforms {
 
 interface SortSlot {
   surface: Surface | null;
-  /** A place where the picture of us is. */
-  reflection: { place: Placement; alpha: number } | null;
+  /** A place where a picture of the renderer's own is: of us, or what the camera
+   *  sees. */
+  picture: { place: Placement; alpha: number; tex: WebGLTexture } | null;
   isScreen: boolean;
   dist: number;
   order: number;
@@ -99,13 +103,17 @@ interface SortSlot {
 
 const emptySlot = (): SortSlot => ({
   surface: null,
-  reflection: null,
+  picture: null,
   isScreen: false,
   dist: 0,
   order: 0,
 });
 
 const SHEET_STRIP_VERTS = 66;
+/** The picture on the camera's window is this large, and new so many times a
+ *  second. */
+const FINDER = [640, 360] as const;
+const FINDS = 30;
 
 export function createRenderer(canvas: HTMLCanvasElement): VeronRenderer {
   const ctx = canvas.getContext("webgl2", {
@@ -198,6 +206,8 @@ export function createRenderer(canvas: HTMLCanvasElement): VeronRenderer {
   let stereoSamples = 0;
   // What an eye is drawn to first while color drains from it.
   let drainTarget: EyeTarget | null = null;
+  // What the camera sees, how that is drawn, and when it last was.
+  let found: { target: EyeTarget; picture: RenderTarget2D; at: number } | null = null;
 
   // Pre-allocated scratch buffers (zero per-frame allocations).
   const scratchClip = new Float32Array(16);
@@ -434,7 +444,7 @@ export function createRenderer(canvas: HTMLCanvasElement): VeronRenderer {
       if (!screenInRoom && hasDrawScreen) {
         const slot = sortSlots[slotCount++]!;
         slot.surface = null;
-        slot.reflection = null;
+        slot.picture = null;
         slot.isScreen = true;
         slot.dist = distToOrigin(screen!.place.pose, eyeX, eyeY, eyeZ);
         slot.order = 2;
@@ -446,16 +456,19 @@ export function createRenderer(canvas: HTMLCanvasElement): VeronRenderer {
         if (s.alpha <= 0 || (s.word && drainedBy(frame) > 0)) continue;
         const slot = (sortSlots[slotCount++] ??= emptySlot());
         slot.surface = s;
-        slot.reflection = null;
+        slot.picture = null;
         slot.isScreen = false;
         slot.dist = distToOrigin(s.place.pose, eyeX, eyeY, eyeZ);
         slot.order = 6 + s.order;
       }
-      for (const at of figures.reflection() ? (frame.mirror?.places ?? []) : []) {
+      const [us, seen, { finder }] = [figures.reflection(), found?.picture.texture, frame];
+      const pictures = us ? (frame.mirror?.places ?? []).map((v) => ({ ...v, tex: us })) : [];
+      if (finder && seen) pictures.push({ ...finder, tex: seen });
+      for (const at of pictures) {
         if (at.alpha <= 0) continue;
         const slot = (sortSlots[slotCount++] ??= emptySlot());
         slot.surface = null;
-        slot.reflection = at;
+        slot.picture = at;
         slot.isScreen = false;
         slot.dist = distToOrigin(at.place.pose, eyeX, eyeY, eyeZ);
         slot.order = 6;
@@ -518,12 +531,11 @@ export function createRenderer(canvas: HTMLCanvasElement): VeronRenderer {
                 !simpleOverlay,
               );
             }
-          } else if (slot.reflection) {
-            const { place, alpha } = slot.reflection;
-            const tex = figures.reflection()!;
+          } else if (slot.picture) {
+            const { place, alpha, tex } = slot.picture;
             drawSheet(viewPose, fov, place, alpha, 0, STEP * slot.order, tex, !simpleOverlay);
           } else if (slot.surface) {
-            const tex = surfaces.textureOf(slot.surface.key);
+            const tex = surfaces.textureOf(slot.surface);
             if (tex) {
               drawSheet(
                 viewPose,
@@ -622,7 +634,7 @@ export function createRenderer(canvas: HTMLCanvasElement): VeronRenderer {
     gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
     gl.useProgram(sheetProg);
     for (const s of frame.surfaces) {
-      const tex = s.word && s.alpha > 0 && surfaces.textureOf(s.key);
+      const tex = s.word && s.alpha > 0 && surfaces.textureOf(s);
       if (tex) drawSheet(pose, fov, s.place, s.alpha, 0, 0, tex, false);
     }
     gl.depthMask(true);
@@ -641,8 +653,11 @@ export function createRenderer(canvas: HTMLCanvasElement): VeronRenderer {
       if (!halls.asked(room.world)) halls.prepare(room.world).catch(console.error);
       halls.update(frame.sky, nowMs, forceBackdrop);
     }
-    const { people = [], own, controllers, mirror } = frame;
-    figures.prepare([...people, own, controllers, mirror?.person].filter((p) => !!p));
+    const { people = [], own, controllers, mirror, finder } = frame;
+    // The camera sees the others too, and us whole.
+    const filmed = (finder?.people ?? []).filter((p) => !people.some((o) => o.worn === p.worn));
+    const all = [...people, own, controllers, mirror?.person, ...filmed];
+    figures.prepare(all.filter((p) => !!p));
     figures.reflect(mirror);
     backdrop.updateFilm(frame.screen, nowMs, forceBackdrop);
     if (room?.world === "Lake") {
@@ -659,6 +674,70 @@ export function createRenderer(canvas: HTMLCanvasElement): VeronRenderer {
       backdrop.updatePanorama(frame.sky, nowMs, forceBackdrop);
       surfaces.update(frame.surfaces, frame.sky, frame.screen, backdrop, forceBackdrop);
     }
+    find(frame, nowMs);
+  }
+
+  /** `drawEye` into a target of its own: the room, the film and people alone. It
+   *  is left in what the target resolves to, the bottom first. */
+  function drawFilmed(frame: Frame, { view, people, shade }: Finder, target: EyeTarget): void {
+    const { width, height, msaaFbo, resolveFbo } = target;
+    const sky = { ...frame.sky, shade };
+    const filmed: Frame = { sky, screen: frame.screen, surfaces: [], beams: [], people };
+    if (drainedBy(filmed) > 0) {
+      drawDrained(filmed, view.pose, view.fov, resolveFbo, [0, 0, width, height], false);
+      return;
+    }
+    gl.bindFramebuffer(gl.FRAMEBUFFER, msaaFbo);
+    drawEye(filmed, view.pose, view.fov, 0, 0, width, height, false, false, true);
+    gl.invalidateFramebuffer(gl.FRAMEBUFFER, invDepthArr);
+    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, msaaFbo);
+    gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, resolveFbo);
+    const all = [0, 0, width, height] as const;
+    gl.blitFramebuffer(...all, ...all, gl.COLOR_BUFFER_BIT, gl.NEAREST);
+  }
+  /** What the camera sees now, on its window: drawn at most `FINDS` times a
+   *  second. */
+  function find(frame: Frame, now: number): void {
+    const { finder } = frame;
+    if (!finder) {
+      if (found) {
+        disposeEyeTarget(gl, found.target);
+        disposeRenderTarget2D(gl, found.picture);
+      }
+      found = null;
+      return;
+    }
+    const [w, h] = FINDER;
+    found ??= {
+      target: createEyeTarget(gl, w, h, pageSamples, eyeDepthFormat),
+      picture: createRenderTarget2D(gl, w, h),
+      at: -Infinity,
+    };
+    // A frame that comes a little early is not left out for that.
+    if (now - found.at < 800 / FINDS) return;
+    found.at = now;
+    drawFilmed(frame, finder, found.target);
+    // Pictures are kept with their top first.
+    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, found.target.resolveFbo);
+    gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, found.picture.fbo);
+    gl.blitFramebuffer(0, 0, w, h, 0, h, w, 0, gl.COLOR_BUFFER_BIT, gl.NEAREST);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  }
+  function film(frame: Frame, finder: Finder, [w, h]: [number, number]): OffscreenCanvas {
+    const target = createEyeTarget(gl, w, h, pageSamples, eyeDepthFormat);
+    drawFilmed(frame, finder, target);
+    const rows = new Uint8Array(w * h * 4);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, target.resolveFbo);
+    gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, rows);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    disposeEyeTarget(gl, target);
+    const image = new ImageData(w, h);
+    for (let y = 0; y < h; y++)
+      image.data.set(rows.subarray((h - 1 - y) * w * 4, (h - y) * w * 4), y * w * 4);
+    for (let i = 3; i < image.data.length; i += 4) image.data[i] = 255;
+    const canvas = new OffscreenCanvas(w, h);
+    canvas.getContext("2d")!.putImageData(image, 0, 0);
+    return canvas;
   }
 
   let lastXrFrameRef: Frame | null = null;
@@ -832,6 +911,7 @@ export function createRenderer(canvas: HTMLCanvasElement): VeronRenderer {
       canvas.width = pw;
       canvas.height = ph;
     },
+    film,
     photograph(person, view, size) {
       return figures.photograph(person, view, size);
     },
@@ -855,6 +935,10 @@ export function createRenderer(canvas: HTMLCanvasElement): VeronRenderer {
       if (pageTarget) disposeEyeTarget(gl, pageTarget);
       if (stereoTarget) disposeEyeTarget(gl, stereoTarget);
       if (drainTarget) disposeEyeTarget(gl, drainTarget);
+      if (found) {
+        disposeEyeTarget(gl, found.target);
+        disposeRenderTarget2D(gl, found.picture);
+      }
       gl.deleteProgram(drainProg);
       gl.deleteProgram(eyeProg);
       gl.deleteProgram(sheetProg);

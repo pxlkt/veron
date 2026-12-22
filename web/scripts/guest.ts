@@ -33,6 +33,8 @@ const browser = await browse(address, [
 ]);
 /** Where the page has the button for the microphone, with their menu open. */
 const MIC = [0.466, 0.641] as const;
+/** And the one for the camera. */
+const CAMERA = [0.373, 0.237] as const;
 const until = async (what: string, script: string) => {
   for (let i = 0; i < 300; i++) {
     if (await browser.run<boolean>(script)) return;
@@ -154,6 +156,12 @@ try {
   await key("KeyS", 1500);
   await Bun.sleep(300);
   await shot("web-walked");
+  // Out until the end, for the host to see.
+  await key("KeyX", 100);
+  await Bun.sleep(1200);
+  await press(...CAMERA);
+  await Bun.sleep(1500);
+  await shot("web-camera");
   await until("over", `!document.querySelector("#join").hidden`);
   await shot("web-over");
 } finally {

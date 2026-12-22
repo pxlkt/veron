@@ -550,29 +550,15 @@ pub fn extras(d: &Desktop) -> Vec<Spec> {
     let close = Btn::Camera(Act::Close);
     let lit = chrome::step(d.highlights.amount(Lit::Shell(close), now));
     let size = SIZE.map(|v| v * UNIT);
-    let region = |rect, radius, act| Region {
-        rect,
-        radius,
-        action: Action::Shell(Btn::Camera(act)),
-    };
-    let (rect, radius) = chrome::close_button();
-    let mut pill = Spec {
-        material: Material::Plain,
-        key: PILL.into(),
-        owner: None,
-        pose: chrome::pill_pose(stood(d), size),
-        size: chrome::pill_size(size[0]),
-        scale: 1.,
-        order: ZOrder::Shell,
-        alpha,
-        regions: vec![
-            region([0., 0., 1., 1.], 0.5, Act::Body),
-            region(rect, radius, Act::Close),
-        ],
-        solid: false,
-        revision: Some(format!("{lit}")),
-        draw: Box::new(move |t, _| t.upload(&chrome::lone_pill(t.size, TITLE, lit)?)),
-    };
+    let [w, h] = chrome::pill_size(size[0]).map(|v| v / UNIT);
+    let mut c = Canvas::new(w, h);
+    c.lone([0., 0., w, h], TITLE, lit);
+    c.hit([0., 0., w, h], h / 2., Btn::Camera(Act::Body));
+    let ([x, y, wide, high], radius) = chrome::close_button();
+    c.hit([x * w, y * h, wide * w, high * h], radius * h, close);
+    let mut pill = c.finish(PILL, chrome::pill_pose(stood(d), size), alpha);
+    pill.material = Material::Plain;
+    pill.solid = false;
     settle(d, &mut pill);
     out.push(pill);
     out

@@ -3,7 +3,7 @@
 import { type Curls, RELAXED } from "../avatar/figure.ts";
 import { PAGE_VIEW, type Row } from "../contract.ts";
 import haptics from "../../../assets/haptics.json";
-import { CENTER, type Matrix, PI, type Pair, type Point, Pose, clamp } from "../ui/geom.ts";
+import { CENTER, type Matrix, PI, type Pair, type Point, Pose, clamp, cross, dot } from "../ui/geom.ts";
 import { IDLE, type Sample, scrolls } from "../ui/mod.ts";
 import { SPEED } from "../ui/walk.ts";
 import type { Cue } from "../ui/shell/services.ts";
@@ -33,7 +33,7 @@ const STEPS: Record<string, Pair> = {
 };
 /** What is done on a gamepad, by the places of its buttons in the browser's
  *  list: those of a face are where veron's controllers have them. */
-const PAD = { jump: 0, back: 1, taskbar: 2, face: 3, start: 9, run: 10 } as const;
+const PAD = { jump: 0, back: 1, taskbar: 2, face: 3, start: 9, run: 10, tilt: 7 } as const;
 /** Radians a second that its right stick turns the head by, round and up. */
 const TURNS: Pair = [2.8, 1.9];
 /** Sticks that are pushed less than this rest. */
@@ -68,6 +68,10 @@ export interface Hands {
   sample: Sample;
   /** How far each hand's fingers are curled, from the thumb on. */
   curls: Curls;
+  /** Where the hands themselves are, on a controller or as one would be held. */
+  hands: Sample["poses"];
+  /** They hold no controllers: the headset sees their hands. */
+  bare: boolean;
 }
 /** At `at`, turned round by `yaw` and up by `pitch`. */
 function looking(at: Point, yaw: number, pitch: number): Matrix {
@@ -118,6 +122,8 @@ export class Page {
   private mouse = matchMedia("(pointer: fine)").matches;
   /** Pixels the wheel has gone across and down, until they are taken. */
   private rolled: Pair = [0, 0];
+  /** And a press that is the interface's. */
+  private pulled: Pair = [0, 0];
   constructor(private canvas: HTMLCanvasElement) {
     const at = (e: PointerEvent) => {
       if (this.locked()) {
@@ -126,9 +132,12 @@ export class Page {
       }
       const [x, y] = this.pointer ?? [e.clientX, e.clientY];
       this.pointer = [e.clientX, e.clientY];
-      if (!this.from || this.still) return;
+      if (!this.from) return;
       this.dragged ||= Math.hypot(e.clientX - this.from[0], e.clientY - this.from[1]) > STILL;
-      if (this.dragged) this.turn(((e.clientX - x) * DRAG) / canvas.clientHeight, ((e.clientY - y) * DRAG) / canvas.clientHeight);
+      if (!this.dragged) return;
+      const by: Pair = [e.clientX - x, e.clientY - y];
+      if (this.still) this.pulled = [this.pulled[0] + by[0], this.pulled[1] + by[1]];
+      else this.turn(...(by.map((v) => (v * DRAG) / canvas.clientHeight) as Pair));
     };
     canvas.addEventListener("pointermove", at);
     canvas.addEventListener("pointerdown", (e) => {
@@ -181,6 +190,11 @@ export class Page {
     this.rolled = [0, 0];
     return rolled;
   }
+  pull(): Pair {
+    const { pulled } = this;
+    this.pulled = [0, 0];
+    return pulled;
+  }
   /** As if this key was pressed. */
   tap(key: string): void {
     this.taps.add(key);
@@ -190,17 +204,21 @@ export class Page {
     [this.yaw, this.pitch, this.down] = [0, 0, false];
     this.held.clear();
   }
-  /** What they do, `dt` seconds on, with the `menu` open or not. */
-  read(dt: number, menu: boolean): Hands {
+  /** What they do, `dt` seconds on, with the `menu` open or not. The arrows and
+   *  the right stick are `taken` by something else than looking round. */
+  read(dt: number, menu: boolean, taken = false): Hands {
+    const arrows: Pair = [0, 0];
     for (const [key, [round, up]] of Object.entries(KEYS)) {
       if (!this.held.has(key)) continue;
-      this.turn(round * LOOK * dt, up * LOOK * dt);
+      if (!taken) this.turn(round * LOOK * dt, up * LOOK * dt);
+      else [arrows[0], arrows[1]] = [arrows[0] - round, arrows[1] + up];
     }
     const held = (key: string) => this.held.has(key) || this.taps.has(key);
     const on = pad();
     // Gently pushed it aims, and all the way it turns round.
     const [round, up] = on.look.map((v) => v * Math.abs(v)) as Pair;
-    this.turn(-round * TURNS[0] * dt, up * TURNS[1] * dt);
+    if (!taken) this.turn(-round * TURNS[0] * dt, up * TURNS[1] * dt);
+    const right = taken ? arrows.map((v, i) => clamp(v + on.look[i]!, -1, 1)) : [0, 0];
     const taskbar = held("KeyX") || on.held("taskbar") || on.held("start") || (menu && on.held("back"));
     const face = held("KeyY") || on.held("face");
     this.taps.clear();
@@ -208,15 +226,20 @@ export class Page {
     return {
       head,
       curls: [RELAXED, RELAXED],
+      hands: [null, null],
+      bare: false,
       sample: {
         ...IDLE,
         poses: [null, this.locked() ? head : this.pointer && this.through(head, this.pointer)],
         clicks: [false, this.down],
-        sticks: [this.walk(on.walk), [0, 0]],
+        sticks: [this.walk(on.walk), right as Pair],
+        // The keys that walk scroll nothing.
+        scroll: right as Pair,
+        stick: right.some(Boolean) ? 1 : null,
         taskbar,
         face,
         jump: held("Space") || on.held("jump"),
-        run: held("ShiftLeft") || held("ShiftRight") || on.held("run"),
+        run: held("ShiftLeft") || held("ShiftRight") || on.held("run") || (taken && on.held("tilt")),
       },
     };
   }
@@ -246,6 +269,7 @@ const LEFT = 0;
 const RIGHT = 1;
 const handOf = (source: XRInputSource): number => (source.handedness === "left" ? LEFT : RIGHT);
 /** The buttons of a controller, by their places in WebXR's list. */
+const GRIP = 1;
 const STICK = 3;
 const LOWER = 4;
 const UPPER = 5;
@@ -262,7 +286,36 @@ function curled(buttons: readonly GamepadButton[]): number[] {
   const rest = pull(grip);
   return [THUMB[thumb.some((b) => b?.touched) ? 0 : 1], index, rest, rest, rest];
 }
+/** A hand's joints from the wrist to the tip of each finger, by WebXR's names. */
+const FINGERS = ["thumb", "index-finger", "middle-finger", "ring-finger", "pinky-finger"];
+const chain = (finger: string): XRHandJoint[] => {
+  const middle = finger === "thumb" ? [] : ["phalanx-intermediate"];
+  return ["metacarpal", "phalanx-proximal", ...middle, "phalanx-distal", "tip"].map(
+    (part) => `${finger}-${part}` as XRHandJoint,
+  );
+};
+const CHAINS = FINGERS.map(chain);
+/** So far the joints of a thumb and of a finger bend together when they are all
+ *  the way round, in radians. */
+const BENDS: Pair = [1.4, 3.8];
+/** How far a finger with these joints is curled. */
+export function bent(joints: Point[], most: number): number {
+  const bones = joints.slice(1).map((to, i) => to.map((v, k) => v - joints[i]![k]!) as Point);
+  const angle = (a: Point, b: Point) => Math.atan2(Math.hypot(...cross(a, b)), dot(a, b));
+  const all = bones.slice(1).reduce((sum, bone, i) => sum + angle(bones[i]!, bone), 0);
+  return clamp(all / most, 0, 1);
+}
+/** A fist holds on to things: every finger but the thumb is curled this far, and
+ *  until one is less than the other. */
+const FIST = [0.75, 0.55] as const;
+/** A controller would be held like this in a hand whose first finger begins at
+ *  `m`: its top is where the thumb is. */
+function gripped([a, b, c]: Matrix, hand: number): Matrix {
+  const side = hand === LEFT ? -1 : 1;
+  return [a, b, c].map(([x, y, z, at]) => [side * y, -side * x, z, at]) as Matrix;
+}
 export class Headset {
+  private fists: [boolean, boolean] = [false, false];
   private down: [boolean, boolean] = [false, false];
   private constructor(
     readonly session: XRSession,
@@ -283,15 +336,36 @@ export class Headset {
       ...IDLE,
       poses: [null, null],
       clicks: [...this.down],
+      grips: [false, false],
       sticks: [[0, 0], [0, 0]],
     };
     const curls: Curls = [RELAXED, RELAXED];
+    const hands: Sample["poses"] = [null, null];
+    let bare = false;
+    const joint = (at?: XRJointSpace) => {
+      const pose = at && frame.getJointPose?.(at, this.space);
+      return pose ? rows(pose) : null;
+    };
     for (const source of this.session.inputSources) {
       const hand = handOf(source);
       const pose = frame.getPose(source.targetRaySpace, this.space);
-      if (pose) sample.poses[hand] = rows(pose);
+      if (pose) sample.poses[hand] = hands[hand] = rows(pose);
+      if (source.hand) {
+        bare = true;
+        const all = CHAINS.map((chain) => chain.map((name) => joint(source.hand!.get(name))));
+        const first = all[1]![1];
+        hands[hand] = first ? gripped(first, hand) : null;
+        if (all.flat().some((at) => !at)) continue;
+        const fingers = all.map((c, i) => bent(c.map((m) => Pose(m!).origin()), BENDS[i ? 1 : 0]));
+        curls[hand] = fingers;
+        const least = Math.min(...fingers.slice(1));
+        this.fists[hand] = least > FIST[this.fists[hand] ? 1 : 0] && !this.down[hand];
+        sample.grips[hand] = this.fists[hand]!;
+        continue;
+      }
       const { axes = [], buttons = [] } = source.gamepad ?? {};
       if (buttons.length) curls[hand] = curled(buttons);
+      sample.grips[hand] = buttons[GRIP]?.pressed ?? false;
       if (hand === LEFT) {
         sample.taskbar = buttons[LOWER]?.pressed ?? false;
         sample.face = buttons[UPPER]?.pressed ?? false;
@@ -299,7 +373,7 @@ export class Headset {
       } else sample.jump = buttons[LOWER]?.pressed ?? false;
       sample.sticks[hand] = [axes[2] ?? 0, -(axes[3] ?? 0)];
     }
-    return { head: viewer ? rows(viewer) : null, sample: scrolls(sample), curls };
+    return { head: viewer ? rows(viewer) : null, sample: scrolls(sample), curls, hands, bare };
   }
   feel(cue: Cue, hand: number): void {
     const source = [...this.session.inputSources].find((v) => handOf(v) === hand);

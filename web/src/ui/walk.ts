@@ -54,7 +54,8 @@ const holds = ({ area: [a, b], round }: Floor, [x, z]: Pair): boolean =>
   a[1] <= z &&
   z <= b[1] &&
   (!round || Math.hypot(x - round[0][0], z - round[0][1]) <= round[1]);
-const floorAt = (ground: Ground, at: Pair): number => under(ground, at) ?? ground.floors[0]!.height;
+/** The floor there, or the first one's height over water. */
+export const floorAt = (ground: Ground, at: Pair): number => under(ground, at) ?? ground.floors[0]!.height;
 /** The floor there, unless there is only water. */
 export function under({ floors, water }: Ground, at: Pair): number | null {
   const floor = floors.findLast((f) => holds(f, at));

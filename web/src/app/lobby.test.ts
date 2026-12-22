@@ -9,6 +9,7 @@ const near = (a: Point, b: Point) => a.forEach((v, i) => expect(v).toBeCloseTo(b
 test("a body comes back as it was sent", () => {
   const head = aimed([0.1, 1.2, -0.3], 0.7, -0.2);
   const right = aimed([0.3, 0.9, -0.5], -1.1, 0.4);
+  const camera = aimed([1, 0.4, -2], 2, -0.3);
   const sent = body({
     ...NOBODY,
     head,
@@ -16,13 +17,14 @@ test("a body comes back as it was sent", () => {
     curls: [RELAXED, [0, 0.2, 0.4, 0.6, 1]],
     stands: true,
     jumps: true,
+    camera,
   });
   // The host puts whose it is before it.
   const relayed = new Uint8Array([4, 7, 1, ...sent.subarray(1), 9, 0, 0]);
   const media = read(relayed.buffer);
   if (!media || !("bodies" in media)) throw new Error("no bodies");
   const them = media.bodies.get(263)!;
-  for (const [a, b] of [[them.head, head], [them.hands[1], right]] as [Matrix, Matrix][])
+  for (const [a, b] of [[them.head, head], [them.hands[1], right], [them.camera, camera]] as [Matrix, Matrix][])
     for (const axis of [0, 1, 2, 3]) near(Pose(a).axis(axis), Pose(b).axis(axis));
   expect(them.hands[0]).toBeNull();
   expect(them.curls).toEqual([RELAXED, [0, 0.2, 0.4, 0.6, 1]]);

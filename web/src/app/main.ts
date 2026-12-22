@@ -15,6 +15,8 @@ import { Router, type Sample, prepare, touch } from "../ui/mod.ts";
 import * as pango from "../ui/pango.ts";
 import { Registry, placement } from "../ui/registry.ts";
 import * as dressing from "../ui/shell/dressing.ts";
+import { finder } from "../ui/shell/camera.ts";
+import * as grab from "../ui/shell/grab.ts";
 import { body, people } from "../ui/shell/lobby.ts";
 import * as shell from "../ui/shell/mod.ts";
 import * as theater from "../ui/shell/theater.ts";
@@ -22,6 +24,7 @@ import { APP, Clip, type Film, Pattern, act, player } from "./film.ts";
 import { type Hands, Headset, Page, Steps } from "./hands.ts";
 import { Lobby } from "./lobby.ts";
 import { Stream } from "./stream.ts";
+import * as wardrobe from "./wardrobe.ts";
 import { ABOUT, type About, codeIn, link } from "./wire.ts";
 import "./style.css";
 
@@ -34,6 +37,10 @@ const VOLUME = "volume";
 const LONGEST = 0.1;
 /** Radians that each pixel of the wheel turns us by in the Dressing Room. */
 const ROLL = 0.005;
+/** Meters that each takes the camera nearer by while it is held. */
+const PULL = 0.001;
+/** Photos are this large. */
+const PHOTO: Pair = [2560, 1440];
 
 const find = <T extends Element>(what: string) => document.querySelector<T>(what)!;
 const canvas = find<HTMLCanvasElement>("canvas");
@@ -62,6 +69,8 @@ const router = new Router();
 const page = new Page(canvas);
 const steps = new Steps();
 const clock = new Clock();
+/** They are who they were the last time. */
+const recalled = wardrobe.recall(s.dressing.closet);
 /** The mouse is the room's while nothing on the page wants it. */
 let aims = false;
 let film: Film | null = null;
@@ -76,8 +85,6 @@ let headset: Headset | null = null;
 /** The view is another than it was, so the world comes round to it. */
 let moved = false;
 let last = 0;
-/** Where their controllers are. */
-let held: Sample["poses"] = [null, null];
 /** What was last told of the film. */
 let known = "";
 
@@ -211,29 +218,57 @@ function tell(): void {
 }
 /** The wheel: down the Dressing Room's list, or us round. */
 function roll([x, y]: Pair): void {
+  if (y) grab.push(d, -y * PULL);
   if (s.open !== "Dressing") return;
   if (y) s.dressing.down(d.now, y);
   if (x) s.dressing.turn(x * ROLL);
 }
+/** A finger or the mouse, across a panel: along with its list, or round with who
+ *  is in the mirror. */
+function drag([x, y]: Pair): void {
+  if (s.open !== "Dressing") return;
+  const [wide, high] = shell.PAGE;
+  const scale = Math.max(wide / innerWidth, high / innerHeight);
+  if (Math.abs(y) > Math.abs(x)) s.dressing.down(d.now, -y * scale);
+  else if (x) s.dressing.turn(x * ROLL);
+}
+/** Hands without controllers have no X: the left one pinches where there is
+ *  nothing instead, while there is nothing to press. */
+let called = false;
+function calls(sample: Sample, before: Sample): Sample {
+  const [ray] = sample.poses;
+  const [pinch, was] = [sample.clicks[0], before.clicks[0] || called];
+  const free = s.theater.watching() && s.open === null && ray && !touch(d.frame, ray);
+  const now = pinch && !was && free;
+  called = pinch && (called || !!now);
+  if (!called) return sample;
+  return { ...sample, taskbar: !!now, clicks: [false, sample.clicks[1]] };
+}
 /** Have the mouse turn the head in theater, but not while there is something to
  *  press. */
 function aim(): void {
-  const now = headset === null && s.theater.watching() && s.open === null && s.theater.prompt === null;
+  // The camera's buttons want a pointer.
+  const free = s.open === null && s.theater.prompt === null && !s.camera.open();
+  const now = headset === null && s.theater.watching() && free;
   if (now === aims) return;
   aims = now;
   if (now) page.lock();
   else page.free();
 }
-function step(time: number, since: number, { head, sample, curls }: Hands): void {
+function step(time: number, since: number, { head, sample, curls, hands, bare }: Hands): void {
   if (head) s.head = head;
+  [s.hands, s.curls, s.bare] = [hands, curls, bare];
+  s.dragged = page.dragged;
   s.page = headset ? null : innerWidth / innerHeight;
   if (moved && head) {
     moved = false;
     shell.click(r, "Recenter");
   }
   const before = router.last;
+  if (bare) sample = calls(sample, before);
   router.deliver(r, sample);
   roll(page.wheel());
+  drag(page.pull());
   press(sample, before);
   tell();
   if (lobby?.room) attend(lobby.room, time / 1000);
@@ -241,8 +276,7 @@ function step(time: number, since: number, { head, sample, curls }: Hands): void
   // They left by the theater's own button.
   if (lobby && !s.theater.active()) lobby.leave();
   obey();
-  held = headset ? sample.poses : [null, null];
-  const own = body(d, held, curls);
+  const own = body(d);
   s.me.update(d, own, since);
   lobby?.update(time, own);
   prepare(r);
@@ -276,8 +310,9 @@ function frame(): Frame {
     // On the page they would start in the eye.
     people: people(d),
     own: s.me.person(d),
-    controllers: s.me.held(d, held),
+    controllers: s.me.held(d, s.hands),
     mirror: dressing.mirror(d),
+    finder: finder(d),
     beams: headset ? d.beams.flatMap((b) => (b ? [{ ray: b[0], length: b[1] }] : [])) : [],
   };
 }
@@ -288,17 +323,36 @@ function tick(time: number, xr?: XRFrame): void {
   else requestAnimationFrame(tick);
   const dt = Math.min((time - last) / 1000, LONGEST);
   last = time;
-  const hands = headset && xr ? headset.read(xr) : page.read(dt, s.theater.menu);
+  // What the sticks and the arrows are for now, if not to look round.
+  const taken = s.open === "Dressing" || (s.camera.flies() && !s.holds());
+  const hands = headset && xr ? headset.read(xr) : page.read(dt, s.theater.menu, taken);
   step(time, dt, hands);
   const { walk } = s.theater.seat[0];
   const speed = walk && !walk.jumps() && !s.theater.menu ? walk.speed() : 0;
   // Only the picture moves with it, not they themselves.
-  renderer.render(frame(), headset ? s.head! : steps.move(s.head!, speed, dt));
+  const seen = frame();
+  renderer.render(seen, headset ? s.head! : steps.move(s.head!, speed, dt));
+  if (!s.camera.request) return;
+  s.camera.request = false;
+  if (seen.finder) void keep(renderer.film(seen, seen.finder, PHOTO)).catch(console.error);
+}
+/** A photo goes where downloads do, and to the clipboard if that may be. */
+async function keep(photo: OffscreenCanvas): Promise<void> {
+  const blob = await photo.convertToBlob({ type: "image/png" });
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(blob);
+  const [now, two] = [new Date(), (n: number) => `${n}`.padStart(2, "0")];
+  const day = [now.getFullYear(), two(now.getMonth() + 1), two(now.getDate())].join("-");
+  const at = [now.getHours(), now.getMinutes(), now.getSeconds()].map(two).join("-");
+  link.download = `Photo ${day} ${at}.png`;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 60_000);
+  await navigator.clipboard?.write([new ClipboardItem({ "image/png": blob })]).catch(() => {});
 }
 async function present(): Promise<void> {
   const session = await navigator.xr!.requestSession("immersive-vr", {
     requiredFeatures: ["local-floor"],
-    optionalFeatures: ["layers"],
+    optionalFeatures: ["layers", "hand-tracking"],
   });
   session.addEventListener("end", () => {
     headset = null;
@@ -343,7 +397,11 @@ folder.addEventListener("change", async () => {
   if (!files.length) return;
   said.value = "";
   try {
-    dressing.add(d, await Avatar.open(files));
+    await recalled;
+    const avatar = await Avatar.open(files);
+    const instead = dressing.add(d, avatar);
+    // One that does not fit in the browser is still there until the page goes.
+    wardrobe.keep(avatar, instead).catch(console.error);
     shell.call(d);
     s.show(d.now, "Dressing");
   } catch (error) {
@@ -401,7 +459,7 @@ join.addEventListener("submit", (e) => {
   e.preventDefault();
   localStorage.setItem(NAME, name.value);
   waiting(true);
-  enterLobby();
+  void recalled.then(enterLobby);
 });
 find("#pattern").addEventListener("click", () => play(new Pattern()));
 enter.addEventListener("click", () => void present().catch(console.error));

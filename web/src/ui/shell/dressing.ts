@@ -367,8 +367,8 @@ export function draw(d: Desktop, a: number): Spec {
   }
   return c.finish("dressing", d.shell.above(d, "Dressing", h, TILT), a);
 }
-/** Wear one that has just come. */
-export function add(d: Desktop, avatar: Avatar): void {
-  d.shell.dressing.closet.add(avatar);
+/** Wear one that has just come. Returns the keys of those it replaces. */
+export function add(d: Desktop, avatar: Avatar): string[] {
   d.shell.dressing.turned = 0;
+  return d.shell.dressing.closet.add(avatar);
 }

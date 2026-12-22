@@ -9,6 +9,7 @@ import { type Registry, placement } from "./registry.ts";
 import type { Context, Item } from "./shell/canvas.ts";
 import * as shell from "./shell/mod.ts";
 import type { Cue } from "./shell/services.ts";
+import * as camera from "./shell/camera.ts";
 import * as theater from "./shell/theater.ts";
 
 export class Desktop {
@@ -57,6 +58,8 @@ export interface Spec {
   regions: Region[];
   /** Whether all of the surface stops a laser, or only its regions do. */
   solid: boolean;
+  /** It is only what is drawn on it, with no glass behind that. */
+  plain?: boolean;
   /** The lit region. */
   highlight: Highlight | null;
   items: Item[];
@@ -105,6 +108,8 @@ export interface Sample {
   poses: [Matrix | null, Matrix | null];
   /** Each trigger. */
   clicks: [boolean, boolean];
+  /** What each hand holds things with. */
+  grips: [boolean, boolean];
   /** Right and up, and the hand whose stick that is. */
   scroll: Pair;
   stick: number | null;
@@ -121,6 +126,7 @@ export interface Sample {
 export const IDLE: Sample = {
   poses: [null, null],
   clicks: [false, false],
+  grips: [false, false],
   scroll: [0, 0],
   stick: null,
   sticks: [[0, 0], [0, 0]],
@@ -154,7 +160,7 @@ export class Router {
       const met = windows.map((w) => (ray && meet(placement(w), ray)?.[0]) ?? Infinity);
       return Math.min(Infinity, ...met);
     }) as Clients;
-    const s = theater.stride(d, sample, clients[0] < Infinity);
+    const s = theater.stride(d, camera.fly(d, sample), clients[0] < Infinity);
     const h = d.highlights;
     [h.hover, h.held] = [null, null];
     h.near = [];

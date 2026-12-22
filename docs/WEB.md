@@ -31,6 +31,23 @@ pressing it in, and the right one looks around. A jumps, Y sits down or gets up,
 Start brings up the panel and B puts it away. Panels are for the mouse or a finger.
 On a Deck, Steam has to hand its buttons on as a gamepad, not as a mouse and keys.
 
+The camera is held by pressing it anywhere but on its buttons, and the wheel brings
+it nearer. Its drone flies with WASD, and the arrows turn it and have it rise, or
+tilt it with Shift held; on a gamepad that is both sticks and the right trigger.
+Photos are downloaded, and copied where the browser allows it. In the Dressing
+Room a drag, the wheel, the arrows or the right stick go along the list, or turn who
+is in the mirror.
+
+Bare hands work in a headset that tracks them, as its browser reports each joint
+(`Headset` in web/src/app/hands.ts): fingers are seen by the others as they are, a
+pinch presses, a fist holds, and a pinch of the left hand on nothing brings up the
+panel. They have no sticks, so they do not walk.
+
+Avatars that were added are kept by the browser, with which one was worn and what it
+had on (web/src/app/wardrobe.ts). Browsers keep things for each address, so that
+is for lobbies under a domain of the host's own: a quick tunnel has another
+address each time, and starts with the Tworpian.
+
 In a lobby it asks for the microphone; without one they are muted and still hear
 everyone. web/src/app/speech.ts lets only speech through, as veron does (mic.rs), with
 the same RNNoise built for browsers: `@jitsi/rnnoise-wasm`, which is Apache-2.0, as RNNoise
@@ -78,8 +95,8 @@ that leads somewhere wants a step in `cases` of src/ui/shell/web.rs.
 
 | Rust | here |
 | --- | --- |
-| src/ui/shell/{theater,lobby,dressing,tags,now,activity,share,taskbar,talk,canvas,control,pins,services,mod}.rs | web/src/ui/shell/ |
-| src/ui/{anim,highlight,mod}.rs | web/src/ui/ |
+| src/ui/shell/{theater,lobby,dressing,camera,grab,tags,now,activity,share,taskbar,talk,canvas,control,pins,services,mod}.rs | web/src/ui/shell/ |
+| src/ui/{anim,highlight,mod}.rs, src/hold.rs | web/src/ui/ |
 | src/{geom,layout,registry,input,chrome,environment,icons,glyph}.rs, as far as theater goes by them | web/src/ui/ |
 | Pango, Cairo's part in canvas.rs | web/src/ui/pango.ts, web/src/ui/shell/canvas.ts |
 | pulldown-cmark, in talk.rs | web/src/ui/markdown.ts |
@@ -136,8 +153,15 @@ changes back.
   Room, as the room is the host's.
 - dictation, captures, the porthole, game mode and the radial menu
 - apps' windows, and so no dragging in them or from one to another
-- `Cinema sound` is there and does nothing, as on a machine without its filter
+- `Cinema sound` is there and does nothing, as on a machine without its filter.
+  It could be done with Web Audio, and is not.
+- passthrough. A headset's browser could show its cameras, but the switch for it is
+  on the taskbar, and a lobby is always in the host's room.
+- lobbies of their own: those need a server on the host's computer
+- sending an avatar to someone, which only a host does
 - the sounds of cues, which are the user's own files. Controllers do pulse.
+- walking on a phone, which has no keys or sticks. Seats, panels and looking round
+  work with a finger.
 
 The states play calls, threads, shared windows and small windows too. Those
 are drawn as in veron, but nothing here tells of any yet.

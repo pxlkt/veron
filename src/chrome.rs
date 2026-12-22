@@ -389,6 +389,12 @@ pub fn pill_in(c: &Context, [x, y, w, h]: [f32; 4], label: (&str, &str)) -> Resu
     c.scale(w as f64 / PILL[0], h as f64 / PILL[1]);
     pill(c, label, false, &BUTTONS, &[0.; 3])
 }
+/// The pill of a window that can only be closed, on a surface of its own.
+pub fn lone_in(c: &Context, [x, y, w, h]: [f32; 4], title: &str, lit: f32) -> Result<()> {
+    c.translate(x as f64, y as f64);
+    c.scale(w as f64 / PILL[0], h as f64 / PILL[1]);
+    pill(c, ("", title), false, &[CLOSE], &[lit])
+}
 /// Its buttons, on a surface this wide: where each is and what it does.
 pub fn pill_buttons(wide: f32) -> [(Control, [f32; 4]); 3] {
     let by = wide / PILL[0] as f32;

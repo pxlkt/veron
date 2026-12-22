@@ -9,8 +9,9 @@
   pass in `web/`. Parity compares only the states that are played to it, so a new
   panel, button or behavior gets a step in `cases` of src/ui/shell/web.rs. Its limits
   are not loosened to have it pass.
-- After a merge, run `bun run sync` and `bun run build` in the checkout veron runs
-  from: `web/generated` and `web/dist` are not in git, and lobbies hand out what is
-  in `web/dist`.
+- Build the checkout veron runs from with `scripts/build.sh`, never with `cargo build`
+  alone: `web/generated` and `web/dist` are not in git, and lobbies hand out what is
+  in `web/dist`. Veron reads it when a lobby opens, so a lobby that is open keeps the
+  old page. The host's settings say so if it is out of date.
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) says how it all fits together, and is
   kept true too.

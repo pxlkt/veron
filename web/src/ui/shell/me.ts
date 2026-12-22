@@ -58,7 +58,7 @@ export class State {
   }
   /** The controllers of these hands, unless ours are seen without them. */
   held(d: Desktop, hands: [Matrix | null, Matrix | null]): Person | null {
-    if (!hands.some(Boolean) || (this.handed() && !d.shell.theater.menu)) return null;
+    if (!hands.some(Boolean) || d.shell.bare || (this.handed() && !d.shell.theater.menu)) return null;
     if (!this.controllers) {
       void controllersOf().then((wear) => (this.controllers = wear), console.error);
       return null;

@@ -401,6 +401,10 @@ impl Lobby {
                     self.trouble = self.trouble.take().or(voice.told().trouble.clone());
                     write(host, voice, self.settings.captions)
                 }
+                if host.server.as_ref().is_some_and(|s| s.old) {
+                    let old = || "The browser version is out of date".into();
+                    self.trouble = self.trouble.take().or_else(|| Some(old()))
+                }
                 while let Some(told) = host.captions.as_ref().and_then(|c| c.receive()) {
                     match told {
                         captions::Message::Said(id, text) => {

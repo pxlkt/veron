@@ -60,6 +60,8 @@ struct Shared {
 }
 pub struct Server {
     pub port: u16,
+    /// Guests in a browser get a page that is older than veron.
+    pub old: bool,
     runtime: Option<tokio::runtime::Runtime>,
 }
 impl Server {
@@ -100,8 +102,13 @@ impl Server {
                 eprintln!("lobby: {e}")
             }
         });
+        let old = old(page);
+        if old {
+            eprintln!("lobby: {} is out of date: scripts/build.sh", page.display())
+        }
         Ok(Self {
             port,
+            old,
             runtime: Some(runtime),
         })
     }
@@ -112,6 +119,30 @@ impl Drop for Server {
             runtime.shutdown_background()
         }
     }
+}
+/// Whether something of what the page is built from has changed since it was. An
+/// installed veron has only the page.
+fn old(page: &Path) -> bool {
+    let changed = |path: &Path| path.metadata().and_then(|v| v.modified()).ok();
+    let Some((web, built)) = page.parent().zip(changed(&page.join("index.html"))) else {
+        return false;
+    };
+    // The page draws the rooms with veron's own shaders.
+    let shader = |path: &Path| path.extension().is_some_and(|v| v == "glsl");
+    let mut left = vec![
+        (web.join("src"), false),
+        (web.join("assets"), false),
+        (web.join("generated"), false),
+        (web.join("../src"), true),
+    ];
+    while let Some((path, shaders)) = left.pop() {
+        if let Ok(dir) = std::fs::read_dir(&path) {
+            left.extend(dir.flatten().map(|v| (v.path(), shaders)))
+        } else if (!shaders || shader(&path)) && changed(&path).is_some_and(|at| at > built) {
+            return true;
+        }
+    }
+    changed(&web.join("index.html")).is_some_and(|at| at > built)
 }
 /// All files under `dir`, by their paths on the server.
 fn read(root: &Path, dir: &Path, files: &mut Files) -> Result<()> {
@@ -471,6 +502,41 @@ fn who_falls_behind_goes_on_from_a_whole_picture() {
     assert!(!pass(&mut flow, 17, false, 0) && hall.asked());
     // What comes after a long time is not what they are behind with.
     assert!((40..47).all(|i| pass(&mut flow, i, i == 40, 0)));
+}
+#[test]
+fn tells_a_page_older_than_what_it_is_from() -> Result<()> {
+    let dir = scopeguard::guard(
+        std::env::temp_dir().join(format!("veron-old-{}", std::process::id())),
+        |dir| {
+            let _ = std::fs::remove_dir_all(dir);
+        },
+    );
+    let page = dir.join("web/dist");
+    let start = std::time::SystemTime::UNIX_EPOCH;
+    let write = |name: &str, seconds: u64| -> Result<()> {
+        let path = dir.join(name);
+        std::fs::create_dir_all(path.parent().unwrap())?;
+        let file = std::fs::File::create(path)?;
+        Ok(file.set_modified(start + Duration::from_secs(seconds))?)
+    };
+    assert!(!old(&page));
+    write("web/dist/index.html", 10)?;
+    // Installed, there is nothing beside it.
+    assert!(!old(&page));
+    write("web/src/ui/shell/camera.ts", 9)?;
+    write("src/main.rs", 11)?;
+    assert!(!old(&page));
+    for name in [
+        "web/src/ui/shell/camera.ts",
+        "src/room.glsl",
+        "web/index.html",
+    ] {
+        write(name, 11)?;
+        assert!(old(&page), "{name}");
+        write(name, 9)?;
+        assert!(!old(&page), "{name}")
+    }
+    Ok(())
 }
 #[test]
 fn hands_out_the_page() -> Result<()> {

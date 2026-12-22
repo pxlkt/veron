@@ -1,5 +1,6 @@
 //! src/layout.rs, as far as theater goes by it: where the desktop stands
 //! round the user. Windows are not arranged here.
+import type { User } from "./hold.ts";
 import { CENTER, type Matrix, type Pair, type Point, Pose, aimed, clamp, wrap } from "./geom.ts";
 
 /** A new window opens this far from the eyes, its middle this far below
@@ -89,6 +90,12 @@ export class Layout {
   }
   stands(): Facing {
     return new Facing(this.center, this.heading, this.lean);
+  }
+  /** Who what is held is turned to, with their head there if that is known. */
+  user(head: Matrix | null): User {
+    const frame = this.frame();
+    const at = head ?? Pose(frame).then(around(0, HOME_RISE, 0));
+    return { eyes: Pose(at).origin(), up: Pose(frame).axis(1) };
   }
   /** Where a place in the world's frame is in the room. */
   room(at: Matrix): Matrix {

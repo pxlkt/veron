@@ -1,6 +1,6 @@
 //! src/avatar/closet.rs: the avatars there are to wear and what each has on:
-//! the Tworpian, those a guest has opened, for as long as the page is, and
-//! those the lobby's host has sent, for as long as the lobby is.
+//! the Tworpian, those a guest has opened, which app/wardrobe.ts keeps, and those
+//! the lobby's host has sent, for as long as the lobby is.
 import { change, outfit, outfits, settle, toggle, without } from "./folder.ts";
 import { Avatar, type Fetch, type Look } from "./mod.ts";
 
@@ -8,6 +8,11 @@ import { Avatar, type Fetch, type Look } from "./mod.ts";
 const LENT = 8;
 const FROM = "lent/";
 
+/** Which of their own they are, by its key, and what each has on. */
+export interface Kept {
+  avatar: string;
+  worn: Record<string, string[]>;
+}
 export class Closet {
   avatars = [Avatar.tworpian];
   /** Which folders are no avatars, and why. */
@@ -24,15 +29,29 @@ export class Closet {
   /** How many are on their way, of this lobby's. */
   private sent = 0;
   private lobby = {};
-  /** Wear one that has come. */
-  add(avatar: Avatar): void {
-    this.troubles = [];
+  /** Have one there is not yet among theirs. */
+  hang(avatar: Avatar): void {
     const { avatars } = this;
-    if (!avatars.some((a) => a.key === avatar.key)) {
-      const lent = avatars.findIndex((a) => a.theirs);
-      avatars.splice(lent < 0 ? avatars.length : lent, 0, avatar);
+    if (avatars.some((a) => a.key === avatar.key)) return;
+    const lent = avatars.findIndex((a) => a.theirs);
+    avatars.splice(lent < 0 ? avatars.length : lent, 0, avatar);
+  }
+  /** Wear one that has come, instead of what they had of the same name. Returns
+   *  the keys of those. */
+  add(avatar: Avatar): string[] {
+    this.troubles = [];
+    const { key, folder } = avatar;
+    const same = (a: Avatar) => a.key !== key && a.key && !a.theirs && a.folder.name === folder.name;
+    const old = this.avatars.filter(same).map((a) => a.key);
+    for (const was of old) {
+      const worn = this.kept.get(was);
+      if (worn && !this.kept.has(key)) this.kept.set(key, worn);
+      this.kept.delete(was);
     }
-    this.choose(avatars.findIndex((a) => a.key === avatar.key));
+    this.avatars = this.avatars.filter((a) => !same(a));
+    this.hang(avatar);
+    this.choose(this.avatars.findIndex((a) => a.key === key));
+    return old;
   }
   /** Someone called `from` has sent them this one. Who has chosen none has it on
    *  at once. */
@@ -72,9 +91,17 @@ export class Closet {
     const { parts } = this.avatar;
     return { parts, worn: this.worn(), expression: this.expression };
   }
-  /** Have the Tworpian wear what it did the last time. */
-  recall(worn: unknown): void {
-    if (Array.isArray(worn)) this.kept.set(Avatar.tworpian.key, worn.filter((id) => typeof id === "string"));
+  /** What `recall` takes. */
+  keeps(): Kept {
+    const own = this.avatars.filter((a) => !a.theirs).map((a) => a.key);
+    const worn = [...this.kept].filter(([key]) => own.includes(key));
+    return { avatar: this.own.key, worn: Object.fromEntries(worn) };
+  }
+  /** Have them be who they were, with everything on as it was. */
+  recall(kept: Partial<Kept> | null): void {
+    for (const [key, worn] of Object.entries(kept?.worn ?? {}))
+      if (Array.isArray(worn)) this.kept.set(key, worn.filter((id) => typeof id === "string"));
+    this.choose(this.avatars.findIndex((a) => !a.theirs && a.key === kept?.avatar));
   }
   choose(i: number): void {
     const avatar = this.avatars[i];

@@ -1588,12 +1588,8 @@ pub fn draw(r: &Registry, a: f32) -> Spec {
     dressing::card(&mut c, &s.dressing, OWN);
     c.finish(Panel::Theater.key(), pose, a)
 }
-/// The camera, in the corner of the picker. A browser has none.
+/// The camera, in the corner of the picker.
 fn corner(c: &mut Canvas, s: &Shell) {
-    #[cfg(test)]
-    if s.lobby.browser {
-        return;
-    }
     camera::button(c, &s.camera, [PICKER - INSET - 34., 5., 34., 27.])
 }
 /// What the picker has given way to, and the way back to it.

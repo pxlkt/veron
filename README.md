@@ -40,11 +40,11 @@ Is what I WOULD say if there was a release yet. But there isn't. Compile it your
 sudo pacman -S --needed base-devel git rust cmake clang shaderc vulkan-headers spirv-headers \
   pango gdk-pixbuf2 libxkbcommon xorg-xwayland python-gobject pipewire-audio pipewire-pulse libpulse swh-plugins ffmpeg
 git clone https://github.com/pxlkt/veron && cd veron
-cargo build --release
+scripts/build.sh
 scripts/steam-install.py
 ```
 
-Close SteamVR before that last step, then open Veron from your SteamVR library. Keep the folder, since Veron runs from it.
+You also need [Bun](https://bun.sh), which builds the page that friends without Veron join lobbies in. Close SteamVR before that last step, then open Veron from your SteamVR library. Keep the folder, since Veron runs from it.
 
 ## License
 

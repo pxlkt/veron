@@ -111,6 +111,8 @@ pub enum Item {
     Icon(Rect, String, f64),
     /// The pill of a window: its app and its title.
     Pill(Rect, String, String),
+    /// The pill of one that can only be closed: its title, and how lit that is.
+    Lone(Rect, String, f32),
     Preview(
         Rect,
         &'static str,
@@ -297,6 +299,10 @@ impl Canvas {
     pub fn pill(&mut self, r: Rect, (app, title): (String, String)) {
         self.items.push(Item::Pill(r, app, title))
     }
+    /// The pill of a window that can only be closed.
+    pub fn lone(&mut self, r: Rect, title: &str, lit: f32) {
+        self.items.push(Item::Lone(r, title.into(), lit))
+    }
     /// `size` is the largest it is ever drawn.
     fn picture(
         &mut self,
@@ -474,6 +480,7 @@ impl Canvas {
                     glyph.draw(&c, [x + w / 2., y + h / 2.], *size as f64)?
                 }
                 Item::Pill(r, app, title) => chrome::pill_in(&c, *r, (app, title))?,
+                Item::Lone(r, title, lit) => chrome::lone_in(&c, *r, title, *lit)?,
                 Item::Box(r, radius, [a, b, d, e]) => {
                     round(*r, *radius);
                     c.set_source_rgba(*a, *b, *d, *e);

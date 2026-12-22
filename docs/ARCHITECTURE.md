@@ -713,8 +713,8 @@ beside an eye's view, and exports each mode and two photos to VERON_SCENE_DIR.
 
 Others see a white circle where the camera is, with "Fox’s camera" over it. It is
 one sheet, drawn by src/ui/shell/tags.rs beside the names over heads: it faces who
-looks, and is seen through walls as those are. A browser shows the cameras of
-others and has none of its own.
+looks, and is seen through walls as those are. A browser has the same camera
+(web/src/ui/shell/camera.ts), and downloads its photos.
 
 ## Lobbies
 
@@ -806,7 +806,9 @@ reachable. The code friends type is the tunnel's name without its
   host's and their seat is their own. Closing the window or leaving theater
   leaves the lobby.
 - **Guests in a browser** get web/dist from the host, so both are always of the
-  same version. Build it with `bun run build` in web; without it no lobby opens.
+  same version. `scripts/build.sh` builds it with veron; without it no lobby opens.
+  It is read when a lobby opens. If something it is built from has changed since
+  (`old` in src/lobby/server.rs), Host Settings say that it is out of date.
 - **Everyone** wears their avatar ([AVATARS](AVATARS.md), src/avatar): the head
   and hands go where theirs are, fingers curl as theirs do on the controllers,
   the seat or the way they walk poses the rest, and the mouth follows their
