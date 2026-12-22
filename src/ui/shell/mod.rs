@@ -5,6 +5,7 @@
 pub mod activity;
 #[cfg(test)]
 mod art;
+pub mod camera;
 mod canvas;
 mod control;
 pub mod dressing;
@@ -182,6 +183,7 @@ pub enum Btn {
     /// Take the window off theater's screen, in a lobby.
     TakeOut,
     Lobby(lobby::Act),
+    Camera(camera::Act),
     /// In the Dressing Room.
     Dress(dressing::Act),
     /// End veron, after asking.
@@ -203,7 +205,11 @@ impl Btn {
     fn lights(self) -> bool {
         !matches!(
             self,
-            Self::Grip | Self::Surface(_) | Self::Apart | Self::Porthole(porthole::Part::Body)
+            Self::Grip
+                | Self::Surface(_)
+                | Self::Apart
+                | Self::Porthole(porthole::Part::Body)
+                | Self::Camera(camera::Act::Body)
         )
     }
 }
@@ -235,7 +241,8 @@ pub struct Shell {
     hush: f32,
     view: View,
     pressed: bool,
-    /// The taskbar, the separate keyboard or the porthole in the hand.
+    /// The taskbar, the separate keyboard, the porthole or the camera in the
+    /// hand.
     grab: Option<grab::Grab>,
     /// How far the taskbar, with all that is attached to it, has been moved
     /// from its home in the world.
@@ -253,6 +260,7 @@ pub struct Shell {
     pub pins: pins::Pins,
     keyboard: keyboard::State,
     pub porthole: porthole::Porthole,
+    pub camera: camera::State,
     notifications: notifications::Inbox,
     control: control::State,
     pub dictation: crate::dictation::Dictation,
@@ -265,6 +273,10 @@ pub struct Shell {
     pub shade: f32,
 }
 impl Shell {
+    /// How much of the light an open panel leaves.
+    pub fn dimmed(&self) -> f32 {
+        1. - DIM_SKY * self.dim
+    }
     fn show(&mut self, now: f32, p: Option<Panel>) {
         if p == Some(Panel::Control) && self.open != p {
             self.control.page = Default::default()
@@ -437,6 +449,7 @@ pub fn update(r: &mut Registry, time: u32) {
     games::update(r);
     theater::update(r, since);
     dressing::update(&mut r.desktop, since);
+    camera::update(&mut r.desktop, since);
     lobby::update(r, since);
     screenshot::update(r);
     game::update(&mut r.desktop);
@@ -489,7 +502,7 @@ pub fn update(r: &mut Registry, time: u32) {
     };
     porthole::update(&mut r.desktop);
     let s = &mut r.desktop.shell;
-    s.shade = (1. - DIM_SKY * s.dim) * s.theater.house_lights(now) * s.control.brightness(now);
+    s.shade = s.dimmed() * s.theater.house_lights(now) * s.control.brightness(now);
     r.arrange()
 }
 pub fn surfaces(r: &Registry) -> Vec<Spec> {
@@ -547,6 +560,7 @@ pub fn surfaces(r: &Registry) -> Vec<Spec> {
         spec.solid = false
     }
     theater::extras(r, &mut out);
+    out.extend(camera::draw(d));
     // Glass lights one region: the brightest lit target on the surface.
     for spec in &mut out {
         let lit = d.highlights.lit(d.now).find_map(|(lit, amount)| {
@@ -562,6 +576,7 @@ pub fn surfaces(r: &Registry) -> Vec<Spec> {
         });
         spec.material = Material::Glass(lit)
     }
+    out.extend(camera::extras(d));
     out.extend(porthole::draw(d));
     out.extend(pins::draw(d));
     out
@@ -667,6 +682,7 @@ pub(crate) fn click(r: &mut Registry, b: Btn) {
         }
         Btn::TakeOut => theater::take_out(r),
         Btn::Lobby(act) => lobby::click(r, act),
+        Btn::Camera(act) => camera::click(&mut r.desktop, act),
         Btn::Dress(act) => dressing::click(&mut r.desktop, act),
         // The host has the seats, and says whether this one is free.
         // Back into their own, the host need not be asked.

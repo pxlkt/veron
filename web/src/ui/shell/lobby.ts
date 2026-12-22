@@ -286,6 +286,12 @@ export function heads(d: Desktop): [tags.Person, Matrix][] {
     return eyes ? [[p, Pose(at).then(eyes)]] : [];
   });
 }
+/** Where their cameras are. */
+export function cameras(d: Desktop): [tags.Person, Matrix][] {
+  return others(d).flatMap(([p, at]): [tags.Person, Matrix][] =>
+    p.body.camera ? [[p, Pose(at).then(p.body.camera)]] : [],
+  );
+}
 /** All of them, where they are. */
 export function people(d: Desktop): Person[] {
   return others(d).flatMap(([p, pose]) => {

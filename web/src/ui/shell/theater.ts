@@ -950,7 +950,7 @@ function daylight(c: Canvas, t: Theater): void {
 function ticket(c: Canvas, t: Theater, m: lobby.State): void {
   const area: Rect = [27, 40, 194, HEIGHT - 54];
   const plan = planOf(t.room);
-  if (m.guest()) c.line([14, 11, 210, 16], `${nameOf(t.room)} · Pick a seat`, 11.5, "Dim");
+  if (m.guest()) c.line([14, 11, 170, 16], `${nameOf(t.room)} · Pick a seat`, 11.5, "Dim");
   else heading(c, "Change Seat");
   const axis = (i: number) => plan.outline.map((p) => p[i]!);
   const low: Pair = [Math.min(...axis(0)), Math.min(...axis(1))];

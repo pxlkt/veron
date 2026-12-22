@@ -285,7 +285,13 @@ impl App {
             self.backend.capture(corners)
         }
         if let Some(image) = self.backend.developed() {
-            ui::shell::screenshot::developed(&mut s.registry, image)
+            ui::shell::screenshot::developed(&mut s.registry, "Screenshot", image)
+        }
+        if std::mem::take(&mut s.registry.desktop.shell.camera.request) {
+            self.backend.photograph(&s.registry)
+        }
+        if let Some(photo) = self.backend.photo() {
+            ui::shell::screenshot::developed(&mut s.registry, "Photo", photo)
         }
         s.finish_frame(time);
         self.display.flush_clients()?;

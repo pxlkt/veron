@@ -2,7 +2,7 @@
 //! windows' pictures, the shell's, the environment's light, and the scene
 //! they all stand in, which the presenter draws for the headset.
 use crate::{
-    capture::Image,
+    capture::{Crop, Image, Shot},
     environment::{Clock, Film, Hall, Lighting, Room, Sky, World},
     lobby,
     registry::{Id, Registry},
@@ -49,6 +49,11 @@ fn buffer_tag(w: &crate::registry::Window) -> Option<u64> {
     });
     tag
 }
+/// What the camera's window shows is drawn this large and at most this often a
+/// second, and its photos this large.
+const FINDER: [u32; 2] = [640, 360];
+const FINDS: f32 = 30.;
+const PHOTO: [u32; 2] = [2560, 1440];
 struct Panel {
     surface: Surface,
     revision: u64,
@@ -87,6 +92,11 @@ pub struct Backend {
     lobby: Option<(lobby::film::Film, Arc<lobby::hall::Hall>, Shown)>,
     /// We ourselves, while a panel shows us.
     mirror: Option<Viewport>,
+    /// What the camera sees, while it is out, and when that was drawn.
+    finder: Option<(Viewport, f32)>,
+    /// Its photos on their way, and what became of others.
+    photos: Vec<Shot>,
+    blurred: Vec<anyhow::Error>,
 }
 impl Backend {
     #[cfg(test)]
@@ -121,6 +131,9 @@ impl Backend {
             streams: Default::default(),
             lobby: None,
             mirror: None,
+            finder: None,
+            photos: vec![],
+            blurred: vec![],
             gpu,
         })
     }
@@ -352,6 +365,106 @@ impl Backend {
         };
         Ok(places.into_iter().filter_map(quad).collect())
     }
+    /// The world as our camera sees it: the room, the film, and everyone in it.
+    /// Nothing else of the desktop is there, nor any camera.
+    fn filmed(&self, r: &Registry, mut sky: Sky) -> Result<Scene> {
+        let d = &r.desktop;
+        // It is as bright as without a panel open.
+        sky.shade /= d.shell.dimmed();
+        let film = d.shell.theater.screen.and_then(|id| {
+            let (w, panel) = (r.windows.get(&id)?, self.panels.get(&id)?);
+            Some(Quad {
+                image: panel
+                    .surface
+                    .texture
+                    .image()
+                    .filter(|_| panel.revision > 0)?,
+                place: w.placement(),
+                alpha: w.opacity,
+                order: w.order,
+            })
+        });
+        let blank = self.ui.quad(r, shell::theater::BLANK);
+        Ok(Scene {
+            room: self.room.as_ref().and_then(|(_, hall)| hall.standing()),
+            sky,
+            film: self.film.image(),
+            quads: blank.into_iter().chain(film).collect(),
+            people: shell::camera::people(r),
+            porthole: None,
+            beams: [None; 2],
+            aims: [None; 2],
+            at: Instant::now(),
+            #[cfg(test)]
+            screen_tag: 0,
+        })
+    }
+    /// The scene of a photo taken now.
+    #[cfg(test)]
+    pub fn sees(&self, r: &Registry) -> Result<Scene> {
+        self.filmed(r, self.last_sky.unwrap())
+    }
+    /// What the camera sees, on its window.
+    fn finder(&mut self, r: &Registry, sky: Sky) -> Result<Option<Quad>> {
+        let d = &r.desktop;
+        let Some(view) = shell::camera::view(d) else {
+            self.finder = None;
+            return Ok(None);
+        };
+        let (mut finder, mut at) = match self.finder.take() {
+            Some(finder) => finder,
+            None => {
+                let raster = Raster::new(&self.gpu, FINDER)?;
+                (Viewport::new(&raster)?, f32::NEG_INFINITY)
+            }
+        };
+        // While the last one is still being drawn, it is shown once more. A
+        // frame that comes a little early is not left out for that.
+        if d.now - at > 0.8 / FINDS && finder.texture.ready()? {
+            at = d.now;
+            let scene = self.filmed(r, sky)?;
+            scene::photograph(&mut finder, &view, &scene, &[], &[])?
+        }
+        let (finder, _) = self.finder.insert((finder, at));
+        let (place, alpha) = shell::camera::finder(d);
+        Ok(finder.texture.image().map(|image| Quad {
+            image,
+            place,
+            alpha,
+            order: crate::geom::ZOrder::Shell,
+        }))
+    }
+    /// Take a photo of what the camera sees in this frame.
+    pub fn photograph(&mut self, r: &Registry) {
+        let (Some(view), Some(sky)) = (shell::camera::view(&r.desktop), self.last_sky) else {
+            return;
+        };
+        let whole = Crop {
+            tangents: view.fov,
+            size: PHOTO,
+        };
+        let shot = (self.filmed(r, sky)).and_then(|s| Shot::take(&self.gpu, &s, &view, &whole));
+        match shot {
+            Ok(shot) => self.photos.push(shot),
+            Err(e) => self.blurred.push(e),
+        }
+    }
+    /// A photo, once it is ready.
+    pub fn photo(&mut self) -> Option<Result<Image>> {
+        if let Some(e) = self.blurred.pop() {
+            return Some(Err(e));
+        }
+        let mut done = None;
+        self.photos.retain_mut(|shot| {
+            if done.is_none() {
+                done = shot.developed().transpose()
+            } else {
+                return true;
+            }
+            done.is_none()
+        });
+        done
+    }
     /// What the streams have told of themselves since last time.
     pub fn told(&mut self) -> Vec<(u32, [u32; 2], Told)> {
         (self.streams.iter())
@@ -390,6 +503,7 @@ impl Backend {
             }),
         );
         quads.extend(self.mirror(r)?);
+        quads.extend(self.finder(r, sky)?);
         Ok(Scene {
             room: self.room.as_ref().and_then(|(_, hall)| hall.standing()),
             sky,

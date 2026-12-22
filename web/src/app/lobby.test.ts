@@ -21,8 +21,18 @@ test("a body comes back as it was sent", () => {
   expect(them.hands[0]).toBeNull();
   expect(them.curls).toEqual([RELAXED, [0, 0.2, 0.4, 0.6, 1]]);
   expect(them.stands).toBe(true);
-  const nobody: Body = { head: null, hands: [null, null], curls: [RELAXED, RELAXED], stands: false };
+  const nobody: Body = { head: null, hands: [null, null], curls: [RELAXED, RELAXED], stands: false, camera: null };
   expect(media.bodies.get(9)).toEqual(nobody);
+});
+test("a camera comes after everything else of whose it is", () => {
+  const camera = aimed([1, 0.4, -2], 2, -0.3);
+  const place = new Uint8Array(new Float32Array([1, 2, 3].flatMap((k) => Pose(camera).axis(k))).buffer);
+  const media = read(new Uint8Array([4, 7, 0, 16, ...place, 9, 0, 8]).buffer);
+  if (!media || !("bodies" in media)) throw new Error("no bodies");
+  const { head, camera: seen } = media.bodies.get(7)!;
+  expect(head).toBeNull();
+  for (const axis of [0, 1, 2, 3]) near(Pose(seen!).axis(axis), Pose(camera).axis(axis));
+  expect(media.bodies.get(9)).toMatchObject({ stands: true, camera: null });
 });
 test("a code is found in whatever was pasted", () => {
   const code = "seasonal-deck-organisms-sf";

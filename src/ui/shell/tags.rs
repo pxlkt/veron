@@ -1,6 +1,7 @@
 //! Who is who in a lobby. Everyone has their name over their head, which
 //! fills with the color of voices while they speak, and what they say over
-//! that, if the lobby writes it down.
+//! that, if the lobby writes it down. Their camera is a circle with whose it is
+//! over it.
 use super::*;
 use crate::{
     avatar::{
@@ -41,6 +42,9 @@ const OVER: f32 = 0.06;
 const TOP: f32 = 0.16;
 const NEAR: f32 = 1.3;
 const SIZES: std::ops::RangeInclusive<f32> = 0.7..=7.;
+/// A camera's circle, and how far under whose it is.
+const CIRCLE: f32 = 40.;
+const UNDER: f32 = 8.;
 const COMES: f32 = 0.4;
 const GOES: f32 = 0.3;
 /// Where others are comes many times a second, but less often than a frame:
@@ -59,6 +63,8 @@ pub struct Person {
     name: String,
     /// How wide that is.
     wide: f32,
+    /// What their camera is called, and how wide that is.
+    camera: (f32, String),
     muted: bool,
     speaks: Tween,
     level: f32,
@@ -76,6 +82,7 @@ impl Person {
             expression: None,
             name: String::new(),
             wide: 0.,
+            camera: Default::default(),
             muted: false,
             speaks: Tween::default(),
             level: 0.,
@@ -103,6 +110,7 @@ impl Person {
                 })
             }),
             stands: body.stands,
+            camera: toward(self.body.camera, body.camera),
         };
         let (time, ease) = match level {
             Some(_) => (COMES, Ease::Spring),
@@ -133,8 +141,11 @@ impl Person {
     pub fn call(&mut self, name: &str, muted: bool) {
         self.muted = muted;
         if self.name != name {
+            let wide = |v: &str| talk::plain(v, NAME, 1000.).1[0] + 3.;
+            let camera = format!("{name}’s camera");
             self.name = name.into();
-            self.wide = talk::plain(name, NAME, 1000.).1[0] + 3.
+            self.wide = wide(name);
+            self.camera = (wide(&camera), camera)
         }
     }
     /// They look like this.
@@ -269,7 +280,21 @@ fn tag(p: &Person, picture: Option<&str>, now: f32) -> Canvas {
     }
     c
 }
-/// Over everyone's head, for whoever looks from `d`'s.
+/// A camera is a circle, under whose it is unless it is our own.
+fn camera(whose: Option<&(f32, String)>) -> Canvas {
+    let wide = whose.map_or(CIRCLE, |(wide, _)| wide + 28.);
+    let high = whose.map_or(0., |_| HEIGHT + UNDER);
+    let mut c = Canvas::new(wide, high + CIRCLE);
+    if let Some((_, name)) = whose {
+        let r = [0., 0., wide, HEIGHT];
+        c.fill(r, HEIGHT / 2., GLASS);
+        c.text(r, &**name, NAME)
+    }
+    let circle = [(wide - CIRCLE) / 2., high, CIRCLE, CIRCLE];
+    c.fill(circle, CIRCLE / 2., WHITE);
+    c
+}
+/// Over everyone's head and where cameras are, for whoever looks from `d`'s.
 pub fn draw(d: &Desktop, out: &mut Vec<Spec>) {
     let m = &d.shell.lobby;
     let up = Pose(lobby::own(d)).axis(1);
@@ -308,6 +333,26 @@ pub fn draw(d: &Desktop, out: &mut Vec<Spec>) {
             let over = high + size[1] / 2. - 10. * (1. - shown);
             hang(c, format!("said.{id}"), over, shown)
         }
+    }
+    let theirs = lobby::cameras(d).into_iter().filter_map(|(id, at)| {
+        let p = m.people.iter().find(|p| p.id == id)?;
+        Some((format!("camera.{id}"), Some(&p.camera), at))
+    });
+    let own = super::camera::flown(d).map(|at| ("camera.own".into(), None, at));
+    for (key, whose, at) in theirs.chain(own) {
+        let middle = Pose(at).origin();
+        let away: [f32; 3] = std::array::from_fn(|i| middle[i] - viewer[i]);
+        let size = size(crate::geom::dot(away, away).sqrt());
+        let c = camera(whose);
+        // The circle is where the camera is.
+        let by = (c.size[1] - CIRCLE) / 2. * UNIT * size;
+        let at: [f32; 3] = std::array::from_fn(|i| middle[i] + up[i] * by);
+        let pose = Pose(Pose::aimed(at, 0., 0.)).facing(viewer, up);
+        let mut spec = c.finish(&key, pose, there);
+        spec.scale = size;
+        spec.solid = false;
+        spec.order = ZOrder::Raised;
+        out.push(spec)
     }
 }
 #[cfg(test)]

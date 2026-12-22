@@ -184,8 +184,8 @@ pub fn stamp(bytes: &[u8]) -> Option<(u64, &[u8])> {
     let (stamp, rest) = bytes.split_first_chunk::<STAMP>()?;
     Some((u64::from_le_bytes(*stamp), rest))
 }
-/// Where someone's head and hands are, from where their seat's eyes are. A
-/// hand that is not tracked is not there.
+/// Where someone's head, hands and camera are, from where their seat's eyes
+/// are. A hand that is not tracked is not there.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Body {
     pub head: Option<Matrix>,
@@ -194,6 +194,8 @@ pub struct Body {
     pub curls: [[f32; FINGERS]; 2],
     /// They have stood up from their seat.
     pub stands: bool,
+    /// The camera they take pictures with, which looks along its -z.
+    pub camera: Option<Matrix>,
 }
 const FINGERS: usize = 5;
 impl Default for Body {
@@ -203,6 +205,7 @@ impl Default for Body {
             hands: [None; 2],
             curls: [RELAXED; 2],
             stands: false,
+            camera: None,
         }
     }
 }
@@ -210,25 +213,37 @@ impl Default for Body {
 const FARTHEST: f32 = 50.;
 /// The bit that says they stand, after those of the parts.
 const STANDS: u8 = 1 << 3;
+/// The bit that says their camera follows, after everything else.
+const CAMERA: u8 = 1 << 4;
 /// Up, back and where it is: the third axis follows from these.
 const PART: usize = 9 * 4;
 impl Body {
-    /// A byte that says which of head, left and right hand follow and whether
-    /// they stand, then each, a hand with a byte for each finger.
+    /// A byte that says which of head, left and right hand and camera follow
+    /// and whether they stand, then each, a hand with a byte for each finger.
     pub fn write(&self, out: &mut Vec<u8>) {
         let parts = [self.head, self.hands[0], self.hands[1]];
         let bits: u8 = (0..3).map(|i| (parts[i].is_some() as u8) << i).sum();
-        out.push(bits | if self.stands { STANDS } else { 0 });
+        // Out of reach, it would have none of this be taken for a body.
+        let camera = (self.camera).filter(|at| length(Pose(*at).origin()) < FARTHEST);
+        let also = [(self.stands, STANDS), (camera.is_some(), CAMERA)];
+        out.push(
+            also.iter()
+                .fold(bits, |all, (on, bit)| all | if *on { *bit } else { 0 }),
+        );
+        let place = |out: &mut Vec<u8>, at: Matrix| {
+            for v in (1..4).flat_map(|axis| Pose(at).axis(axis)) {
+                out.extend(v.to_le_bytes())
+            }
+        };
         for (i, part) in parts.into_iter().enumerate() {
             let Some(part) = part else { continue };
-            for axis in 1..4 {
-                for v in Pose(part).axis(axis) {
-                    out.extend(v.to_le_bytes())
-                }
-            }
+            place(out, part);
             if i > 0 {
                 out.extend(self.curls[i - 1].map(|v| (v * 255.).round() as u8))
             }
+        }
+        if let Some(camera) = camera {
+            place(out, camera)
         }
     }
     /// Take one off the front. `None` for what no body could be: this comes
@@ -249,6 +264,12 @@ impl Body {
                 curls[i - 1] = fingers.map(|v| f32::from(v) / 255.)
             }
         }
+        let mut camera = None;
+        if bits & CAMERA != 0 {
+            let (bytes, after) = rest.split_first_chunk::<PART>()?;
+            rest = after;
+            camera = Some(placed(bytes)?)
+        }
         *from = rest;
         let [head, left, right] = parts;
         Some(Self {
@@ -256,8 +277,12 @@ impl Body {
             hands: [left, right],
             curls,
             stands: bits & STANDS != 0,
+            camera,
         })
     }
+}
+fn length(v: [f32; 3]) -> f32 {
+    crate::geom::dot(v, v).sqrt()
 }
 fn placed(bytes: &[u8; PART]) -> Option<Matrix> {
     let v: Vec<f32> = (bytes.as_chunks::<4>().0.iter())
@@ -265,7 +290,6 @@ fn placed(bytes: &[u8; PART]) -> Option<Matrix> {
         .collect();
     let at = |axis: usize| [v[axis * 3], v[axis * 3 + 1], v[axis * 3 + 2]];
     let [up, back, origin] = [at(0), at(1), at(2)];
-    let length = |v: [f32; 3]| crate::geom::dot(v, v).sqrt();
     let across = length(crate::geom::cross(up, back));
     let sound = (0.5..2.).contains(&length(up))
         && (0.5..2.).contains(&length(back))
@@ -298,6 +322,7 @@ mod tests {
             hands: [None, Some(hand)],
             curls: [RELAXED, [0., 0.2, 0.4, 0.6, 1.]],
             stands: true,
+            camera: Some(Pose::aimed([1., 0.4, -2.], 2., -0.3)),
         };
         let mut bytes = vec![];
         body.write(&mut bytes);
@@ -309,7 +334,7 @@ mod tests {
         };
         assert!(near(read.head.unwrap(), head) && near(read.hands[1].unwrap(), hand));
         assert_eq!((read.hands[0], read.curls), (None, body.curls));
-        assert!(read.stands);
+        assert!(read.stands && near(read.camera.unwrap(), body.camera.unwrap()));
         assert_eq!(Body::read(&mut rest), Some(Body::default()));
         assert!(rest.is_empty() && Body::read(&mut rest).is_none());
         // Cut short, flat, not a number, or a world away.
@@ -321,7 +346,16 @@ mod tests {
         }
         let mut flat = vec![1];
         flat.extend([0; PART]);
-        assert!(Body::read(&mut &flat[..]).is_none())
+        assert!(Body::read(&mut &flat[..]).is_none());
+        // A camera out of reach is left at home, and the rest goes on.
+        let lost = Body {
+            camera: Some(Pose::aimed([90., 0., 0.], 0., 0.)),
+            ..body
+        };
+        let mut bytes = vec![];
+        lost.write(&mut bytes);
+        let read = Body::read(&mut &bytes[..]).unwrap();
+        assert!(read.camera.is_none() && read.stands)
     }
     #[test]
     fn it_is_known_when_something_was_said() {

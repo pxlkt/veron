@@ -67,6 +67,8 @@ enum Step {
     /// Where others in it have their heads, from their seats, and how loud who
     /// of them speaks.
     Others(&'static [(u16, Matrix)], &'static [(u16, f32)]),
+    /// One of them has a camera out.
+    Films(u16, Matrix),
     /// What one of them says, written down.
     Say(u16, &'static str),
     /// Their microphone is off.
@@ -526,6 +528,11 @@ fn play(export: &mut Export, name: &str, steps: Vec<Step>) -> Result<Value> {
             Others(heads, levels) => {
                 let link = &mut app.server.registry.desktop.shell.lobby.link;
                 link.pretend(heads, levels)
+            }
+            Films(id, at) => {
+                let link = &mut app.server.registry.desktop.shell.lobby.link;
+                let other = link.others.iter_mut().find(|o| o.id == id);
+                other.unwrap().body.camera = Some(at)
             }
             Say(id, text) => {
                 let link = &mut app.server.registry.desktop.shell.lobby.link;
@@ -1243,6 +1250,7 @@ fn cases() -> Vec<(&'static str, Vec<Step>)> {
         At(7600),
         Look(None),
         Others(&TURNED, &[(0, 0.7), (2, 0.4)]),
+        Films(2, THERE),
         Say(0, "Look at that one"),
         At(7640),
         Look(None),

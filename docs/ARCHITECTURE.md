@@ -618,10 +618,51 @@ desktop stays where it is.
   trades it for the window on the screen (`theater::swap`). Leaving
   theater, pulled windows fly back to their spots and every mini window
   gets its own size back; those opened in theater open on the desktop.
+- The camera, from the button in the corner of the theater panel, takes pictures
+  of the room and whoever is in it. See Camera.
 
 Motion is time-based: src/ui/anim.rs has the curves from the mockup's reel,
 and src/ui/stage.rs eases every window to where the layout puts it and
 brings it in and out.
+
+## Camera
+
+src/ui/shell/camera.rs is the camera's window: what it sees, and a row of buttons
+under that. The window stands in the room's own frame, so walking, a snap turn
+and another seat leave it where it is, and a grip moves it like any window
+(`grab::Handle::Camera`). It opens in front of you, again so in another room, and
+closes with theater. While a panel is open its buttons are not there for the
+lasers.
+
+- It looks out of the window's back, away from you. **Flip** has it look out of
+  the front, at you.
+- The white button takes a photo. The **timer** takes one after 5 s, and is
+  called off with a second press.
+- **−** and **+** zoom from 0.6 to 4 times.
+- As a **drone** it leaves its window, which goes on showing what it sees. The
+  left stick flies it the way it looks and to the sides, the right one turns it,
+  slower when zoomed in. `camera::fly` takes both sticks before `theater::stride`
+  gets them, so nobody walks or turns, not even while an open panel borrows the
+  sticks. Flip turns it to you. It stays over the floor and within 20 m of its
+  window, and goes through walls. You see it as a white circle.
+
+`Backend::filmed` describes the world as the camera sees it: the room, the film,
+the others, and you. Nothing else of the desktop is in it: no
+window, panel, name tag, laser or controller, nor any camera, and it is not
+dimmed by an open panel. `camera::people` is where it asks for everyone. You are
+in it whole, in the avatar you wear, posed from your head and hands as others see
+you (`lobby::body`). That avatar is loaded while the camera is out.
+
+The picture in the window is 640 × 360, drawn at most 30 times a second on the
+compositor's thread and only once the last one is done. A photo is 2560 × 1440,
+one more drawing of the same (`Backend::photograph`), and is saved, copied and
+told of as a screenshot is. a_camera_takes_pictures_of_everyone_here prints what each costs
+beside an eye's view, and exports each mode and two photos to VERON_SCENE_DIR.
+
+Others see a white circle where the camera is, with "Fox’s camera" over it. It is
+one sheet, drawn by src/ui/shell/tags.rs beside the names over heads: it faces who
+looks, and is seen through walls as those are. A browser shows the cameras of
+others and has none of its own.
 
 ## Lobbies
 
@@ -713,6 +754,8 @@ reachable. The code friends type is the tunnel's name without its
 - **People here** leads to a page for each of the others: how loud they are for
   you, up to twice as loud, or muted for you alone. That is forgotten with the
   lobby. The host can send them an avatar from there.
+- **Cameras** of others are a circle with whose it is over it. A `Body` has the camera's pose after the hands, if there is one, under a
+  bit of its own.
 
 Name, password, quality, microphone and captions are in `~/.config/veron/lobby.json`.
 Password, quality and captions are under **Host Settings**, beside Change Seat,

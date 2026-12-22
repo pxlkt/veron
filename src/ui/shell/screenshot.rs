@@ -73,7 +73,7 @@ pub struct State {
     /// and crop to. Set on the frame that shows no brackets.
     pub request: Option<[[f32; 3]; 4]>,
     /// Shots being encoded and written, off the frame loop.
-    saving: Vec<mpsc::Receiver<Result<Saved, String>>>,
+    saving: Vec<(&'static str, mpsc::Receiver<Result<Saved, String>>)>,
     /// Where shots are saved, when not the user's Pictures/Screenshots.
     pub folder: Option<PathBuf>,
 }
@@ -153,15 +153,15 @@ pub fn update(r: &mut Registry) {
         _ => {}
     }
     let mut done = vec![];
-    s.saving.retain(|saving| match saving.try_recv() {
+    s.saving.retain(|(what, saving)| match saving.try_recv() {
         Ok(result) => {
-            done.push(result);
+            done.push((*what, result));
             false
         }
         Err(mpsc::TryRecvError::Empty) => true,
         Err(mpsc::TryRecvError::Disconnected) => false,
     });
-    for result in done {
+    for (what, result) in done {
         let mut notice = Notice {
             app: "veron".into(),
             icon: "veron".into(),
@@ -169,7 +169,7 @@ pub fn update(r: &mut Registry) {
         };
         match result {
             Ok(saved) => {
-                notice.message = "Screenshot saved".into();
+                notice.message = format!("{what} saved");
                 notice.image = format!("file:{}", saved.thumbnail.display());
                 let mut contents = crate::clipboard::Contents::new();
                 contents.insert("image/png".into(), saved.png);
@@ -181,23 +181,24 @@ pub fn update(r: &mut Registry) {
                 );
                 r.command(Command::Copy(contents))
             }
-            Err(e) => notice.message = format!("Screenshot failed: {e}"),
+            Err(e) => notice.message = format!("{what} failed: {e}"),
         }
         let d = &mut r.desktop;
         d.shell.notifications.push(notice, d.now, false)
     }
 }
 /// The frame loop could not grab the view.
-pub fn failed(r: &mut Registry, e: anyhow::Error) {
+fn failed(r: &mut Registry, what: &'static str, e: anyhow::Error) {
     let (tell, saving) = mpsc::channel();
     let _ = tell.send(Err(format!("{e:#}")));
-    r.desktop.shell.screenshot.saving.push(saving)
+    r.desktop.shell.screenshot.saving.push((what, saving))
 }
-/// The grabbed view: save it and copy it, off the frame loop.
-pub fn developed(r: &mut Registry, image: anyhow::Result<Image>) {
+/// The grabbed view, or the camera's picture: save it and copy it, off the
+/// frame loop. `what` it is will be told.
+pub fn developed(r: &mut Registry, what: &'static str, image: anyhow::Result<Image>) {
     let image = match image {
         Ok(image) => image,
-        Err(e) => return failed(r, e),
+        Err(e) => return failed(r, what, e),
     };
     let s = &mut r.desktop.shell.screenshot;
     let folder = s
@@ -206,7 +207,7 @@ pub fn developed(r: &mut Registry, image: anyhow::Result<Image>) {
         .or_else(|| std::env::var_os("HOME").map(|h| Path::new(&h).join("Pictures/Screenshots")));
     let stamp = local_time(STAMP);
     let (tell, saving) = mpsc::channel();
-    s.saving.push(saving);
+    s.saving.push((what, saving));
     std::thread::spawn(move || {
         let saved = match folder {
             Some(folder) => save(&image, &folder, &stamp).map_err(|e| format!("{e:#}")),

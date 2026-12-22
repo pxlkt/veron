@@ -3285,6 +3285,13 @@ fn a_browser_watches_along() -> Result<()> {
     let ended = loop {
         anyhow::ensure!(start.elapsed() < Duration::from_secs(150), "it hangs");
         step(&mut app)?;
+        // They get to see a camera that is out, too.
+        if came.is_some() && !app.server.registry.desktop.shell.camera.open() {
+            use ui::shell::camera::Act;
+            for act in [Act::Toggle, Act::Flip] {
+                click(&mut app.server.registry, Btn::Camera(act))
+            }
+        }
         let link = &app.server.registry.desktop.shell.lobby.link;
         if let Some(them) = link.members.iter().find(|p| p.name == "Fox") {
             came.get_or_insert_with(Instant::now);
@@ -3308,5 +3315,206 @@ fn a_browser_watches_along() -> Result<()> {
     assert_eq!(seats.len(), 2, "they stayed in their seat");
     assert!(heard && muted, "heard: {heard}, muted: {muted}");
     assert!(said || !captions, "nothing was written down");
+    Ok(())
+}
+/// The camera on theater's panel, its window in each way it is used, and the
+/// photos it takes, in which we are with a friend and nothing of the desktop is.
+/// `VERON_SCENE_DIR` keeps the pictures, and `VERON_AVATARS` has us wear one.
+#[test]
+#[ignore = "needs Vulkan and mpv"]
+fn a_camera_takes_pictures_of_everyone_here() -> Result<()> {
+    use geom::{Matrix, Pose};
+    use scene::{
+        View,
+        tests::{eye, png},
+    };
+    use ui::shell::{
+        Btn, Panel, camera,
+        camera::Act,
+        click, lobby,
+        theater::{self, TimeOfDay},
+    };
+    use vulkan::{Raster, Viewport};
+    let mut app = headless()?;
+    app.server.initial_size = Some(layout::DEFAULT);
+    let _client = scopeguard::guard(
+        Command::new("mpv")
+            .args([
+                "--no-config",
+                "--no-terminal",
+                "--no-audio",
+                "--image-display-duration=inf",
+            ])
+            .arg("thumbnails/Lanterns.png")
+            .env("WAYLAND_DISPLAY", app.socket.socket_name().unwrap())
+            .env_remove("DISPLAY")
+            .spawn()?,
+        |mut c| {
+            let _ = c.kill();
+            let _ = c.wait();
+        },
+    );
+    let mut time = 0;
+    let film = first_window(&mut app, &mut time)?;
+    let portraits = pictures();
+    let photos = portraits.join("photos");
+    dress(&mut app, &portraits)?;
+    let r = &mut app.server.registry;
+    r.desktop.shell.screenshot.folder = Some(photos.clone());
+    // A friend sits beside us, with a camera of theirs.
+    let friend = |id, name: &str, seat| crate::lobby::wire::Member {
+        id,
+        name: name.into(),
+        seat,
+        muted: false,
+        look: Default::default(),
+    };
+    theater::show(r, film);
+    click(
+        r,
+        Btn::Scene(theater::Scene::Room(environment::World::Penthouse)),
+    );
+    click(r, Btn::TimeOfDay(TimeOfDay::Sunset));
+    let home = r.desktop.shell.theater.seat();
+    let link = &mut r.desktop.shell.lobby.link;
+    link.members = vec![friend(0, "Pxl", home), friend(1, "Fox", home + 1)];
+    let head = eye([0.05, 1.45, 0.], 0., 0.);
+    let mut go = |app: &mut App, frames: usize, sticks: [[f32; 2]; 2]| -> Result<()> {
+        for _ in 0..frames {
+            let link = &mut app.server.registry.desktop.shell.lobby.link;
+            link.pretend(&[(1, eye([0., -0.05, 0.], -0.5, 0.))], &[]);
+            link.others[0].body.camera = Some(eye([0.1, 0.1, -0.9], 2.9, -0.1));
+            let hand = |x, y| Some(Pose(head).translate_local(x, y, -0.32));
+            let poses = [hand(-0.24, -0.42), hand(0.24, -0.42)];
+            let mut sample = input::Sample {
+                poses,
+                sticks,
+                ..Default::default()
+            };
+            sample.scrolls();
+            time += 16;
+            app.tick(time, |server, pointer| {
+                server.registry.desktop.shell.head = Some(head);
+                pointer.deliver(server, sample, time);
+                Ok(())
+            })?;
+            std::thread::sleep(Duration::from_millis(4))
+        }
+        Ok(())
+    };
+    let still = [[0.; 2]; 2];
+    let size = [1500, 1000];
+    let mut viewport = Viewport::new(&Raster::new(&app.backend.gpu, size)?)?;
+    let mut look = |app: &App, name: &str, from: Matrix, wide: f32| -> Result<()> {
+        let view = View {
+            pose: from,
+            fov: [-wide, wide, wide / 1.5, -wide / 1.5],
+        };
+        let scene = app.backend.world();
+        scene::photograph(&mut viewport, &view, &scene, &[], &[])?;
+        png(name, size, &viewport.texture.pixels()?)
+    };
+    fn press(app: &mut App, act: Act) {
+        click(&mut app.server.registry, Btn::Camera(act))
+    }
+    go(&mut app, 260, still)?;
+    app.server.registry.desktop.shell.theater.menu = true;
+    click(&mut app.server.registry, Btn::Open(Panel::Theater));
+    go(&mut app, 60, still)?;
+    look(&app, "camera-button", eye([0., 1.4, 0.2], 0., -0.35), 0.62)?;
+    press(&mut app, Act::Toggle);
+    app.server.registry.desktop.shell.theater.menu = false;
+    // Our avatar comes while the window is there.
+    let start = Instant::now();
+    while camera::people(&app.server.registry).len() < 2 {
+        anyhow::ensure!(
+            start.elapsed() < Duration::from_secs(20),
+            "someone is missing"
+        );
+        go(&mut app, 1, still)?
+    }
+    println!("everyone is there after {:?}", start.elapsed());
+    go(&mut app, 40, still)?;
+    let ahead = eye([0., 1.45, 0.], 0., -0.07);
+    look(&app, "camera-window", ahead, 0.45)?;
+    press(&mut app, Act::Flip);
+    go(&mut app, 30, still)?;
+    look(&app, "camera-flipped", ahead, 0.45)?;
+    press(&mut app, Act::Zoom(-1));
+    press(&mut app, Act::Timer);
+    go(&mut app, 100, still)?;
+    look(&app, "camera-timer", ahead, 0.45)?;
+    // It takes one by itself, and one at once.
+    let count = || std::fs::read_dir(&photos).map_or(0, Iterator::count);
+    let develop = |app: &mut App, go: &mut dyn FnMut(&mut App) -> Result<()>, all| {
+        let start = Instant::now();
+        while count() < all {
+            anyhow::ensure!(start.elapsed() < Duration::from_secs(15), "no photo {all}");
+            go(app)?
+        }
+        // What is still being written is not one yet.
+        std::thread::sleep(Duration::from_millis(300));
+        Ok(())
+    };
+    let mut on = |app: &mut App| go(app, 1, still);
+    develop(&mut app, &mut on, 1)?;
+    // As a drone it goes round, and finds us from there.
+    press(&mut app, Act::Zoom(1));
+    press(&mut app, Act::Drone);
+    go(&mut app, 95, [[0.75, 1.], [0.; 2]])?;
+    go(&mut app, 40, [[0.; 2], [0., 0.5]])?;
+    go(&mut app, 30, still)?;
+    press(&mut app, Act::Flip);
+    go(&mut app, 20, still)?;
+    assert!(!app.server.registry.desktop.shell.theater.stood());
+    look(&app, "camera-drone", ahead, 0.7)?;
+    press(&mut app, Act::Take);
+    let mut on = |app: &mut App| go(app, 1, still);
+    develop(&mut app, &mut on, 2)?;
+    go(&mut app, 40, still)?;
+    // The friend's, from where we are.
+    let d = &app.server.registry.desktop;
+    let theirs = lobby::cameras(d);
+    assert_eq!(theirs.len(), 1);
+    let from = Pose(head).origin();
+    let to = Pose(theirs[0].1).origin();
+    let [x, y, z]: [f32; 3] = std::array::from_fn(|i| to[i] - from[i]);
+    let toward = eye(from, x.atan2(-z), y.atan2(x.hypot(z)));
+    look(&app, "camera-friend", toward, 0.45)?;
+    if let Ok(dir) = std::env::var("VERON_SCENE_DIR") {
+        let mut all: Vec<_> = std::fs::read_dir(&photos)?
+            .map(|f| Ok(f?.path()))
+            .collect::<Result<_>>()?;
+        all.sort();
+        for (from, name) in all.iter().zip(["photo-timed", "photo-drone"]) {
+            std::fs::copy(from, format!("{dir}/{name}.png"))?;
+        }
+    }
+    // What it costs: the scene as the window has it, and for an eye.
+    let r = &app.server.registry;
+    let view = camera::view(&r.desktop).unwrap();
+    let world = app.backend.sees(r)?;
+    assert!(world.people.len() == 2 && world.quads.len() == 1);
+    for (what, size) in [
+        ("the window", [640, 360]),
+        ("a photo", [2560, 1440]),
+        ("an eye", [2064, 2208]),
+    ] {
+        let start = Instant::now();
+        let mut viewport = Viewport::new(&Raster::new(&app.backend.gpu, size)?)?;
+        let made = start.elapsed();
+        let mut times: Vec<_> = (0..30)
+            .map(|_| {
+                let start = Instant::now();
+                scene::photograph(&mut viewport, &view, &world, &[], &[])?;
+                let told = start.elapsed();
+                viewport.texture.wait()?;
+                Ok((start.elapsed(), told))
+            })
+            .collect::<Result<_>>()?;
+        times.sort();
+        let (whole, told) = times[times.len() / 2];
+        println!("{what}: {whole:?}, of it {told:?} on this thread; {made:?} to begin")
+    }
     Ok(())
 }

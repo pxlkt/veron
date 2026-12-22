@@ -57,7 +57,7 @@ const ASK: [f32; 2] = [330., 126.];
 /// Without a room, everyone stands this far beside the next, with a floor this
 /// far below their eyes.
 const BESIDE: f32 = 0.9;
-const FLOOR: f32 = 1.45;
+pub const FLOOR: f32 = 1.45;
 /// What can be typed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(test, derive(serde::Serialize))]
@@ -411,17 +411,22 @@ pub fn frame(d: &Desktop) -> Option<Matrix> {
     let room = d.shell.theater.world(d.now, d.layout.stands())?;
     (room.amount > 0.5).then_some(room.frame)
 }
-pub fn update(r: &mut Registry, since: f32) {
-    let d = &mut r.desktop;
-    let (now, head) = (d.now, aside(d));
+/// How we are now, for others to see.
+pub fn body(d: &Desktop) -> Body {
     let own = own(d);
     let within = |m: Matrix| Pose(m).within(own);
-    let body = Body {
+    Body {
         head: d.shell.head.map(within),
         hands: d.aims.map(|a| a.map(within)),
         curls: d.curls.map(|c| c.unwrap_or(RELAXED)),
         stands: d.shell.theater.stood(),
-    };
+        camera: camera::shown(d).map(within),
+    }
+}
+pub fn update(r: &mut Registry, since: f32) {
+    let d = &mut r.desktop;
+    let (now, head) = (d.now, aside(d));
+    let body = body(d);
     let s = &mut d.shell;
     let was = s.lobby.link.guest();
     s.lobby.link.poll();
@@ -586,6 +591,12 @@ fn others(d: &Desktop) -> impl Iterator<Item = (&tags::Person, Pose)> {
 pub fn heads(d: &Desktop) -> Vec<(u16, Matrix)> {
     others(d)
         .filter_map(|(p, at)| Some((p.id, at.then(p.eyes()?))))
+        .collect()
+}
+/// Where their cameras are.
+pub fn cameras(d: &Desktop) -> Vec<(u16, Matrix)> {
+    others(d)
+        .filter_map(|(p, at)| Some((p.id, at.then(p.body.camera?))))
         .collect()
 }
 /// All of them, where they are.
