@@ -396,7 +396,9 @@ impl XwmHandler for Server {
         }
     }
     fn resize_request(&mut self, _: XwmId, _: X11Surface, _: u32, _: ResizeEdge) {}
-    fn move_request(&mut self, _: XwmId, _: X11Surface, _: u32) {}
+    fn move_request(&mut self, _: XwmId, w: X11Surface, _: u32) {
+        self.moving = w.wl_surface()
+    }
 }
 #[cfg(test)]
 mod tests {

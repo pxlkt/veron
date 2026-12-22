@@ -508,11 +508,26 @@ type ClientHit = (
     ),
 );
 /// A press on a client window: the hand, its laser then, and what it met.
-/// The pointer stays there until the laser has turned `ui::DRAG` away.
+/// The pointer stays there until the laser has turned away: `ui::DRAG` while
+/// the finger still squeezes, `HELD` once it holds.
 struct Press {
     hand: usize,
     ray: Matrix,
     hit: ClientHit,
+    time: u32,
+}
+/// How far a laser turns, in radians, before a trigger held down longer than
+/// a click takes drags what it pressed.
+const HELD: f32 = 0.012;
+/// A window's own point where a laser meets it `x` and `y` meters from the
+/// middle of its picture.
+fn point(w: &crate::registry::Window, at: [f32; 2]) -> [f64; 2] {
+    let [x, y] = at.map(|v| logical(v as f64) / w.scale as f64);
+    let b = w.bounds;
+    [
+        x + b.loc.x as f64 + b.size.w as f64 * 0.5,
+        y + b.loc.y as f64 + b.size.h as f64 * 0.5,
+    ]
 }
 #[derive(Default)]
 pub struct Pointer {
@@ -528,6 +543,11 @@ pub struct Pointer {
     /// Whether the left button went to the client.
     sent: bool,
     press: Option<Press>,
+    /// What the left button is held on, and by which hand: until it lets go
+    /// the pointer is this window's alone, also past its edges.
+    drag: Option<(usize, ClientHit)>,
+    /// The laser as that press began, and how far along it the window was.
+    from: Option<(Matrix, f32)>,
     /// Where each grip went down on a client, for a tap's right click.
     grip_hits: [Option<ClientHit>; 2],
 }
@@ -555,12 +575,7 @@ impl Pointer {
                         // Where the laser meets the window's picture, in
                         // the client's own coordinates.
                         let (t, [x, y]) = w.placement().hit(ray)?;
-                        let [x, y] = [x, y].map(|v| logical(v as f64) / w.scale as f64);
-                        let b = w.bounds;
-                        let p = [
-                            x + b.loc.x as f64 + b.size.w as f64 * 0.5,
-                            y + b.loc.y as f64 + b.size.h as f64 * 0.5,
-                        ];
+                        let p = point(w, [x, y]);
                         let (surface, origin) =
                             w.surface_under((p[0], p[1]), WindowSurfaceType::ALL)?;
                         Some((t, id, p, (surface, origin.to_f64())))
@@ -570,6 +585,32 @@ impl Pointer {
             s.registry
                 .emit(Event::Hit(hand, hit.as_ref().map(|h| (h.1, h.2))));
             hits[hand] = hit;
+        }
+        // An app that asks to have its window moved by the press on it: the
+        // hand has the window from here on, and the app no pointer.
+        if let Some(surface) = s.moving.take()
+            && let Some((hand, hit)) = &self.drag
+            && s.registry.id(&surface) == Some(hit.1)
+            && sample.poses[*hand].is_some()
+            && let Some(from) = self.from
+            && self.router.carry(&mut s.registry, hit.1, from)
+        {
+            (self.drag, self.press) = (None, None);
+            pointer.unset_grab(s, SERIAL_COUNTER.next_serial(), time)
+        }
+        // What an app has let be dragged can be dropped on any window. Any
+        // other drag goes on where it began.
+        if s.dragged.is_none()
+            && let Some((hand, at)) = &mut self.drag
+        {
+            if let Some(w) = s.registry.windows.get(&at.1)
+                && s.registry.reachable(at.1)
+                && let Some((t, xy)) = sample.poses[*hand].and_then(|ray| w.placement().reach(ray))
+            {
+                (at.0, at.2) = (t, point(w, xy))
+            }
+            hits[*hand] = Some(at.clone());
+            hits[1 - *hand] = None
         }
         let over = hits[0].as_ref().map(|h| h.1);
         let sample = crate::ui::shell::theater::stride(&mut s.registry, sample, over);
@@ -594,7 +635,8 @@ impl Pointer {
         let held = s.registry.desktop.shell.holds();
         let consumed = routed || held;
         let tapped = self.router.tapped.take().filter(|_| !held);
-        if consumed {
+        // Something of ours in front takes nothing from a drag under way.
+        if consumed && (held || self.drag.is_none() || s.dragged.is_some()) {
             hits = [None, None]
         }
         if held {
@@ -606,20 +648,31 @@ impl Pointer {
         if down && !consumed {
             self.press = sample.poses[hand]
                 .zip(hits[hand].clone())
-                .map(|(ray, hit)| Press { hand, ray, hit })
+                .map(|(ray, hit)| Press {
+                    hand,
+                    ray,
+                    hit,
+                    time,
+                })
         }
         // A press holds the pointer where it began until the laser has
         // clearly moved, so a shaking hand clicks what it pressed; then it
         // drags.
         let moved = self.press.as_ref().is_some_and(|p| {
+            let squeezing = time.wrapping_sub(p.time) as f32 <= crate::ui::TAP * 1000.;
+            let slack = if squeezing { crate::ui::DRAG } else { HELD };
             !p.hit.3.0.is_alive()
                 || sample.poses[p.hand]
-                    .is_none_or(|ray| crate::ui::moved(p.ray, ray, p.hit.0) >= crate::ui::DRAG)
+                    .is_none_or(|ray| crate::ui::moved(p.ray, ray, p.hit.0) >= slack)
         });
         if moved {
             self.press = None
         }
         let held = self.press.as_ref().map(|p| p.hit.clone());
+        let hand = self.drag.as_ref().map_or(hand, |d| d.0);
+        if self.drag.is_some() {
+            hits[1 - hand] = None
+        }
         let hit = held
             .or_else(|| hits[hand].clone())
             .or_else(|| hits[1 - hand].clone());
@@ -681,6 +734,8 @@ impl Pointer {
         let pressed = sample.buttons[click];
         if pressed != self.buttons[click] && (if pressed { !consumed } else { self.sent }) {
             self.sent = pressed;
+            self.drag = hit.clone().filter(|_| pressed).map(|h| (hand, h));
+            self.from = self.press.as_ref().map(|p| (p.ray, p.hit.0));
             button(s, LEFT, pressed)
         }
         if !pressed {

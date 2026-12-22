@@ -686,6 +686,26 @@ impl Router {
         r.arrange();
         true
     }
+    /// The same for a window its app wants moved, by a press on its own title
+    /// bar: the trigger holds its group where the press began, until it lets
+    /// go. False where windows stay put.
+    pub fn carry(
+        &mut self,
+        r: &mut crate::registry::Registry,
+        id: crate::registry::Id,
+        from: (Matrix, f32),
+    ) -> bool {
+        if self.capture.is_some()
+            || r.desktop.shell.theater.active()
+            || !r.desktop.stage.tiles.iter().any(|t| t.id == id)
+        {
+            return false;
+        }
+        let at = r.windows[&id].transform;
+        self.hold(r, id, true, self.hand(), from, at);
+        self.capture = Some(crate::ui::Capture::Primary);
+        true
+    }
     /// Ask the window being resized for the size the handle wants, as soon
     /// as it has caught up with the last size it was asked for, and on
     /// `last` whatever it is doing. A slow client is never buried in sizes
@@ -734,12 +754,14 @@ impl Router {
         self.tap = None;
         self.ask(r, true);
         self.asked = None;
-        let held = r.desktop.layout.drag.map(|d| d.id());
+        let held = match r.desktop.layout.drag {
+            Some(Drag::Resize { .. }) | None => None,
+            Some(d) => Some(d.id()),
+        };
         r.desktop.layout.release();
         r.arrange();
-        if matches!(self.capture.take(), Some(crate::ui::Capture::Grip(_)))
-            && let Some(w) = held.and_then(|id| r.windows.get(&id))
-        {
+        self.capture = None;
+        if let Some(w) = held.and_then(|id| r.windows.get(&id)) {
             r.desktop.cues.push((Cue::Place, hand, w.transform))
         }
     }

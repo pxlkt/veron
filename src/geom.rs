@@ -227,12 +227,24 @@ impl Placement {
     /// the point in meters from the middle, x to the right and y down, x
     /// following the bend.
     pub fn hit(&self, ray: Matrix) -> Option<(f32, [f32; 2])> {
+        self.meet(ray, self.size)
+    }
+    /// The same, also past its edges: as far as its bend still faces its
+    /// front.
+    pub fn reach(&self, ray: Matrix) -> Option<(f32, [f32; 2])> {
+        let wide = if self.curve > 0. {
+            self.size[0] / (2. * self.curve)
+        } else {
+            f32::INFINITY
+        };
+        self.meet(ray, [wide, f32::INFINITY])
+    }
+    fn meet(&self, ray: Matrix, [wide, high]: [f32; 2]) -> Option<(f32, [f32; 2])> {
         let local = Pose(ray).within(self.pose);
         let (o, d) = (Pose(local).origin(), local.map(|row| -row[2]));
-        let [w, h] = self.size;
         let inside = |t: f32, x: f32| {
             let y = -(o[1] + t * d[1]);
-            (t > 0. && x.abs() <= w / 2. && y.abs() <= h / 2.).then_some((t, [x, y]))
+            (t > 0. && x.abs() <= wide / 2. && y.abs() <= high / 2.).then_some((t, [x, y]))
         };
         if self.curve <= 0. {
             if d[2] >= -1e-5 {
@@ -242,7 +254,7 @@ impl Placement {
             return inside(t, o[0] + t * d[0]);
         }
         // A cylinder of this radius whose axis stands in front of the middle.
-        let r = w / (TAU * self.curve);
+        let r = self.size[0] / (TAU * self.curve);
         let (qx, qz) = (o[0], o[2] - r);
         let a = d[0] * d[0] + d[2] * d[2];
         let b = qx * d[0] + qz * d[2];

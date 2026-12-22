@@ -24,7 +24,8 @@ use smithay::{
         Client, DisplayHandle, Resource,
         backend::ClientData,
         protocol::{
-            wl_buffer::WlBuffer, wl_callback::WlCallback, wl_seat::WlSeat, wl_surface::WlSurface,
+            wl_buffer::WlBuffer, wl_callback::WlCallback, wl_data_source::WlDataSource,
+            wl_seat::WlSeat, wl_surface::WlSurface,
         },
     },
     utils::Serial,
@@ -65,6 +66,11 @@ pub struct Server {
     pub last_x11_toplevel: Option<X11Window>,
     pub seat: Seat<Self>,
     pub cursor: CursorImageStatus,
+    /// Something is dragged from an app, to be dropped on it or another, and
+    /// what it looks like.
+    pub dragged: Option<Option<WlSurface>>,
+    /// The window whose app asks to have it moved, by a press on it.
+    pub moving: Option<WlSurface>,
     pub hit: Option<(u64, [f64; 2])>,
     popups: PopupManager,
     pub(crate) requests: Vec<(WlSurface, Request, bool)>,
@@ -140,6 +146,8 @@ impl Server {
             last_x11_toplevel: None,
             seat,
             cursor: CursorImageStatus::Hidden,
+            dragged: None,
+            moving: None,
             hit: None,
             popups: PopupManager::default(),
             requests: vec![],
@@ -394,6 +402,11 @@ impl XdgShellHandler for Server {
         });
         p.send_repositioned(token);
     }
+    fn move_request(&mut self, t: ToplevelSurface, _: WlSeat, serial: Serial) {
+        if self.seat.get_pointer().unwrap().has_grab(serial) {
+            self.moving = Some(t.wl_surface().clone())
+        }
+    }
     fn maximize_request(&mut self, t: ToplevelSurface) {
         self.request(t, Request::Maximized, true)
     }
@@ -446,7 +459,14 @@ impl DataDeviceHandler for Server {
         &self.data
     }
 }
-impl ClientDndGrabHandler for Server {}
+impl ClientDndGrabHandler for Server {
+    fn started(&mut self, _: Option<WlDataSource>, icon: Option<WlSurface>, _: Seat<Self>) {
+        self.dragged = Some(icon)
+    }
+    fn dropped(&mut self, _: Option<WlSurface>, _: bool, _: Seat<Self>) {
+        self.dragged = None
+    }
+}
 impl ServerDndGrabHandler for Server {
     fn send(&mut self, _: String, _: std::os::fd::OwnedFd, _: Seat<Self>) {}
 }
@@ -513,6 +533,14 @@ impl Server {
                 }
                 _ => None,
             };
+            let dragged = match (&self.dragged, self.hit) {
+                (Some(Some(d)), Some((id, [x, y])))
+                    if d.is_alive() && self.registry.id(&s) == Some(id) =>
+                {
+                    Some((d, (x.round() as i32, y.round() as i32).into()))
+                }
+                _ => None,
+            };
             let pid = || {
                 use smithay::reexports::wayland_server::Resource;
                 let pid = if let Some(x) = w.x11_surface() {
@@ -525,7 +553,7 @@ impl Server {
                 pid.filter(|p| *p > 0)
             };
             self.registry
-                .refresh(&s, w.clone(), x11_popups, cursor, pid)
+                .refresh(&s, w.clone(), x11_popups, [dragged, cursor], pid)
         }
         self.requests.retain(|(s, m, on)| {
             if let Some(id) = self.registry.id(s) {

@@ -319,7 +319,7 @@ impl Registry {
         surface: &WlSurface,
         shell: ShellWindow,
         x11_popups: Vec<(WlSurface, Point<i32, Logical>)>,
-        cursor: Option<(&WlSurface, Point<i32, Logical>)>,
+        above: [Option<(&WlSurface, Point<i32, Logical>)>; 2],
         pid: impl FnOnce() -> Option<u32>,
     ) {
         shell.on_commit();
@@ -351,7 +351,7 @@ impl Registry {
                 }
             }
         }
-        if let Some((s, p)) = cursor {
+        for (s, p) in above.into_iter().flatten() {
             let start = layers.len();
             tree(s, p, &mut layers);
             let mut i = start;
