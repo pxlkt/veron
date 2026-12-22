@@ -1,37 +1,74 @@
-# Pushing a tag like v0.1.0 builds the package and publishes it, which is
-# what packaging/install.sh then installs.
+# Pushing a tag like v0.1.0 builds veron's packages and publishes them, which is
+# what packaging/install.sh and the website's download button then get. They have
+# the same names in every release, as links to the latest one go by those.
 name: Release
 on:
   push:
     tags: ['v*']
 permissions:
-  contents: write
+  contents: read
 jobs:
-  package:
+  version:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check that the tag is the version
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          [ "$GITHUB_REF_NAME" = "v$version" ] || { echo "Cargo.toml says $version"; exit 1; }
+  arch:
+    needs: version
     runs-on: ubuntu-latest
     container: archlinux:base-devel
     steps:
       - name: Install what it is built with
         run: |
           printf '[multilib]\nInclude = /etc/pacman.d/mirrorlist\n' >> /etc/pacman.conf
-          pacman -Syu --noconfirm --needed git github-cli sudo
+          pacman -Syu --noconfirm --needed git sudo
           useradd -m build
           echo 'build ALL=(ALL) NOPASSWD: ALL' > /etc/sudoers.d/build
       - uses: actions/checkout@v4
-      - name: Check that the tag is the version
-        run: |
-          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
-          [ "$GITHUB_REF_NAME" = "v$version" ] || { echo "Cargo.toml says $version"; exit 1; }
       - name: Build
         run: |
           chown -R build .
           cd packaging
           sudo -u build makepkg --syncdeps --noconfirm
-          mv veron-*-x86_64.pkg.tar.zst veron-x86_64.pkg.tar.zst
-          sha256sum veron-x86_64.pkg.tar.zst > veron-x86_64.pkg.tar.zst.sha256
+          mkdir -p out
+          mv veron-*-x86_64.pkg.tar.zst out/veron-x86_64.pkg.tar.zst
+      - uses: actions/upload-artifact@v4
+        with:
+          name: arch
+          path: packaging/out/*
+          compression-level: 0
+          if-no-files-found: error
+  portable:
+    needs: version
+    runs-on: ubuntu-latest
+    container: ubuntu:24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        run: packaging/portable.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: portable
+          path: packaging/out/*
+          compression-level: 0
+          if-no-files-found: error
+  publish:
+    needs: [arch, portable]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: out
+          merge-multiple: true
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --generate-notes \
-            packaging/veron-x86_64.pkg.tar.zst packaging/veron-x86_64.pkg.tar.zst.sha256
+          cd out
+          for file in veron-*; do sha256sum "$file" > "$file.sha256"; done
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --generate-notes veron-*

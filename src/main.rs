@@ -48,6 +48,18 @@ fn main() -> Result<()> {
     if args.next_if(|a| a == dictation::captions::FLAG).is_some() {
         dictation::captions::run()
     }
+    if args.peek().is_some_and(|a| a == "--version") {
+        println!("veron {}", env!("CARGO_PKG_VERSION"));
+        return Ok(());
+    }
+    const USAGE: &str = "usage: veron [--headless] [-- command ...]
+       veron --attach | --status | --quit
+       veron --install | --uninstall | --get-speech
+       veron --version";
+    if args.peek().is_some_and(|a| a == "--help") {
+        println!("{USAGE}");
+        return Ok(());
+    }
     // Nothing else runs yet that could be reading the environment.
     unsafe { vr::name() }
     let script = args.peek().and_then(|a| match a.to_str()? {
@@ -71,7 +83,7 @@ fn main() -> Result<()> {
     let headless = args.next_if(|a| a == "--headless").is_some();
     ensure!(
         args.peek().is_none() || args.next().unwrap() == "--",
-        "usage: veron [--headless] [-- command ...]\n       veron --attach | --status | --quit\n       veron --install | --uninstall | --get-speech"
+        "{USAGE}"
     );
     let running = Arc::new(std::sync::atomic::AtomicBool::new(true));
     let flag = running.clone();
