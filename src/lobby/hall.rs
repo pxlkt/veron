@@ -28,6 +28,8 @@ pub struct Media {
     pub fresh: bool,
     /// Follows from the picture before it.
     pub picture: bool,
+    /// When it was shown or heard, on the host's clock.
+    pub stamp: u64,
     pub bytes: bytes::Bytes,
 }
 /// What someone says, as sound for everyone else or in writing.
@@ -48,10 +50,8 @@ struct State {
     film: u64,
     /// Why guests see or hear nothing, if something is wrong.
     trouble: Option<String>,
-    /// What a guest who comes now needs to show the next picture: how they
-    /// are encoded, and those since the last that stands on its own.
+    /// How the pictures are encoded, for whoever comes now.
     config: Option<Media>,
-    recent: Vec<Media>,
     /// The files of avatars that are worn or were sent, by their sums.
     wardrobe: HashMap<String, bytes::Bytes>,
     /// Those the host has sent, which stay, and who has yet to be told.
@@ -69,6 +69,8 @@ pub struct Hall {
     talk: broadcast::Sender<Talk>,
     guests: AtomicUsize,
     closed: AtomicBool,
+    /// Someone needs a picture that stands on its own.
+    whole: AtomicBool,
     epoch: Instant,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -133,7 +135,6 @@ impl Hall {
                 film: 0,
                 trouble: None,
                 config: None,
-                recent: vec![],
                 wardrobe: HashMap::new(),
                 lent: HashSet::new(),
                 gifts: vec![],
@@ -144,6 +145,7 @@ impl Hall {
             talk: broadcast::channel(SPOKEN).0,
             guests: AtomicUsize::new(0),
             closed: AtomicBool::new(false),
+            whole: AtomicBool::new(false),
             epoch: Instant::now(),
         })
     }
@@ -345,10 +347,10 @@ impl Hall {
     pub fn worn(&self, sum: &str) -> Option<bytes::Bytes> {
         self.state().wardrobe.get(sum).cloned()
     }
-    /// They say this, 20 ms of Opus.
-    pub fn say(&self, id: u16, opus: &[u8]) {
-        if (1..=wire::VOICE).contains(&opus.len()) {
-            let message = wire::voice(id, opus).into();
+    /// They say this, a `Said`.
+    pub fn say(&self, id: u16, said: &[u8]) {
+        if wire::Said::read(said).is_some_and(|said| said.opus.len() <= wire::VOICE) {
+            let message = wire::voice(id, said).into();
             let _ = self.talk.send(Talk::Voice(id, message));
         }
     }
@@ -379,17 +381,27 @@ impl Hall {
         }
         out
     }
-    /// What shows the picture there is now, and all that comes after it.
-    pub fn watch(&self) -> (Vec<Media>, broadcast::Receiver<Media>) {
+    /// How the pictures are encoded, if there are any yet, and all that comes
+    /// from now on. The first to show is one that stands on its own, which is
+    /// asked for.
+    pub fn watch(&self) -> (Option<Media>, broadcast::Receiver<Media>) {
         let state = self.state();
-        let catch_up = state.config.iter().chain(&state.recent).cloned();
-        (catch_up.collect(), self.media.subscribe())
+        let media = self.media.subscribe();
+        self.ask();
+        (state.config.clone(), media)
+    }
+    /// Someone cannot show the next picture unless it stands on its own.
+    pub fn ask(&self) {
+        self.whole.store(true, Ordering::Release)
+    }
+    /// Whether the next picture has to, for the one who sees to it.
+    pub fn asked(&self) -> bool {
+        self.whole.swap(false, Ordering::AcqRel)
     }
     /// Another film begins. Only what comes with its number is shown.
     pub fn film(&self) -> u64 {
         let mut state = self.state();
         state.film += 1;
-        state.recent.clear();
         state.config = None;
         state.trouble = None;
         state.film
@@ -408,13 +420,13 @@ impl Hall {
         let config = Media {
             fresh: true,
             picture: false,
+            stamp: 0,
             bytes: bytes.into(),
         };
         let mut state = self.state();
         if film != state.film {
             return;
         }
-        state.recent.clear();
         state.config = Some(config.clone());
         let _ = self.media.send(config);
     }
@@ -422,24 +434,19 @@ impl Hall {
         let media = Media {
             fresh: key,
             picture: true,
+            stamp,
             bytes: wire::picture(key, stamp, data).into(),
         };
-        let mut state = self.state();
-        if film != state.film {
-            return;
+        let state = self.state();
+        if film == state.film {
+            let _ = self.media.send(media);
         }
-        if key {
-            state.recent.clear()
-        }
-        if key || !state.recent.is_empty() {
-            state.recent.push(media.clone())
-        }
-        let _ = self.media.send(media);
     }
     pub fn sound(&self, stamp: u64, data: &[u8]) {
         let _ = self.media.send(Media {
             fresh: true,
             picture: false,
+            stamp,
             bytes: wire::sound(stamp, data).into(),
         });
     }
@@ -512,7 +519,8 @@ pub mod tests {
         hall.say(id, &[7; 40]);
         // What cannot be 20 ms of a voice is not passed on.
         hall.say(id, &[]);
-        hall.say(id, &[7; wire::VOICE + 1]);
+        hall.say(id, &[7; 2]);
+        hall.say(id, &[7; wire::VOICE + 3]);
         let text = "Hello".to_string();
         hall.caption(Caption { id, text });
         let Ok(Talk::Voice(from, bytes)) = talk.try_recv() else {
@@ -579,21 +587,22 @@ pub mod tests {
         assert!(avatar.parts.values().all(|sum| hall.worn(sum).is_some()))
     }
     #[test]
-    fn who_comes_late_starts_at_a_whole_picture() {
+    fn who_comes_late_gets_a_whole_picture() {
         let hall = Hall::new("Pxl", "", room(None), 0);
         let film = hall.film();
         hall.configure(film, [2, 2], &[9]);
-        for (i, key) in [true, false, true, false, false].into_iter().enumerate() {
-            hall.show(film, key, i as u64, &[i as u8])
-        }
-        let (seen, mut next) = hall.watch();
+        hall.show(film, true, 1, &[1]);
+        assert!(!hall.asked());
+        let (config, mut next) = hall.watch();
         let last = |m: &Media| *m.bytes.last().unwrap();
-        assert_eq!(seen.iter().map(last).collect::<Vec<_>>(), [9, 2, 3, 4]);
+        assert_eq!(last(&config.unwrap()), 9);
+        // It is asked for once.
+        assert!(hall.asked() && !hall.asked());
         hall.sound(7, &[5]);
         assert_eq!(last(&next.try_recv().unwrap()), 5);
         // The one before it has nothing more to show.
         hall.film();
         hall.show(film, true, 8, &[6]);
-        assert!(hall.watch().0.is_empty())
+        assert!(hall.watch().0.is_none() && next.try_recv().is_err())
     }
 }

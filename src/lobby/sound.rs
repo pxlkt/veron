@@ -1,7 +1,6 @@
 //! What the app on the theater screen plays, as Opus for the guests. A stream
 //! of veron's own is linked to every one of the app's, beside wherever they
-//! play already, and PipeWire mixes them. While the app is silent, or there is
-//! none, silence goes out: the sound is the clock that players go by.
+//! play already, and PipeWire mixes them. Silence is not sent.
 use super::{hall::Hall, voice::format};
 use anyhow::Result;
 use pipewire as pw;
@@ -15,19 +14,23 @@ use std::{
     rc::Rc,
     sync::Arc,
     thread::JoinHandle,
-    time::Duration,
 };
 
-const RATE: u32 = 48000;
+pub const RATE: u32 = 48000;
 const CHANNELS: usize = 2;
-/// Every packet is this long, and as many samples of each channel.
-const PACKET: Duration = Duration::from_millis(20);
-const SAMPLES: usize = RATE as usize / 50;
+/// Every packet has this many samples of each channel: 10 ms.
+pub const PACKET: usize = RATE as usize / 100;
 const BITRATE: i32 = 128_000;
-/// Sound this late is not waited for. Any that waits longer than `FULL` is
-/// left out: the clocks have come apart, or the app was stopped for a while.
-const LATE: Duration = Duration::from_millis(60);
-const FULL: usize = RATE as usize / 5 * CHANNELS;
+/// The samples are taken to follow each other unless they come this much sooner
+/// or later than that, in microseconds: the app has paused.
+const OFF: i64 = 30_000;
+/// We hear of samples late if the computer is busy, and never too soon. So their
+/// stamp goes one part in this many of the way to a sooner time each time, but
+/// to a later one only as much as clocks come apart, in microseconds.
+const SOONER: i64 = 8;
+const LATER: i64 = 20;
+/// After this many silent packets, what the encoder still had is out.
+const QUIET: u32 = 3;
 
 enum Order {
     /// Listen to this process and those it has started.
@@ -153,54 +156,59 @@ impl Graph {
         }
     }
 }
+/// How long this many samples of both channels take, in microseconds.
+fn length(samples: usize) -> i64 {
+    (samples / CHANNELS) as i64 * 1_000_000 / i64::from(RATE)
+}
+/// How much of it to make up for if samples seem to be this much later than
+/// they should be.
+fn follow(off: i64) -> i64 {
+    match off {
+        _ if off.abs() > OFF => off,
+        ..0 => off / SOONER,
+        _ => off.min(LATER),
+    }
+}
 /// Sound on its way out.
 struct Out {
+    hall: Arc<Hall>,
     encoder: opus::Encoder,
     heard: VecDeque<f32>,
-    /// When the next packet's first sample was heard, on the host's clock.
-    next: u64,
+    /// When the first of it was heard, on the host's clock.
+    first: i64,
+    /// How many packets were silent since the last that was not.
+    quiet: u32,
 }
 impl Out {
-    fn hear(&mut self, samples: impl Iterator<Item = f32>) {
+    /// The last of these samples is heard now.
+    fn hear(&mut self, samples: &[f32]) {
         self.heard.extend(samples);
-        let over = self.heard.len().saturating_sub(FULL);
-        // Whole samples of both channels.
-        self.heard
-            .drain(..over.next_multiple_of(CHANNELS).min(self.heard.len()));
-    }
-    /// Send all that is due by now.
-    fn send(&mut self, hall: &Hall) {
-        let now = hall.stamp();
-        let packet = PACKET.as_micros() as u64;
-        let late = LATE.as_micros() as u64;
-        // After a pause it goes on from here.
-        if now > self.next + 10 * late {
-            self.next = now - packet
-        }
-        while self.next + packet <= now {
-            let ready = self.heard.len() >= SAMPLES * CHANNELS;
-            if !ready && self.next + packet + late > now {
-                return;
-            }
-            let mut samples: Vec<f32> = if ready {
-                self.heard.drain(..SAMPLES * CHANNELS).collect()
+        let off = self.hall.stamp() as i64 - length(self.heard.len()) - self.first;
+        self.first += follow(off);
+        while self.heard.len() >= PACKET * CHANNELS {
+            let packet: Vec<f32> = self.heard.drain(..PACKET * CHANNELS).collect();
+            let stamp = self.first.max(0) as u64;
+            self.first += length(packet.len());
+            self.quiet = if packet.iter().all(|v| *v == 0.) {
+                self.quiet.saturating_add(1)
             } else {
-                self.heard.drain(..).collect()
+                0
             };
-            samples.resize(SAMPLES * CHANNELS, 0.);
-            match self.encoder.encode_vec_float(&samples, 1500) {
-                Ok(bytes) => hall.sound(self.next, &bytes),
+            if self.quiet > QUIET {
+                continue;
+            }
+            match self.encoder.encode_vec_float(&packet, 1500) {
+                Ok(bytes) => self.hall.sound(stamp, &bytes),
                 Err(e) => eprintln!("lobby: sound: {e}"),
             }
-            self.next += packet
         }
     }
 }
 fn run(hall: &Arc<Hall>, orders: pw::channel::Receiver<Order>) -> Result<()> {
-    let mut encoder = opus::Encoder::new(RATE, opus::Channels::Stereo, opus::Application::Audio)?;
+    // It looks ahead less than it does for `Audio`, and sounds the same.
+    let application = opus::Application::LowDelay;
+    let mut encoder = opus::Encoder::new(RATE, opus::Channels::Stereo, application)?;
     encoder.set_bitrate(opus::Bitrate::Bits(BITRATE))?;
-    // Silence costs next to nothing.
-    encoder.set_dtx(true)?;
     pw::init();
     let main = pw::main_loop::MainLoopRc::new(None)?;
     let context = pw::context::ContextRc::new(&main, None)?;
@@ -213,34 +221,41 @@ fn run(hall: &Arc<Hall>, orders: pw::channel::Receiver<Order>) -> Result<()> {
             *pw::keys::MEDIA_TYPE => "Audio",
             *pw::keys::MEDIA_CATEGORY => "Capture",
             *pw::keys::NODE_DESCRIPTION => "Veron lobby",
+            *pw::keys::NODE_LATENCY => "480/48000",
             // Only what is linked below is for it to hear.
             *pw::keys::NODE_AUTOCONNECT => "false",
         },
     )?;
-    let out = Rc::new(RefCell::new(Out {
+    let out = Out {
+        hall: hall.clone(),
         encoder,
         heard: VecDeque::new(),
-        next: hall.stamp(),
-    }));
+        first: 0,
+        quiet: QUIET,
+    };
     let graph = Rc::new(RefCell::new(Graph::default()));
     let relink = {
         let (graph, core, stream) = (graph.clone(), core.clone(), stream.clone());
         Rc::new(move || graph.borrow_mut().link(&core, stream.node_id()))
     };
     let _heard = stream
-        .add_local_listener_with_user_data(out.clone())
+        .add_local_listener_with_user_data(out)
         .process(|stream, out| {
-            let Some(mut buffer) = stream.dequeue_buffer() else {
-                return;
-            };
-            let Some(data) = buffer.datas_mut().first_mut() else {
-                return;
-            };
-            let (from, len) = (data.chunk().offset() as usize, data.chunk().size() as usize);
-            let bytes = data.data().and_then(|all| all.get(from..from + len));
-            let samples = bytes.unwrap_or_default().as_chunks::<4>().0;
-            out.borrow_mut()
-                .hear(samples.iter().map(|v| f32::from_le_bytes(*v)))
+            // There are several if this thread was held up, and only the last
+            // of them is of now.
+            let mut heard = vec![];
+            while let Some(mut buffer) = stream.dequeue_buffer() {
+                let Some(data) = buffer.datas_mut().first_mut() else {
+                    continue;
+                };
+                let (from, len) = (data.chunk().offset() as usize, data.chunk().size() as usize);
+                let bytes = data.data().and_then(|all| all.get(from..from + len));
+                let samples = bytes.unwrap_or_default().as_chunks::<4>().0;
+                heard.extend(samples.iter().map(|v| f32::from_le_bytes(*v)))
+            }
+            if !heard.is_empty() {
+                out.hear(&heard)
+            }
         })
         .register()?;
     // A client's process is told only to who looks at the client.
@@ -326,13 +341,6 @@ fn run(hall: &Arc<Hall>, orders: pw::channel::Receiver<Order>) -> Result<()> {
             }
         }
     });
-    let hall = hall.clone();
-    let clock = main
-        .loop_()
-        .add_timer(move |_| out.borrow_mut().send(&hall));
-    clock
-        .update_timer(Some(PACKET / 2), Some(PACKET / 2))
-        .into_result()?;
     main.run();
     Ok(())
 }
@@ -344,6 +352,7 @@ mod tests {
         wire::{Kind, stamp},
     };
     use std::process::Command;
+    use std::time::Duration;
     #[test]
     fn children_belong_to_who_started_them() {
         let own = std::process::id();
@@ -353,8 +362,27 @@ mod tests {
         let _ = child.kill();
         let _ = child.wait();
     }
-    /// A program plays a tone, and a guest hears that and nothing else, then
-    /// silence, without a gap in the clock.
+    /// We hear of most samples late, and now and then at once. Their clock is
+    /// slower than ours.
+    #[test]
+    fn a_busy_computer_does_not_shift_the_sound() {
+        let mut first = 0;
+        for i in 0..6000 {
+            let late = [22_000, 7_000, 0, 15_000, 3_000][i % 5];
+            let time = 1_000_000 + i as i64 * 10_001;
+            let step = follow(time + late - first);
+            first += step;
+            if i > 100 {
+                assert!(step.abs() < 500, "{i} {step}");
+                assert!((first - time).abs() < 1500, "{i} {}", first - time)
+            }
+            first += 10_000
+        }
+        // It goes on from where it is after a pause.
+        assert_eq!((follow(400_000), follow(-400_000)), (400_000, -400_000));
+    }
+    /// A program plays a tone, and a guest hears that and nothing else, for as
+    /// long as it plays.
     #[test]
     #[ignore = "needs PipeWire"]
     fn an_app_is_heard() -> Result<()> {
@@ -382,6 +410,8 @@ mod tests {
                 "2",
             ])
             .arg(&file)
+            // Nobody at this computer is to hear it.
+            .env("PIPEWIRE_AUTOCONNECT", "false")
             .spawn()?;
         // By the process that started it, as a browser's sound is.
         sound.listen(Some(std::process::id()));
@@ -397,14 +427,19 @@ mod tests {
             };
             let (at, data) = stamp(rest).unwrap();
             stamps.push(at);
-            let mut samples = [0.; SAMPLES * CHANNELS];
+            let mut samples = [0.; PACKET * CHANNELS];
             decoder.decode_float(data, &mut samples, false)?;
-            let left = samples.iter().step_by(2).map(|v| v * v).sum::<f32>() / SAMPLES as f32;
+            let left = samples.iter().step_by(2).map(|v| v * v).sum::<f32>() / PACKET as f32;
             loud += ((0.008..0.03).contains(&left.sqrt())) as i32
         }
         eprintln!("{} packets, {loud} with the tone", stamps.len());
-        assert!(stamps.windows(2).all(|v| v[1] - v[0] == 20_000));
-        assert!(stamps.len() > 150 && loud > 60);
+        // If we heard of the first late, those after them make up for it.
+        // Guests do not mind 5 ms.
+        let most = |i: usize| if i < 20 { 5000 } else { 500 };
+        let apart = stamps.windows(2).map(|v| v[1].abs_diff(v[0] + 10_000));
+        let apart: Vec<_> = apart.enumerate().filter(|v| v.1 >= most(v.0)).collect();
+        assert!(apart.is_empty(), "{apart:?}");
+        assert!((180..240).contains(&stamps.len()) && loud > 170);
         Ok(())
     }
 }

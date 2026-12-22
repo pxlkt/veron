@@ -29,11 +29,12 @@ its apps stay when SteamVR, Steam or the headset go.
 
 ## Run
 
-Use Linux with Rust, CMake, a C++ compiler, libclang, libxkbcommon, PangoCairo, GdkPixbuf, glslc and
-a Vulkan 1.1 graphics/compute device with VK_KHR_push_descriptor. Install
-Xwayland for X11 clients. The binary uses the actions, services, scripts
-and assets of the checkout it was built in, or those in `share/veron` beside
-its `bin` once installed (src/files.rs).
+Use Linux with Rust, CMake, a C++ compiler, libclang, libxkbcommon,
+PangoCairo, GdkPixbuf, glslc, FFmpeg's libraries with pkg-config, and a
+Vulkan 1.1 graphics/compute device with VK_KHR_push_descriptor. Install
+Xwayland for X11 clients. The binary uses the actions, services, scripts and
+assets of the checkout it was built in, or those in `share/veron` beside its
+`bin` once installed (src/files.rs).
 
 The speech engine's Vulkan backend needs the Vulkan and SPIR-V headers to
 build (`vulkan-headers` and `spirv-headers` on Arch). Without the packages,
@@ -586,7 +587,7 @@ reachable. The code friends type is the tunnel's name without its
 
 ```
  host                                             guests
- the screen -> ffmpeg (H.264) -+                  +-> veron: mpv in a window
+ the screen -> FFmpeg (H.264) -+                  +-> veron: a window (player.rs)
  its sound  -> PipeWire (Opus) +-> server -> tunnel
  room, seats, heads and hands -+   (axum)         +-> browser: web/dist
  everyone's voices  <- (Opus) -> server <- tunnel <- guests
@@ -594,26 +595,45 @@ reachable. The code friends type is the tunnel's name without its
 
 - **One socket each.** Text messages are JSON: who joined, the room, the seats.
   Binary ones are pictures, sound, and where everyone's head, hands and
-  fingers are (src/lobby/wire.rs). Guests send only their seat, those, their voice
-  and the files of their avatar. The
-  screen is output only, and nothing of theirs reaches the host's apps.
+  fingers are (src/lobby/wire.rs). Guests send only their seat, those, their voice,
+  the files of their avatar, whether they are muted, and how far they have got
+  with the film. The screen is output only, and nothing of theirs reaches the
+  host's apps.
 - **The film** (film.rs) is the window on the theater screen, scaled on the GPU
   and encoded by the graphics card if it can. Resolution and frame rate are the
   host's, and set the most bandwidth it takes for each guest: 8 Mbit/s at 1080p
   and 60. A window that does not change is sent four times a second, and nothing
-  is encoded while nobody watches. A guest who falls behind skips to the next
-  picture that stands on its own, at most two seconds on.
-- **The sound** (sound.rs) is only that of the app on the screen.
+  is encoded while nobody watches. FFmpeg is a library here (codec.c, codec.rs):
+  as a program it keeps a picture or two to itself. Whole pictures are large and
+  take long to arrive, so there are none but for who joins or lost something.
+- **Falling behind.** Guests say which picture was the last to reach them
+  (`Seen`), and that they lost some or decode too slowly (`Lost`). To a guest
+  who is 0.7 s behind the host sends nothing more of the film until they have
+  caught up (server.rs), and then a whole picture. Without that the film would
+  wait in the tunnel.
+- **The sound** (sound.rs) is only that of the app on the screen, in packets of
+  10 ms.
+- **When it is due.** The host stamps every picture and packet of sound. Guests
+  watch how long those take (due.rs) and show each at its stamp and nearly the
+  longest of the last ten seconds, so the delay is what the connection needs and
+  no more. What happens once in that time does not count. Pictures and sound
+  share it. The sound follows by playing up to 1 % faster or slower, or by
+  leaving out or repeating a piece where nobody hears it (track.rs), and what is
+  missing is guessed. Sound may be 80 ms after its picture; if headphones take
+  longer, the pictures wait.
 - **The screen can be empty.** With others there, taking the window off it, or
   closing it, leaves theater open with a black screen, and any window goes on it
   next. Exiting theater asks first, as that closes the lobby or leaves it.
 - **Voices** (voice/) are on unless muted, which is remembered. RNNoise
   (`nnnoiseless`) takes the noise out of the default microphone and says what is
   speech (mic.rs), and only that goes out, at 32 kbit/s. The host passes it on.
-  Each listener mixes for themselves (mixer.rs): a voice waits 0.1 s for what
-  comes late, then reaches each ear as late, as loud and as dull as it would from
-  where that head is and faces (space.rs). Nothing takes out echoes, so wear
-  headphones or the headset.
+  Each listener mixes for themselves (mixer.rs): a voice waits for as long as
+  its way here takes, as the film does, then reaches each ear as late, as loud
+  and as dull as it would from where that head is and faces (space.rs). The
+  beginning of a sentence is held back until it is known to be speech; its
+  packets say for how long, and the listener makes up for it instead of being
+  late from there on. Nothing takes out echoes, so wear headphones or the
+  headset.
 - **Every place sounds as it looks.** acoustics.rs has the size of each room, what
   its walls swallow and how long it rings, 0.1 to 1.3 s, and works out its first
   reflections and its tail. Browsers fetch the same as WAV from
@@ -629,9 +649,11 @@ reachable. The code friends type is the tunnel's name without its
 - **The tunnel** (tunnel.rs) has its name before the world does. Whoever asks for
   it too early is told for a minute that there is none, so the code shows only
   once Cloudflare's own nameservers all know it, 3 to 15 seconds in.
-- **Guests in veron** (guest.rs) get the film as a window that goes straight to
-  theater. Their room follows the host's and their seat is their own. Closing the
-  window or leaving theater leaves the lobby.
+- **Guests in veron** (guest.rs) get the film as a window of veron's own
+  (player.rs) that goes straight to theater. The graphics card decodes it, and
+  its pictures reach the compositor without being copied. Their room follows the
+  host's and their seat is their own. Closing the window or leaving theater
+  leaves the lobby.
 - **Guests in a browser** get web/dist from the host, so both are always of the
   same version. Build it with `bun run build` in web; without it no lobby opens.
 - **Everyone** wears their avatar ([AVATARS](AVATARS.md), src/avatar): the head

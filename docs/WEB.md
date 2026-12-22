@@ -73,8 +73,9 @@ that leads somewhere wants a step in `cases` of src/ui/shell/web.rs.
 | src/lobby/wire.rs | web/src/app/wire.ts |
 | src/avatar | web/src/avatar |
 | src/vulkan/figure.rs | web/src/render/figures.ts |
-| src/lobby/guest.rs | web/src/app/{lobby,stream}.ts |
-| src/lobby/voice, with Web Audio for its mixer | web/src/app/voice.ts |
+| src/lobby/guest.rs, player.rs | web/src/app/{lobby,stream}.ts |
+| src/lobby/{due,track}.rs | web/src/app/{due,track}.ts, in worklet.ts for sound |
+| src/lobby/voice, with Web Audio for its mixer | web/src/app/{voice,worklet}.ts |
 | src/main.rs, src/vr.rs | web/src/app |
 
 Rooms, seats, screens, glyphs, previews and the names of environments are not

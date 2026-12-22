@@ -1,23 +1,20 @@
 //! The guest's side of a lobby in Veron: a connection to someone else's, whose
-//! film plays in a window of mpv that theater has on its screen.
+//! film plays in a window that theater has on its screen.
 use super::{
-    matroska::Writer,
-    tunnel::{DOMAIN, bound},
+    player::Player,
+    tunnel::DOMAIN,
     voice::Ears,
     wire::{self, Body, Caption, FromGuest, Kind, Member, Refusal, Room, ToGuest, stamp},
 };
 use crate::avatar::{Avatar, Fetch, Look, folder::LARGEST};
-use anyhow::{Context, Result};
+use anyhow::Result;
 use bytes::Bytes;
 use futures_util::{SinkExt, StreamExt};
-use std::{
-    ffi::OsString,
-    io::Write,
-    process::{Child, Command, Stdio},
-    sync::mpsc,
-    time::Duration,
+use std::{ffi::OsString, sync::mpsc, time::Duration};
+use tokio::{
+    sync::mpsc as queue,
+    time::{Instant, MissedTickBehavior, interval, timeout, timeout_at},
 };
-use tokio::{sync::mpsc as queue, time::timeout};
 use tokio_tungstenite::{connect_async_with_config, tungstenite::Message};
 
 /// The app ID of the film's window.
@@ -30,8 +27,8 @@ const PATIENCE: Duration = Duration::from_secs(12);
 /// A host that says nothing for this long is gone. It asks how we are more
 /// often than that.
 const SILENCE: Duration = Duration::from_secs(30);
-/// This many messages wait for the player before pictures are left out.
-const WAITING: usize = 512;
+/// The host hears this often which picture was the last to come.
+const SAY: Duration = Duration::from_millis(200);
 
 pub enum Told {
     Welcome(u16),
@@ -209,9 +206,30 @@ async fn attend(
     };
     let text = |v: &FromGuest| serde_json::to_string(v).map(|v| Message::Text(v.into()));
     socket.send(text(&join)?).await?;
-    let mut player = None;
+    let mut player: Option<Player> = None;
+    // The last picture that came, and the last the host knows of.
+    let (mut seen, mut told) = (0, 0);
+    let mut saying = interval(SAY);
+    saying.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    let mut heard = Instant::now();
     loop {
+        let lost = async {
+            match &mut player {
+                Some(player) => player.says.recv().await,
+                None => std::future::pending().await,
+            }
+        };
         tokio::select! {
+            lost = lost => {
+                let Some(lost) = lost else {
+                    return Ok("The film's window has closed");
+                };
+                timeout(PATIENCE, socket.send(text(&lost)?)).await??
+            }
+            _ = saying.tick(), if seen != told => {
+                told = seen;
+                timeout(PATIENCE, socket.send(text(&FromGuest::Seen(seen))?)).await??
+            }
             say = said.recv() => {
                 let message = match say {
                     None => {
@@ -233,14 +251,15 @@ async fn attend(
                 };
                 timeout(PATIENCE, socket.send(message)).await??
             }
-            message = timeout(SILENCE, socket.next()) => {
+            message = timeout_at(heard + SILENCE, socket.next()) => {
+                heard = Instant::now();
                 let Some(message) = message? else {
                     return Ok("The lobby has closed");
                 };
                 match message? {
                     Message::Text(text) => match serde_json::from_str(&text)? {
                         ToGuest::Welcome(id) => {
-                            player = Some(Screen::open(display.clone())?);
+                            player = Some(Player::open(display.clone(), ears.clock.clone())?);
                             let _ = tell.send(Told::Welcome(id));
                         }
                         ToGuest::Refused(Refusal::Password) => {
@@ -267,7 +286,17 @@ async fn attend(
                                 ears.hear(id, bytes.slice_ref(opus))
                             }
                         }
-                        Some(_) => if let Some(player) = &mut player {
+                        Some((Kind::Sound, rest)) => {
+                            if let Some((at, opus)) = stamp(rest) {
+                                ears.film(at as i64, bytes.slice_ref(opus))
+                            }
+                        }
+                        Some((kind, rest)) => if let Some(player) = &mut player {
+                            if kind == Kind::Picture
+                                && let Some((at, _)) = rest.get(1..).and_then(stamp)
+                            {
+                                seen = at
+                            }
                             player.show(bytes)
                         },
                         None => {}
@@ -288,88 +317,6 @@ fn bodies(mut rest: &[u8]) -> Vec<(u16, Body)> {
         rest = after
     }
     out
-}
-/// mpv, playing what comes in. It ends with this, or when its window is
-/// closed.
-struct Screen {
-    child: Child,
-    messages: mpsc::SyncSender<Bytes>,
-    /// Pictures were left out, and those that follow from them show nothing.
-    lost: bool,
-}
-impl Screen {
-    fn open(display: Option<OsString>) -> Result<Self> {
-        let mut command = Command::new("mpv");
-        command
-            .args(["--no-config", "--no-terminal", "--force-window=immediate"])
-            .arg(format!("--wayland-app-id={APP}"))
-            .args(["--title=Lobby", "--osc=no", "--osd-level=0"])
-            // It is there to be watched, and only the host decides what.
-            .args(["--input-default-bindings=no", "--input-vo-keyboard=no"])
-            .args(["--cursor-autohide=always", "--hwdec=auto-safe"])
-            // The pictures say their size, which may change.
-            .arg("--video-aspect-override=no")
-            // Wait a little, so that what comes late is still on time.
-            .args(["--cache=yes", "--cache-pause-initial=yes"])
-            .args(["--cache-pause-wait=0.25", "--demuxer-max-bytes=64MiB"])
-            .arg("-")
-            .env_remove("DISPLAY")
-            .stdin(Stdio::piped());
-        if let Some(display) = display {
-            command.env("WAYLAND_DISPLAY", display);
-        }
-        let mut child = bound(&mut command).spawn().context("mpv does not start")?;
-        let mut input = child.stdin.take().context("mpv's input")?;
-        let (messages, coming) = mpsc::sync_channel::<Bytes>(WAITING);
-        std::thread::spawn(move || {
-            let mut file = Writer::default();
-            for message in coming {
-                if input.write_all(&write(&mut file, &message)).is_err() {
-                    break;
-                }
-            }
-        });
-        Ok(Self {
-            child,
-            messages,
-            lost: false,
-        })
-    }
-    fn show(&mut self, message: Bytes) {
-        let picture = message[0] == Kind::Picture as u8;
-        let whole = picture && message.get(1) == Some(&1);
-        self.lost &= !whole;
-        if picture && self.lost {
-            return;
-        }
-        // One that is stuck must not hold up the connection.
-        if self.messages.try_send(message).is_err() {
-            self.lost = true
-        }
-    }
-}
-impl Drop for Screen {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
-}
-/// What a message adds to the film.
-fn write(file: &mut Writer, message: &[u8]) -> Vec<u8> {
-    let written = match Kind::of(message) {
-        Some((Kind::Config, rest)) => {
-            rest.split_first_chunk::<4>().map(|([a, b, c, d], config)| {
-                let size = [u16::from_le_bytes([*a, *b]), u16::from_le_bytes([*c, *d])];
-                file.configure(size, config)
-            })
-        }
-        Some((Kind::Picture, [key, rest @ ..])) => {
-            stamp(rest).map(|(at, data)| file.picture(*key == 1, at, data))
-        }
-        Some((Kind::Sound, rest)) => stamp(rest).map(|(at, data)| file.sound(at, data)),
-        _ => None,
-    };
-    written.unwrap_or_default()
 }
 #[test]
 fn a_code_says_where_its_lobby_is() {

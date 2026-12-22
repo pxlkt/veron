@@ -66,7 +66,7 @@ const press = async (x: number, y: number) => {
 };
 // How much of the film was shown and heard, by what the page does with it.
 await browser.run(`{
-  window.seen = { pictures: new Set(), peak: 0, sounds: 0, voices: 0, loudest: 0 };
+  window.seen = { pictures: new Set(), sounds: 0, peak: 0, voices: 0, loudest: 0 };
   const upload = WebGL2RenderingContext.prototype.texImage2D;
   const part = WebGL2RenderingContext.prototype.texSubImage2D;
   const look = (all) => {
@@ -81,14 +81,24 @@ await browser.run(`{
     look(all);
     return part.apply(this, all);
   };
-  const start = AudioBufferSourceNode.prototype.start;
-  AudioBufferSourceNode.prototype.start = function (...all) {
-    // A film is for both ears, and a voice is placed.
-    const voice = this.buffer.numberOfChannels === 1;
-    seen[voice ? "voices" : "sounds"]++;
-    const peak = voice ? "loudest" : "peak";
-    for (const v of this.buffer.getChannelData(0)) seen[peak] = Math.max(seen[peak], Math.abs(v));
-    return start.apply(this, all);
+  // Both are looked at as often, and count while they are not silent.
+  const listen = (node, count, peak) => {
+    const ear = new AnalyserNode(node.context, { fftSize: 4096 });
+    node.connect(ear);
+    const heard = new Float32Array(ear.fftSize);
+    setInterval(() => {
+      ear.getFloatTimeDomainData(heard);
+      const most = Math.max(...heard.map(Math.abs));
+      seen[count] += most > 0.001;
+      seen[peak] = Math.max(seen[peak], most);
+    }, 50);
+  };
+  window.AudioWorkletNode = class extends AudioWorkletNode {
+    constructor(context, name, options) {
+      super(context, name, options);
+      if (name === "player") listen(this, "sounds", "peak");
+      if (name === "speaker") listen(this, "voices", "loudest");
+    }
   };
 }`);
 try {
@@ -109,11 +119,11 @@ try {
   await Bun.sleep(3000);
   const seen = await browser.run<Seen>(film);
   const rate = Math.round((seen.pictures - before.pictures) / 3);
-  console.log(`${rate} pictures and ${Math.round((seen.sounds - before.sounds) / 3)} sounds a second, peak ${seen.peak}`);
+  console.log(`${rate} pictures a second, sound ${seen.sounds} times, peak ${seen.peak}`);
   if (rate < 20) throw new Error("the film does not play");
   if (!seen.peak) throw new Error("the film is silent");
-  console.log(`${seen.voices} parts of a voice, peak ${seen.loudest}`);
-  if (seen.voices < 50 || seen.loudest < 0.02) throw new Error("the host is not heard");
+  console.log(`a voice ${seen.voices} times, peak ${seen.loudest}`);
+  if (seen.voices < 20 || seen.loudest < 0.02) throw new Error("the host is not heard");
   if (avatar) {
     await browser.choose("#folder", avatar);
     await Bun.sleep(3500);

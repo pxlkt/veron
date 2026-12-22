@@ -1,5 +1,6 @@
-//! The microphone and the voices as streams of PipeWire's.
+//! The microphone, the voices and a guest's film as streams of PipeWire's.
 use super::{Mouth, Order, RATE, Shared, lock, mic::Mic, mixer::Mixer};
+use crate::lobby::{due::Clock, track::Track, wire::HOST};
 use anyhow::{Context, Result};
 use pipewire as pw;
 use pw::{
@@ -39,6 +40,32 @@ pub fn format(channels: usize) -> Result<Vec<u8>> {
     let out = std::io::Cursor::new(vec![]);
     Ok(PodSerializer::serialize(out, &object)?.0.into_inner())
 }
+/// Sound may be heard this much later than its picture is seen, and nobody
+/// notices, in microseconds. Headphones may take longer than that, and then
+/// the pictures wait for them.
+const UNNOTICED: i64 = 80_000;
+/// The film's sound.
+struct Film {
+    track: Track<2>,
+    clock: Clock,
+    /// How long before a sound is due it is asked for.
+    ahead: i64,
+}
+impl Film {
+    fn hear(&mut self, stamp: i64, opus: &[u8]) -> Result<()> {
+        let there = self.clock.now() + self.ahead;
+        self.clock.due().came(there, stamp);
+        self.track.hear(stamp, opus)?;
+        Ok(())
+    }
+    /// What is played now is heard this many microseconds later.
+    fn play(&mut self, delay: i64, out: &mut [[f32; 2]]) {
+        let later = (delay - UNNOTICED).max(0);
+        self.ahead = later + (out.len() as i64 * 1_000_000 / i64::from(RATE));
+        let due = self.clock.due().stamp(self.clock.now() + later);
+        self.track.play(due, out);
+    }
+}
 fn connect(stream: &StreamRc, direction: Direction, channels: usize) -> Result<()> {
     let format = format(channels)?;
     let format = Pod::from_bytes(&format).context("no format")?;
@@ -50,16 +77,22 @@ struct Ours {
     id: u16,
     mic: Mic,
     mixer: Mixer,
+    film: Film,
     mouth: Mouth,
     /// How loud we are, while we speak, and for how many looks more.
     level: Option<(f32, u32)>,
 }
 impl Ours {
-    fn new(id: u16, mouth: Mouth) -> Result<Rc<RefCell<Self>>> {
+    fn new(id: u16, mouth: Mouth, clock: Clock) -> Result<Rc<RefCell<Self>>> {
         Ok(Rc::new(RefCell::new(Self {
             id,
             mic: Mic::new()?,
             mixer: Mixer::default(),
+            film: Film {
+                track: Track::new()?,
+                clock,
+                ahead: 10_000,
+            },
             mouth,
             level: None,
         })))
@@ -74,6 +107,11 @@ impl Ours {
         }
         said.packets.into_iter().for_each(&self.mouth)
     }
+    /// Everyone else.
+    fn play(&mut self, out: &mut [[f32; 2]]) {
+        let now = self.film.clock.now();
+        self.mixer.play(now, out)
+    }
     fn look(&mut self, told: &Shared) {
         let less = |(v, left): (f32, u32)| Some((v, left.checked_sub(1)?));
         self.level = self.level.and_then(less);
@@ -83,9 +121,15 @@ impl Ours {
     /// Says what is left to do: the microphone turned on or off, or the end.
     fn obey(&mut self, order: Order) -> Option<Then> {
         match order {
-            Order::Hear(id, opus) => {
-                if let Err(e) = self.mixer.hear(id, &opus) {
+            Order::Hear(id, said) => {
+                let now = self.film.clock.now();
+                if let Err(e) = self.mixer.hear(now, id, &said) {
                     eprintln!("lobby: a voice: {e}")
+                }
+            }
+            Order::Film(stamp, opus) => {
+                if let Err(e) = self.film.hear(stamp, &opus) {
+                    eprintln!("lobby: the film's sound: {e}")
                 }
             }
             Order::Scene(scene) => self.mixer.stand(scene),
@@ -100,6 +144,39 @@ impl Ours {
         None
     }
 }
+/// Give a stream what it asks for.
+fn fill(stream: &pw::stream::Stream, play: impl FnOnce(&mut [[f32; 2]])) {
+    let Some(mut buffer) = stream.dequeue_buffer() else {
+        return;
+    };
+    let wanted = buffer.requested() as usize;
+    let Some(data) = buffer.datas_mut().first_mut() else {
+        return;
+    };
+    let mut count = 0;
+    if let Some(bytes) = data.data() {
+        count = bytes.len() / 8;
+        if wanted > 0 {
+            count = count.min(wanted)
+        }
+        let mut samples = vec![[0f32; 2]; count];
+        play(&mut samples);
+        let samples = samples.as_flattened();
+        for (to, v) in bytes.as_chunks_mut::<4>().0.iter_mut().zip(samples) {
+            *to = v.to_le_bytes()
+        }
+    }
+    let chunk = data.chunk_mut();
+    *chunk.offset_mut() = 0;
+    *chunk.stride_mut() = 8;
+    *chunk.size_mut() = (count * 8) as u32
+}
+/// How long it takes until what a stream is given is heard, in microseconds.
+fn delay(stream: &pw::stream::Stream) -> i64 {
+    let Ok(time) = stream.time() else { return 0 };
+    let rate = time.rate();
+    time.delay() * 1_000_000 * i64::from(rate.num) / i64::from(rate.denom.max(1))
+}
 enum Then {
     Listen(bool),
     Quit,
@@ -109,12 +186,13 @@ pub fn run(
     mouth: Mouth,
     orders: pw::channel::Receiver<Order>,
     told: Shared,
+    clock: Clock,
 ) -> Result<()> {
     pw::init();
     let main = pw::main_loop::MainLoopRc::new(None)?;
     let context = pw::context::ContextRc::new(&main, None)?;
     let core = context.connect_rc(None)?;
-    let ours = Ours::new(id, mouth)?;
+    let ours = Ours::new(id, mouth, clock)?;
     let play = StreamRc::new(
         core.clone(),
         "veron-voices",
@@ -128,38 +206,33 @@ pub fn run(
     )?;
     let _playing = play
         .add_local_listener_with_user_data(ours.clone())
-        .process(|stream, ours| {
-            let Some(mut buffer) = stream.dequeue_buffer() else {
-                return;
-            };
-            let wanted = buffer.requested() as usize;
-            let Some(data) = buffer.datas_mut().first_mut() else {
-                return;
-            };
-            let mut count = 0;
-            if let Some(bytes) = data.data() {
-                count = bytes.len() / 8;
-                if wanted > 0 {
-                    count = count.min(wanted)
-                }
-                let mut samples = vec![[0f32; 2]; count];
-                ours.borrow_mut().mixer.play(&mut samples);
-                for (to, v) in bytes
-                    .as_chunks_mut::<4>()
-                    .0
-                    .iter_mut()
-                    .zip(samples.as_flattened())
-                {
-                    *to = v.to_le_bytes()
-                }
-            }
-            let chunk = data.chunk_mut();
-            *chunk.offset_mut() = 0;
-            *chunk.stride_mut() = 8;
-            *chunk.size_mut() = (count * 8) as u32
-        })
+        .process(|stream, ours| fill(stream, |out| ours.borrow_mut().play(out)))
         .register()?;
     connect(&play, Direction::Output, 2)?;
+    // Only a guest has it from here.
+    let film = StreamRc::new(
+        core.clone(),
+        "veron-film",
+        pw::properties::properties! {
+            *pw::keys::MEDIA_TYPE => "Audio",
+            *pw::keys::MEDIA_CATEGORY => "Playback",
+            *pw::keys::MEDIA_ROLE => "Movie",
+            *pw::keys::NODE_DESCRIPTION => "Veron lobby film",
+            *pw::keys::NODE_LATENCY => "480/48000",
+            // Theater finds the sound of its window by this.
+            "application.process.id" => std::process::id().to_string(),
+        },
+    )?;
+    let _showing = film
+        .add_local_listener_with_user_data(ours.clone())
+        .process(|stream, ours| {
+            let delay = delay(stream);
+            fill(stream, |out| ours.borrow_mut().film.play(delay, out))
+        })
+        .register()?;
+    if id != HOST {
+        connect(&film, Direction::Output, 2)?
+    }
     let listen = StreamRc::new(
         core.clone(),
         "veron-voice",
@@ -221,6 +294,8 @@ pub fn run(
 pub struct Stage {
     pub says: std::sync::Arc<Vec<f32>>,
     pub played: std::sync::Arc<std::sync::Mutex<Vec<[f32; 2]>>>,
+    /// The film's sound, beside the voices.
+    pub film: std::sync::Arc<std::sync::Mutex<Vec<[f32; 2]>>>,
 }
 #[cfg(test)]
 pub fn rehearse(
@@ -228,12 +303,16 @@ pub fn rehearse(
     mouth: Mouth,
     orders: pw::channel::Receiver<Order>,
     told: Shared,
+    clock: Clock,
     stage: Stage,
 ) -> Result<()> {
     const STEP: usize = RATE as usize / 100;
     pw::init();
     let main = pw::main_loop::MainLoopRc::new(None)?;
-    let (ours, on) = (Ours::new(id, mouth)?, Rc::new(std::cell::Cell::new(true)));
+    let (ours, on) = (
+        Ours::new(id, mouth, clock)?,
+        Rc::new(std::cell::Cell::new(true)),
+    );
     let (quit, theirs, listen) = (main.downgrade(), ours.clone(), on.clone());
     let _orders = orders.attach(main.loop_(), move |order| {
         let then = theirs.borrow_mut().obey(order);
@@ -253,8 +332,12 @@ pub fn rehearse(
                 ours.hear(&says.collect::<Vec<_>>())
             }
             let mut part = [[0.; 2]; STEP];
-            ours.mixer.play(&mut part);
-            stage.played.lock().unwrap().extend(part)
+            ours.play(&mut part);
+            stage.played.lock().unwrap().extend(part);
+            if id != HOST {
+                ours.film.play(0, &mut part);
+                stage.film.lock().unwrap().extend(part)
+            }
         }
         ours.look(&told)
     });
@@ -270,7 +353,8 @@ fn the_streams_open() {
     let (orders, taken) = pw::channel::channel();
     let told = Shared::default();
     let theirs = told.clone();
-    let running = std::thread::spawn(move || run(0, Box::new(|_| {}), taken, theirs));
+    let running =
+        std::thread::spawn(move || run(1, Box::new(|_| {}), taken, theirs, Clock::default()));
     std::thread::sleep(Duration::from_millis(500));
     for order in [Order::Muted(true), Order::Muted(false), Order::Quit] {
         let _ = orders.send(order);

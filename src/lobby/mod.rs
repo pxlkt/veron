@@ -2,12 +2,15 @@
 //! encoders; a guest, in a browser or in another Veron, has a connection to
 //! it. This is what the interface knows of either: `status` says how things
 //! stand, and everything else follows from it. `ui/shell/lobby.rs` draws it.
+mod codec;
+mod due;
 pub mod film;
 pub mod guest;
 pub mod hall;
-mod matroska;
+mod player;
 mod server;
 mod sound;
+mod track;
 mod tunnel;
 pub mod voice;
 pub mod wire;

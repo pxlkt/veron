@@ -35,6 +35,10 @@ const PING: Duration = Duration::from_secs(10);
 const PATIENCE: Duration = Duration::from_secs(15);
 /// A wrong password is answered only after this.
 const WRONG: Duration = Duration::from_secs(1);
+/// Pictures this old, in microseconds, are not sent on, nor any while so much
+/// of what was sent is still on its way: it only gets later. They go on once
+/// all of that is there.
+const BEHIND: u64 = 700_000;
 /// Guests have only short things to say. The longest is what they look like.
 const LONGEST: usize = 48 << 10;
 /// How many packets of a voice may come at once, and how many a second: no
@@ -297,19 +301,50 @@ async fn news(socket: &mut WebSocket, hall: &Hall, id: u16) -> Option<()> {
     }
     Some(())
 }
+/// Which pictures a guest gets.
+#[derive(Default)]
+struct Flow {
+    /// Each picture follows from the one before, and they have that.
+    follows: bool,
+    /// The first picture of these, the last one, and the last that has
+    /// reached them.
+    began: u64,
+    sent: u64,
+    seen: u64,
+}
+impl Flow {
+    /// Whether this one goes out at `now`, or why not is seen to.
+    fn passes(&mut self, media: &Media, now: u64, hall: &Hall) -> bool {
+        let old = now.saturating_sub(media.stamp) > BEHIND;
+        if old || self.sent.saturating_sub(self.seen.max(self.began)) > BEHIND {
+            self.follows = false
+        }
+        if !self.follows {
+            if old || self.seen < self.sent {
+                return false;
+            }
+            if !media.fresh {
+                hall.ask();
+                return false;
+            }
+            (self.follows, self.began) = (true, media.stamp)
+        }
+        self.sent = media.stamp;
+        true
+    }
+}
 /// Pass everything on to a guest, and take what they say, until they go.
 async fn attend(socket: &mut WebSocket, hall: &Hall, id: u16) -> Option<()> {
     let mut changes = hall.changes();
     news(socket, hall, id).await?;
-    let (seen, mut media) = hall.watch();
-    for Media { bytes, .. } in seen {
-        say(socket, Message::Binary(bytes)).await?
+    let (config, mut media) = hall.watch();
+    if let Some(config) = config {
+        say(socket, Message::Binary(config.bytes)).await?
     }
+    let mut flow = Flow::default();
     let mut talk = hall.talk();
     let [most, rate] = SPOKEN;
     let (mut may, mut spoke) = (most, Instant::now());
-    // Pictures were missed, and those that follow from them show nothing.
-    let mut lost = false;
     let mut told = vec![];
     let mut bodies = interval(BODIES);
     bodies.set_missed_tick_behavior(MissedTickBehavior::Delay);
@@ -317,6 +352,16 @@ async fn attend(socket: &mut WebSocket, hall: &Hall, id: u16) -> Option<()> {
     let mut heard = Instant::now();
     loop {
         tokio::select! {
+            // Voices do not wait for pictures, which there may always be more of.
+            biased;
+            next = talk.recv() => match next {
+                // They know what they say themselves.
+                Ok(Talk::Voice(from, _)) if from == id => {}
+                Ok(Talk::Voice(_, bytes)) => say(socket, Message::Binary(bytes)).await?,
+                Ok(Talk::Caption(caption)) => tell(socket, &ToGuest::Caption(caption)).await?,
+                Err(RecvError::Lagged(_)) => {}
+                Err(RecvError::Closed) => return None,
+            },
             message = socket.recv() => {
                 heard = Instant::now();
                 match message?.ok()? {
@@ -325,6 +370,8 @@ async fn attend(socket: &mut WebSocket, hall: &Hall, id: u16) -> Option<()> {
                             Ok(FromGuest::Seat(seat)) => hall.sit(id, seat),
                             Ok(FromGuest::Muted(muted)) => hall.mute(id, muted),
                             Ok(FromGuest::Look(look)) => hall.dress(id, look),
+                            Ok(FromGuest::Seen(stamp)) => flow.seen = flow.sent.min(stamp),
+                            Ok(FromGuest::Lost) => flow.follows = false,
                             _ => {}
                         }
                     }
@@ -335,12 +382,12 @@ async fn attend(socket: &mut WebSocket, hall: &Hall, id: u16) -> Option<()> {
                                     hall.stand(id, body)
                                 }
                             }
-                            Some((Kind::Voice, opus)) => {
+                            Some((Kind::Voice, said)) => {
                                 may = most.min(may + spoke.elapsed().as_secs_f32() * rate);
                                 spoke = Instant::now();
                                 if may >= 1. {
                                     may -= 1.;
-                                    hall.say(id, opus)
+                                    hall.say(id, said)
                                 }
                             }
                             _ => {}
@@ -350,32 +397,16 @@ async fn attend(socket: &mut WebSocket, hall: &Hall, id: u16) -> Option<()> {
                     _ => {}
                 }
             }
-            changed = changes.changed() => {
-                changed.ok()?;
+            _ = bodies.tick() => {
                 if hall.closed() {
                     return say(socket, Message::Close(None)).await;
                 }
-                news(socket, hall, id).await?
-            }
-            next = media.recv() => match next {
-                Ok(Media { fresh, picture, bytes }) => {
-                    lost &= !(fresh && picture);
-                    if !(lost && picture) {
-                        say(socket, Message::Binary(bytes)).await?
-                    }
+                // Not as often as anyone changes something, or a guest who does
+                // nothing else would keep the film from the others.
+                if changes.has_changed().ok()? {
+                    changes.mark_unchanged();
+                    news(socket, hall, id).await?
                 }
-                Err(RecvError::Lagged(_)) => lost = true,
-                Err(RecvError::Closed) => return None,
-            },
-            next = talk.recv() => match next {
-                // They know what they say themselves.
-                Ok(Talk::Voice(from, _)) if from == id => {}
-                Ok(Talk::Voice(_, bytes)) => say(socket, Message::Binary(bytes)).await?,
-                Ok(Talk::Caption(caption)) => tell(socket, &ToGuest::Caption(caption)).await?,
-                Err(RecvError::Lagged(_)) => {}
-                Err(RecvError::Closed) => return None,
-            },
-            _ = bodies.tick() => {
                 let now = hall.bodies(id);
                 if now != told {
                     say(socket, Message::Binary(now.clone().into())).await?;
@@ -388,8 +419,57 @@ async fn attend(socket: &mut WebSocket, hall: &Hall, id: u16) -> Option<()> {
                 }
                 say(socket, Message::Ping(Default::default())).await?
             }
+            next = media.recv() => match next {
+                Ok(media) => {
+                    if !media.picture || flow.passes(&media, hall.stamp(), hall) {
+                        say(socket, Message::Binary(media.bytes)).await?
+                    }
+                }
+                Err(RecvError::Lagged(_)) => {
+                    // How the pictures are encoded may have been among it.
+                    let (config, next) = hall.watch();
+                    media = next;
+                    if let Some(config) = config {
+                        say(socket, Message::Binary(config.bytes)).await?
+                    }
+                    flow.follows = false
+                }
+                Err(RecvError::Closed) => return None,
+            },
         }
     }
+}
+#[test]
+fn who_falls_behind_goes_on_from_a_whole_picture() {
+    let hall = Hall::new("Pxl", "", super::hall::tests::room(None), 0);
+    let mut flow = Flow::default();
+    let pass = |flow: &mut Flow, i: u64, fresh, waited: u64| {
+        let stamp = i * 100_000;
+        let media = Media {
+            fresh,
+            picture: true,
+            stamp,
+            bytes: Default::default(),
+        };
+        flow.passes(&media, stamp + waited, &hall)
+    };
+    // The first to show stands on its own.
+    assert!(!pass(&mut flow, 1, false, 0) && hall.asked());
+    assert!((2..9).all(|i| pass(&mut flow, i, i == 2, 0)));
+    // None of it has reached them, and there is no use in more until it has.
+    flow.seen = 200_000;
+    assert!(pass(&mut flow, 10, false, 0));
+    assert!(!pass(&mut flow, 11, false, 0) && !pass(&mut flow, 12, true, 0));
+    assert!(!hall.asked());
+    flow.seen = 1_000_000;
+    assert!(!pass(&mut flow, 13, false, 0) && hall.asked());
+    assert!(pass(&mut flow, 14, true, 0) && pass(&mut flow, 15, false, 0));
+    // Nor in what has waited here.
+    flow.seen = 1_500_000;
+    assert!(!pass(&mut flow, 16, false, BEHIND + 1) && !hall.asked());
+    assert!(!pass(&mut flow, 17, false, 0) && hall.asked());
+    // What comes after a long time is not what they are behind with.
+    assert!((40..47).all(|i| pass(&mut flow, i, i == 40, 0)));
 }
 #[test]
 fn hands_out_the_page() -> Result<()> {

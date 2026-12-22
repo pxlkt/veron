@@ -84,6 +84,11 @@ pub enum FromGuest {
     Seat(usize),
     Muted(bool),
     Look(Look),
+    /// The last picture that has reached them, by its stamp. The host hears it
+    /// a few times a second, and sees how much is still on its way.
+    Seen(u64),
+    /// They cannot show the next picture unless it stands on its own.
+    Lost,
 }
 /// The first byte of a binary message.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -95,13 +100,12 @@ pub enum Kind {
     /// Whether it stands on its own (one byte), when it was shown (`STAMP`),
     /// and an H.264 picture, each of its parts after its length.
     Picture = 2,
-    /// When it was heard (`STAMP`), and 20 ms of Opus.
+    /// When it was heard (`STAMP`), and 10 ms of Opus.
     Sound = 3,
     /// From the host, everyone else's id (two bytes) and `Body`, one after
     /// another. From a guest, their own `Body`.
     Bodies = 4,
-    /// 20 ms of what someone says, as Opus. From the host, whose it is comes
-    /// before it (two bytes).
+    /// `Said`. From the host, whose it is comes before it (two bytes).
     Voice = 5,
 }
 impl Kind {
@@ -132,18 +136,48 @@ pub fn sound(stamp: u64, data: &[u8]) -> Vec<u8> {
     out.extend(data);
     out
 }
-/// The most bytes 20 ms of a voice take.
+/// The most bytes 20 ms of a voice take, as Opus.
 pub const VOICE: usize = 400;
-pub fn voice(id: u16, opus: &[u8]) -> Vec<u8> {
+/// 20 ms of what someone says.
+pub struct Said<'a> {
+    /// The lowest 12 bits say when: 10 ms each, by a clock of their own. The
+    /// others say how much of it was held back, 20 ms each.
+    time: u16,
+    pub opus: &'a [u8],
+}
+impl<'a> Said<'a> {
+    const TIMES: i64 = 1 << 12;
+    const TIME: i64 = 10_000;
+    pub fn write(time: u64, held: usize, opus: &[u8]) -> Vec<u8> {
+        let time = (time as i64 % Self::TIMES) | ((held.min(15) as i64) << 12);
+        [&(time as u16).to_le_bytes(), opus].concat()
+    }
+    pub fn read(bytes: &'a [u8]) -> Option<Self> {
+        let (time, opus) = bytes.split_first_chunk()?;
+        let time = u16::from_le_bytes(*time);
+        (!opus.is_empty()).then_some(Self { time, opus })
+    }
+    /// How long after this it was, in microseconds, or before. That is told
+    /// for 20 seconds each way.
+    pub fn after(&self, about: i64) -> i64 {
+        let all = Self::TIMES * Self::TIME;
+        let time = i64::from(self.time) % Self::TIMES * Self::TIME;
+        (time - about + all / 2).rem_euclid(all) - all / 2
+    }
+    pub fn held(&self) -> i64 {
+        i64::from(self.time >> 12) * 2 * Self::TIME
+    }
+}
+pub fn voice(id: u16, said: &[u8]) -> Vec<u8> {
     let mut out = vec![Kind::Voice as u8];
     out.extend(id.to_le_bytes());
-    out.extend(opus);
+    out.extend(said);
     out
 }
-/// Whose voice it is, and what they say.
+/// Whose voice it is, and what they said.
 pub fn spoken(bytes: &[u8]) -> Option<(u16, &[u8])> {
-    let (id, opus) = bytes.split_first_chunk::<2>()?;
-    Some((u16::from_le_bytes(*id), opus))
+    let (id, said) = bytes.split_first_chunk::<2>()?;
+    Some((u16::from_le_bytes(*id), said))
 }
 /// The stamp at the start of these bytes, and what follows it.
 pub fn stamp(bytes: &[u8]) -> Option<(u64, &[u8])> {
@@ -288,6 +322,17 @@ mod tests {
         let mut flat = vec![1];
         flat.extend([0; PART]);
         assert!(Body::read(&mut &flat[..]).is_none())
+    }
+    #[test]
+    fn it_is_known_when_something_was_said() {
+        // 100 s after their clock began, held back for 60 ms.
+        let bytes = Said::write(10_000, 3, &[1, 2]);
+        let said = Said::read(&bytes).unwrap();
+        assert_eq!((said.held(), said.opus), (60_000, &[1, 2][..]));
+        for off in [-19_000_000, -30, 0, 7, 19_000_000] {
+            assert_eq!(said.after(100_000_000 + off), -off)
+        }
+        assert!(Said::read(&[1]).is_none() && Said::read(&[1, 2]).is_none())
     }
     #[test]
     fn names_are_one_line() {
