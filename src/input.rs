@@ -531,6 +531,7 @@ impl Pointer {
         // In game mode the controllers are the game's pad, and the desktop
         // sees them at rest.
         let sample = crate::ui::shell::game::input(&mut s.registry, sample);
+        let sample = crate::ui::shell::camera::fly(&mut s.registry.desktop, sample);
         let pointer = s.seat.get_pointer().unwrap();
         let mut hits: [Option<ClientHit>; 2] = [None, None];
         for (hand, pose) in sample.poses.into_iter().enumerate() {

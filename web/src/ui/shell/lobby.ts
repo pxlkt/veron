@@ -282,6 +282,7 @@ export function body(d: Desktop, hands: tags.Body["hands"], curls: tags.Body["cu
     left: theater.seat[0].left,
     jumps: theater.jumps(),
     holds: theater.menu,
+    camera: null,
   };
 }
 /** Everyone else and where they sit, while in theater. */
@@ -301,6 +302,12 @@ export function heads(d: Desktop): [tags.Person, Matrix][] {
     const eyes = p.eyes();
     return eyes ? [[p, Pose(at).then(eyes)]] : [];
   });
+}
+/** Where their cameras are. */
+export function cameras(d: Desktop): [tags.Person, Matrix][] {
+  return others(d).flatMap(([p, at]): [tags.Person, Matrix][] =>
+    p.body.camera ? [[p, Pose(at).then(p.body.camera)]] : [],
+  );
 }
 /** All of them, where they are. */
 export function people(d: Desktop): Person[] {

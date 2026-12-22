@@ -949,7 +949,9 @@ pub fn stride(r: &mut Registry, mut sample: Sample, over: Option<Id>) -> Sample 
         || matches!(
             s.open,
             Some(Panel::Launcher | Panel::Activity | Panel::Dressing)
-        );
+        )
+        // It has the sticks even while something else borrows them.
+        || s.camera.flies();
     let t = &mut s.theater;
     let [x, y] = sample.sticks[0];
     let push = [x, -y];
@@ -1123,6 +1125,8 @@ pub fn apply(r: &mut Registry) {
     }
     d.shell.theater.glowing = glowing
 }
+/// Its surface's key.
+pub const BLANK: &str = "blank";
 /// A dark screen, while no window is on it or one is on its way.
 fn blank(d: &Desktop) -> Option<Spec> {
     let t = &d.shell.theater;
@@ -1135,7 +1139,7 @@ fn blank(d: &Desktop) -> Option<Spec> {
     let mut c = Canvas::new(size[0], size[1]);
     c.fill([0., 0., size[0], size[1]], 0., [0., 0., 0., 1.]);
     let alpha = t.amount(d.now) * (1. - hung.blink);
-    let mut spec = c.finish("blank", hung.pose, alpha);
+    let mut spec = c.finish(BLANK, hung.pose, alpha);
     spec.scale = hung.width / (size[0] * UNIT);
     spec.solid = false;
     if hung.immersion > 0.5 {
@@ -1338,19 +1342,33 @@ pub fn draw(r: &Registry, a: f32) -> Spec {
         c.fill([0., 0., PICKER, HEIGHT], 22., GLASS);
         let room = t.immersion.target() > 0.;
         match t.side {
-            _ if m.guest() => ticket(&mut c, t, m),
+            _ if m.guest() => {
+                ticket(&mut c, t, m);
+                corner(&mut c, s)
+            }
             Side::Host if m.hosting().is_some() => {
                 heading(&mut c, "Host Settings");
                 lobby::host(&mut c, m, [INSET, 40.], INNER, d.now)
             }
             Side::Seats if room => ticket(&mut c, t, m),
             Side::Seats => screen(&mut c, t, d.now),
-            _ => picker(&mut c, t, m, d.now),
+            _ => {
+                picker(&mut c, t, m, d.now);
+                corner(&mut c, s)
+            }
         }
     }
     lobby::card(&mut c, m, &s.dressing, columns.lobby);
     dressing::card(&mut c, &s.dressing, columns.own);
     c.finish(Panel::Theater.key(), pose, a)
+}
+/// The camera, in the corner of the picker. A browser has none.
+fn corner(c: &mut Canvas, s: &Shell) {
+    #[cfg(test)]
+    if s.lobby.browser {
+        return;
+    }
+    camera::button(c, &s.camera, [PICKER - INSET - 34., 5., 34., 27.])
 }
 /// What the picker has given way to, and the way back to it.
 fn heading(c: &mut Canvas, title: &str) {
@@ -1470,7 +1488,7 @@ fn ticket(c: &mut Canvas, t: &Theater, m: &lobby::State) {
     let plan = t.room.plan();
     if m.guest() {
         let title = format!("{} · Pick a seat", t.room.name());
-        c.line([14., 11., 210., 16.], title, 11.5, Ink::Dim)
+        c.line([14., 11., 170., 16.], title, 11.5, Ink::Dim)
     } else {
         heading(c, "Change Seat")
     }

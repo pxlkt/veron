@@ -33,6 +33,7 @@ type Step =
   | { Live: number }
   | { Lobby: [number | null, [string, number][]] }
   | { Others: [[number, Matrix][], [number, number][]] }
+  | { Films: [number, Matrix] }
   | { Say: [number, string] }
   | { Mute: number }
   | { Look: string | null };
@@ -123,6 +124,9 @@ export function* play(
         heads.map(([id, head]) => [id, { ...NOBODY, head }]),
       );
       d.shell.lobby.levels = new Map(levels);
+    } else if ("Films" in step) {
+      const [id, at] = step.Films;
+      d.shell.lobby.bodies.get(id)!.camera = at;
     } else if ("Say" in step) {
       const [id, text] = step.Say;
       d.shell.lobby.said.push({ id, text });

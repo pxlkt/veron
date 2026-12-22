@@ -1,13 +1,14 @@
 //! src/ui/shell/tags.rs: who is who in a lobby. Everyone has their name over
 //! their head, which fills with the color of voices while they speak, and what
-//! they say over that, if the lobby writes it down.
+//! they say over that, if the lobby writes it down. Their camera is a circle
+//! with whose it is over it.
 import { Dressing } from "../../avatar/dressed.ts";
 import { type Curls, RELAXED, type Stance } from "../../avatar/figure.ts";
 import type { Fetch, Look } from "../../avatar/mod.ts";
 import { QUICK, Tween } from "../anim.ts";
 import { type Matrix, type Pair, type Point, Pose, aimed, clamp, dot } from "../geom.ts";
 import type { Desktop, Spec } from "../mod.ts";
-import { Canvas, type Color, DARK, GLASS, UNIT } from "./canvas.ts";
+import { Canvas, type Color, DARK, GLASS, UNIT, WHITE } from "./canvas.ts";
 import * as lobby from "./lobby.ts";
 import * as talk from "./talk.ts";
 
@@ -42,6 +43,9 @@ const OVER = 0.06;
 const TOP = 0.16;
 const NEAR = 1.3;
 const SIZES: Pair = [0.7, 7];
+/** A camera's circle, and how far under whose it is. */
+const CIRCLE = 40;
+const UNDER = 8;
 const COMES = 0.4;
 const GOES = 0.3;
 /** Where others are comes many times a second, but less often than a frame:
@@ -50,7 +54,7 @@ const GOES = 0.3;
 const EASE = 16;
 const FOLLOW = 20;
 
-/** Where someone's head and hands are, from where their seat's eyes are. */
+/** Where someone's head, hands and camera are, from where their seat's eyes are. */
 export interface Body {
   head: Matrix | null;
   hands: [Matrix | null, Matrix | null];
@@ -64,6 +68,8 @@ export interface Body {
   jumps: boolean;
   /** Their hands hold the controllers, as they do while they use the taskbar. */
   holds: boolean;
+  /** The camera they take pictures with, which looks along its -z. */
+  camera: Matrix | null;
 }
 /** Nobody yet. */
 export const NOBODY: Body = {
@@ -74,12 +80,15 @@ export const NOBODY: Body = {
   left: false,
   jumps: false,
   holds: false,
+  camera: null,
 };
 /** Someone else, as they are seen. */
 export class Person {
   name = "";
   /** How wide that is. */
   wide = 0;
+  /** What their camera is called, and how wide that is. */
+  camera: [number, string] = [0, ""];
   muted = false;
   speaks = Tween.at();
   level = 0;
@@ -125,6 +134,7 @@ export class Person {
           return from + (to - from) * k;
         }),
       ) as Curls,
+      camera: toward(this.body.camera, body.camera),
     };
     if (level !== null) this.speaks.set(now, 1, COMES, "Spring");
     else this.speaks.set(now, 0, GOES, "Out");
@@ -147,7 +157,10 @@ export class Person {
     this.muted = muted;
     if (this.name === name) return;
     this.name = name;
-    this.wide = talk.plain(name, NAME, 1000)[1][0] + 3;
+    const wide = (v: string) => talk.plain(v, NAME, 1000)[1][0] + 3;
+    const camera = `${name}’s camera`;
+    this.wide = wide(name);
+    this.camera = [wide(camera), camera];
   }
   /** This is what they have said since they last paused. */
   say(now: number, said: string): void {
@@ -235,7 +248,17 @@ function tag(p: Person, picture: string | undefined, now: number): Canvas {
   } else if (p.muted) c.glyph("MicOff", [end - MUTED + 6, y, MUTED, HEIGHT], 18, "Dim");
   return c;
 }
-/** Over everyone's head, for whoever looks from `d`'s. */
+/** A camera is a circle, under whose it is. */
+function camera([w, name]: [number, string]): Canvas {
+  const wide = w + 28;
+  const high = HEIGHT + UNDER;
+  const c = new Canvas(wide, high + CIRCLE);
+  c.fill([0, 0, wide, HEIGHT], HEIGHT / 2, GLASS);
+  c.text([0, 0, wide, HEIGHT], name, NAME);
+  c.fill([(wide - CIRCLE) / 2, high, CIRCLE, CIRCLE], CIRCLE / 2, WHITE);
+  return c;
+}
+/** Over everyone's head and where cameras are, for whoever looks from `d`'s. */
 export function draw(d: Desktop, out: Spec[]): void {
   const own = lobby.own(d);
   const up = Pose(own).axis(1);
@@ -266,5 +289,16 @@ export function draw(d: Desktop, out: Spec[]): void {
     words.fill([0, 0, wide, tall], 18, [0, 0, 0, 0.4]);
     words.page([side, over, w, h], page, 0);
     hang(words, `said.${p.id}`, high + tall / 2 - 10 * (1 - shown), shown);
+  }
+  for (const [p, at] of lobby.cameras(d)) {
+    const middle = Pose(at).origin();
+    const away = middle.map((v, i) => v - viewer[i]!) as Point;
+    const size = sizeAt(Math.sqrt(dot(away, away)));
+    const c = camera(p.camera);
+    // The circle is where the camera is.
+    const by = ((c.size[1] - CIRCLE) / 2) * UNIT * size;
+    const pose = Pose(aimed(middle.map((v, i) => v + up[i]! * by) as Point, 0, 0)).facing(viewer, up);
+    const spec = c.finish(`camera.${p.id}`, pose, there);
+    out.push(Object.assign(spec, { scale: size, solid: false, order: "Raised" }));
   }
 }

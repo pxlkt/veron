@@ -385,13 +385,18 @@ impl Renderer {
     /// The frame's surfaces as they stand in the scene, each with the
     /// picture drawn for it. One not drawn yet is left out.
     pub fn quads<'a>(&'a self, r: &'a Registry) -> impl Iterator<Item = Quad> + 'a {
-        r.desktop.frame.iter().filter_map(|spec| {
-            Some(Quad {
-                image: self.0.get(&spec.key)?.texture.image()?,
-                place: spec.place(),
-                alpha: spec.alpha,
-                order: spec.order,
-            })
+        r.desktop.frame.iter().filter_map(|spec| self.stand(spec))
+    }
+    /// Only the one with this key.
+    pub fn quad(&self, r: &Registry, key: &str) -> Option<Quad> {
+        self.stand(r.desktop.frame.iter().find(|spec| spec.key == key)?)
+    }
+    fn stand(&self, spec: &Spec) -> Option<Quad> {
+        Some(Quad {
+            image: self.0.get(&spec.key)?.texture.image()?,
+            place: spec.place(),
+            alpha: spec.alpha,
+            order: spec.order,
         })
     }
 }

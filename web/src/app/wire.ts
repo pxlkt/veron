@@ -56,6 +56,8 @@ const PART = 9 * 4;
 const FINGERS = 5;
 /** After the bits of the parts, those of what they do. */
 const DOES = { stands: 1 << 3, left: 1 << 4, jumps: 1 << 5, holds: 1 << 6 } as const;
+/** The bit that says their camera follows, after everything else. */
+const CAMERA = 1 << 7;
 
 export function read(message: ArrayBuffer): Media | null {
   const view = new DataView(message);
@@ -87,26 +89,32 @@ function bodies(view: DataView): Map<number, Body> {
     const bits = view.getUint8(at + 2);
     at += 3;
     const curls: Curls = [RELAXED, RELAXED];
-    const [head, left, right] = [0, 1, 2].map((i) => {
-      if (!((bits >> i) & 1)) return null;
+    const place = () => {
       const v = Array.from({ length: 9 }, (_, k) => view.getFloat32(at + k * 4, true));
       at += PART;
+      const [up, back, origin] = [v.slice(0, 3), v.slice(3, 6), v.slice(6)] as [Point, Point, Point];
+      const out = cross(up, back);
+      return [0, 1, 2].map((k) => [out[k], up[k], back[k], origin[k]]) as Matrix;
+    };
+    const [head, left, right] = [0, 1, 2].map((i) => {
+      if (!((bits >> i) & 1)) return null;
+      const part = place();
       if (i > 0) {
         curls[i - 1] = Array.from({ length: FINGERS }, (_, k) => view.getUint8(at + k) / 255);
         at += FINGERS;
       }
-      const [up, back, origin] = [v.slice(0, 3), v.slice(3, 6), v.slice(6)] as [Point, Point, Point];
-      const out = cross(up, back);
-      return [0, 1, 2].map((k) => [out[k], up[k], back[k], origin[k]]) as Matrix;
+      return part;
     });
     const does = Object.fromEntries(
       Object.entries(DOES).map(([what, bit]) => [what, !!(bits & bit)]),
     ) as Pick<Body, keyof typeof DOES>;
-    all.set(id, { head: head!, hands: [left!, right!], curls, ...does });
+    const camera = bits & CAMERA ? place() : null;
+    all.set(id, { head: head!, hands: [left!, right!], curls, camera, ...does });
   }
   return all;
 }
-export function body({ head, hands, curls, ...rest }: Body): Uint8Array<ArrayBuffer> {
+/** Ours, which has no camera: a browser takes no pictures. */
+export function body({ head, hands, curls, ...rest }: Omit<Body, "camera">): Uint8Array<ArrayBuffer> {
   const does = Object.entries(DOES).reduce(
     (bits, [what, bit]) => bits | (rest[what as keyof typeof DOES] ? bit : 0),
     0,

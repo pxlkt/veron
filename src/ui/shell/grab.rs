@@ -1,7 +1,7 @@
 //! Moving shell surfaces by hand. A grip on any bare part of the taskbar,
 //! on a pill below it or on a panel open above it, holds the taskbar, and what is attached to
-//! it comes along. The separate keyboard and the window into the real world
-//! are held the same way, each by itself. None moves anything else.
+//! it comes along. The separate keyboard, the window into the real world and the
+//! camera are held the same way, each by itself. None moves anything else.
 use super::*;
 use crate::hold::{Hold, Trail, middle};
 
@@ -20,6 +20,7 @@ pub enum Handle {
     Keyboard,
     /// The window into the real world.
     Porthole,
+    Camera,
 }
 impl Handle {
     /// What a grip on the surface with this key holds.
@@ -29,6 +30,9 @@ impl Handle {
         }
         if key == porthole::KEY || key == porthole::PILL {
             return Some(Self::Porthole);
+        }
+        if key == camera::KEY || key == camera::PILL {
+            return Some(Self::Camera);
         }
         let attached = key == taskbar::KEY
             || key.starts_with(now::KEY)
@@ -58,6 +62,7 @@ impl Handle {
                 d.layout.room(at)
             }
             Self::Porthole => s.porthole.stood(d.now),
+            Self::Camera => camera::stood(d),
         }
     }
     /// Stand it there, or have it go there in `time`. The desktop's own
@@ -77,6 +82,7 @@ impl Handle {
                 s.keyboard.apart.at.set(now, at, time, Ease::Out)
             }
             Self::Porthole => s.porthole.stand(now, at, time),
+            Self::Camera => camera::stand(d, at, time),
         }
     }
 }
