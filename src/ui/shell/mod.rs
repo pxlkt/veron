@@ -15,6 +15,7 @@ mod grab;
 mod keyboard;
 mod launcher;
 pub mod lobby;
+pub mod me;
 mod notifications;
 pub mod now;
 pub mod pins;
@@ -247,6 +248,7 @@ pub struct Shell {
     pub share: share::State,
     pub lobby: lobby::State,
     pub dressing: dressing::State,
+    pub me: me::State,
     /// What avatars are drawn with. Without it, as in most tests, nobody is seen.
     pub gpu: Option<Arc<crate::vulkan::Gpu>>,
     launcher: launcher::State,
@@ -438,6 +440,8 @@ pub fn update(r: &mut Registry, time: u32) {
     theater::update(r, since);
     dressing::update(&mut r.desktop, since);
     lobby::update(r, since);
+    let body = lobby::body(&r.desktop);
+    me::update(&mut r.desktop, &body, since);
     screenshot::update(r);
     game::update(&mut r.desktop);
     share::update(r);

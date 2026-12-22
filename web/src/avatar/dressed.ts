@@ -4,7 +4,7 @@
 import type { Skin, Wear } from "../contract.ts";
 import { Figure, type Now } from "./figure.ts";
 import { type Item, type Look as Style, seen, settle } from "./folder.ts";
-import { Avatar, type Fetch, type Look, type Parts, sameParts } from "./mod.ts";
+import { Avatar, type Fetch, type Look, type Parts, controllers, sameParts } from "./mod.ts";
 import { BONES, type Model, REST } from "./model.ts";
 import { Frame } from "./photo.ts";
 import { rigOf } from "./rig.ts";
@@ -20,6 +20,7 @@ export class Dressed {
     readonly figure: Figure,
     /** As they are after the last `frame`. */
     readonly wears: Wear[],
+    readonly controllers: Wear,
   ) {}
   /** Gets all that is worn. */
   static async of(avatar: Avatar, worn: string[], seed: number): Promise<Dressed> {
@@ -34,10 +35,11 @@ export class Dressed {
       skins: await Promise.all(looks.map(skin)),
       // Clothes hide what they cover of the body, and of nothing else.
       left: i === 0 ? await leftOf(avatar, model, items) : model.parts.map(() => null),
+      near: rig.models[i]!.bones.map((b) => rig.near[b]!),
       bones: new Float32Array(BONES * 12),
       morphs,
     }));
-    return new Dressed(new Figure(rig, seed), await Promise.all(wears));
+    return new Dressed(new Figure(rig, seed), await Promise.all(wears), await controllersOf());
   }
   step(now: Now, since: number): void {
     this.figure.step(now, since);
@@ -45,7 +47,34 @@ export class Dressed {
       this.figure.bones(i, wear.bones);
       wear.morphs = this.figure.morphs[i]!;
     }
+    this.figure.controllers(this.controllers.bones);
   }
+  /** All of it that is seen by others, or by their own eyes. Those have the
+   *  real controllers before them. */
+  frame(): Wear[] {
+    const { own, held, rig } = this.figure;
+    // Whatever else is in a hand that has a controller is put away.
+    const all = this.wears.filter((_, i) => !rig.models[i]!.held.some((has, h) => has && held[h]));
+    if (!own && held.some(Boolean)) all.push(this.controllers);
+    return all;
+  }
+}
+const GREYS: Record<string, number> = { Shell: 0.86, Plate: 0.13, Button: 0.24 };
+/** What is in their hands while they use the taskbar. */
+export async function controllersOf(): Promise<Wear> {
+  const model = await controllers();
+  return {
+    model,
+    skins: model.parts.map(({ material }) => {
+      const grey = GREYS[material]!;
+      const color: Style["color"] = [grey, grey, grey];
+      return { look: { color, look: "plain", solid: 1, holes: false, thin: false }, picture: null };
+    }),
+    left: model.parts.map(() => null),
+    near: [true, true],
+    bones: new Float32Array(BONES * 12),
+    morphs: [],
+  };
 }
 /** By the body's parts, the indices of the triangles these items leave of it,
  *  where they hide any. A triangle goes if its middle is on black. */
@@ -85,6 +114,8 @@ export class Dressing {
   whole: Frame | null = null;
   /** As they were at the last step. */
   seen: Wear[] = [];
+  /** Whether that is for their own eyes. */
+  own = false;
   /** Why they are not dressed as they want to be. */
   trouble: string | null = null;
 
@@ -149,9 +180,10 @@ export class Dressing {
   step(now: Now, since: number): void {
     const { dressed } = this;
     if (!dressed) return;
+    dressed.figure.own = this.own;
     dressed.step(now, since);
     if (now.stance === "Shown") this.whole ??= Frame.whole(dressed.figure);
-    this.seen = dressed.wears;
+    this.seen = dressed.frame();
   }
   figure(): Figure | null {
     return this.dressed?.figure ?? null;

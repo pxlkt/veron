@@ -269,6 +269,21 @@ export function place(d: Desktop): [World, Matrix] | null {
 export function own(d: Desktop): Matrix {
   return stand(place(d), d, d.shell.theater.seat[0].seat, 0);
 }
+/** How we are, from our seat. */
+export function body(d: Desktop, hands: tags.Body["hands"], curls: tags.Body["curls"]): tags.Body {
+  const { head, theater } = d.shell;
+  const from = own(d);
+  const within = (m: Matrix | null) => m && Pose(m).within(from);
+  return {
+    head: within(head),
+    hands: [within(hands[0]), within(hands[1])],
+    curls,
+    stands: theater.stood(),
+    left: theater.seat[0].left,
+    jumps: theater.jumps(),
+    holds: theater.menu,
+  };
+}
 /** Everyone else and where they sit, while in theater. */
 export function others(d: Desktop): [tags.Person, Matrix][] {
   const { own, members, people } = d.shell.lobby;

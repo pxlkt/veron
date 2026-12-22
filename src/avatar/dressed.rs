@@ -13,7 +13,7 @@ use crate::vulkan::{Gpu, Shape, Skin, Wear, Worn};
 use anyhow::{Context, Result, ensure};
 use std::{
     collections::HashMap,
-    sync::{Arc, mpsc},
+    sync::{Arc, LazyLock, mpsc},
     time::Duration,
 };
 
@@ -30,6 +30,7 @@ pub type Skins = HashMap<String, Arc<Skin>>;
 pub struct Dressed {
     pub figure: Figure,
     wears: Vec<Wear>,
+    pub controllers: Wear,
     /// All that this has on.
     pub skins: Skins,
 }
@@ -72,22 +73,59 @@ impl Dressed {
             } else {
                 m.model.parts.iter().map(|_| None).collect()
             };
-            let shape = Shape::new(gpu, &m.model, &left)?;
+            let near: Vec<_> = m.bones.iter().map(|&b| rig.near[b]).collect();
+            let shape = Shape::new(gpu, &m.model, &left, &near)?;
             Ok(Wear::new(m.model.clone(), shape, looks))
         });
         Ok(Self {
             wears: wears.collect::<Result<_>>()?,
+            controllers: controllers(gpu)?,
             figure: Figure::new(rig, seed),
             skins,
         })
     }
-    /// As they are after the figure's last step.
+    /// As they are after the figure's last step, for others or for their own
+    /// eyes. Those have the real controllers before them.
     pub fn frame(&mut self) -> Result<Vec<Arc<Worn>>> {
         let f = &self.figure;
-        (self.wears.iter_mut().enumerate())
+        // Whatever else is in a hand that has a controller is put away.
+        let away = |i: usize| (0..2).any(|h| f.rig.models[i].held[h] && f.held[h].is_some());
+        let mut all: Vec<_> = (self.wears.iter_mut().enumerate())
+            .filter(|(i, _)| !away(*i))
             .map(|(i, w)| w.frame(&f.bones(i), &f.morphs[i]))
-            .collect()
+            .collect::<Result<_>>()?;
+        if !f.own && f.held.iter().any(Option::is_some) {
+            all.push(self.controllers.frame(&f.controllers(), &[])?)
+        }
+        Ok(all)
     }
+}
+/// What is in their hands while they use the taskbar.
+fn controllers(gpu: &Arc<Gpu>) -> Result<Wear> {
+    static MODEL: LazyLock<Arc<Model>> = LazyLock::new(|| {
+        let file = include_bytes!("../../assets/controllers.glb");
+        Arc::new(super::model::read(file).expect("the controllers' model"))
+    });
+    let plain = Skin::plain(gpu)?;
+    let looks = MODEL.parts.iter().map(|part| {
+        let grey = match part.material.as_str() {
+            "Shell" => 0.86,
+            "Plate" => 0.13,
+            _ => 0.24,
+        };
+        let look = Look {
+            picture: None,
+            color: [grey; 3],
+            look: Default::default(),
+            solid: 1.,
+            holes: false,
+            thin: false,
+        };
+        (plain.clone(), look)
+    });
+    let whole: Vec<_> = MODEL.parts.iter().map(|_| None).collect();
+    let shape = Shape::new(gpu, &MODEL, &whole, &[true; 2])?;
+    Ok(Wear::new(MODEL.clone(), shape, looks.collect()))
 }
 /// By the body's parts, the indices of the triangles these items leave of it,
 /// where they hide any. A triangle goes if its middle is on black.
@@ -151,6 +189,8 @@ pub struct Dressing {
     pub whole: Option<Frame>,
     /// As they were at the last step.
     pub seen: Vec<Arc<Worn>>,
+    /// Whether that is for their own eyes.
+    pub own: bool,
     /// Why they are not dressed as they want to be.
     pub trouble: Option<String>,
 }
@@ -237,6 +277,7 @@ impl Dressing {
         let Some(dressed) = &mut self.dressed else {
             return;
         };
+        dressed.figure.own = self.own;
         dressed.figure.step(now, since);
         if now.stance == Stance::Shown && self.whole.is_none() {
             self.whole = Some(Frame::whole(&dressed.figure))

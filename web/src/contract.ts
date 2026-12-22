@@ -107,6 +107,8 @@ export interface Wear {
   skins: Skin[];
   /** By part, the indices of what is drawn of it, where some is left out. */
   left: (Uint32Array<ArrayBuffer> | null)[];
+  /** By the model's bones, which are the lower arms. */
+  near: boolean[];
   /** Three rows for each bone, from src/avatar/figure.ts. */
   bones: Float32Array;
   /** How much there is of each of the model's morphs. */
@@ -139,6 +141,11 @@ export interface Frame {
   beams: Beam[];
   /** Everyone else in the room. */
   people?: Person[];
+  /** What we see of ourselves. */
+  own?: Person | null;
+  /** The controllers, while they are seen. Our lower arms are then before the
+   *  desktop too, round them. */
+  controllers?: Person | null;
   mirror?: Mirror | null;
 }
 /** How far up the page shows, for each meter ahead. */

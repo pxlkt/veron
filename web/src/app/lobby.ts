@@ -1,12 +1,11 @@
 //! A guest's side of a lobby: the connection to its host, and everyone else in
 //! it as they are seen. src/ui/shell/lobby.rs is Veron's own.
-import type { Curls } from "../avatar/figure.ts";
 import { needs } from "../avatar/folder.ts";
 import { type Bytes, type Look, sameParts } from "../avatar/mod.ts";
 import type { World } from "../ui/environment.ts";
-import { type Matrix, Pose } from "../ui/geom.ts";
 import type { Desktop } from "../ui/mod.ts";
-import { heads, own } from "../ui/shell/lobby.ts";
+import { heads, own as seat } from "../ui/shell/lobby.ts";
+import type { Body } from "../ui/shell/tags.ts";
 import type { Hosted } from "../ui/shell/theater.ts";
 import { Stream } from "./stream.ts";
 import { Voice } from "./voice.ts";
@@ -164,32 +163,19 @@ export class Lobby {
     if (!this.left) console.error("a file of the avatar did not get to the host");
   }
   /** Tell the host where we are, and hear everyone from where they are. */
-  update(time: number, hands: [Matrix | null, Matrix | null], curls: Curls): void {
+  update(time: number, own: Body): void {
     const { shell } = this.d;
     const { lobby, theater } = shell;
-    const seat = Pose(own(this.d)).at;
-    const within = (m: Matrix | null) => m && Pose(m).within(seat);
     if (time - this.told >= OFTEN && this.socket.readyState === WebSocket.OPEN) {
       this.told = time;
-      const [left, right] = hands;
-      this.socket.send(
-        body({
-          head: within(shell.head),
-          hands: [within(left), within(right)],
-          curls,
-          stands: theater.stood(),
-          left: theater.seat[0].left,
-          jumps: theater.jumps(),
-          holds: theater.menu,
-        }),
-      );
+      this.socket.send(body(own));
     }
     if (lobby.own === null) return;
     this.dress();
     const { room, environment } = theater;
     const place = theater.immersion.target() > 0 ? sound(room, theater.part(this.d.now)) : environment;
     this.voice.stand(
-      shell.head ?? seat,
+      shell.head ?? seat(this.d),
       new Map(heads(this.d).map(([person, head]) => [person.id, head])),
       // The real world has a sound of its own already.
       place === "Passthrough" ? null : place,

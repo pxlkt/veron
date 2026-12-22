@@ -687,6 +687,8 @@ pub struct Picture<'a> {
     pub fixed: &'a [Sheet],
     /// Meshes that stand among the world's own things.
     pub people: &'a [Figure],
+    /// Of those, what the world hides nothing of, as of what follows.
+    pub hands: &'a [Figure],
     pub meshes: &'a [Draw],
     pub sheets: &'a [Sheet],
     /// Keeps all but `iris` and `Fill::Real` from being taken for the real world: how far
@@ -787,6 +789,7 @@ impl Viewport {
             iris,
             fixed,
             people,
+            hands,
             meshes,
             sheets,
             guard,
@@ -955,6 +958,7 @@ impl Viewport {
                     let all = vk::ClearRect::default().rect(area).layer_count(1);
                     d.cmd_clear_attachments(cmd, &[depth], &[all])
                 }
+                painter.paint(hands, STAGES)?;
                 solid(meshes)?;
                 paint(sheets)?;
                 d.cmd_next_subpass(cmd, vk::SubpassContents::INLINE);

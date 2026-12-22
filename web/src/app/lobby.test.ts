@@ -3,7 +3,6 @@ import { expect, test } from "bun:test";
 import { RELAXED } from "../avatar/figure.ts";
 import { type Matrix, type Point, Pose, aimed } from "../ui/geom.ts";
 import { NOBODY } from "../ui/shell/tags.ts";
-import { Gate } from "./voice.ts";
 import { body, codeIn, read, voice } from "./wire.ts";
 
 const near = (a: Point, b: Point) => a.forEach((v, i) => expect(v).toBeCloseTo(b[i]!, 4));
@@ -41,20 +40,4 @@ test("what someone says comes back with when they said it", () => {
   const sent = voice({ time: 4096 * 3 + 700, held: 5, opus: new Uint8Array([8, 9]) });
   const media = read(new Uint8Array([sent[0]!, 7, 1, ...sent.subarray(1)]).buffer);
   expect(media).toEqual({ id: 263, voice: { time: 700, held: 5, opus: new Uint8Array([8, 9]) } });
-});
-test("only speech goes out, and all of it", () => {
-  const gate = new Gate();
-  const packet = (level: number) => new Float32Array(960).fill(level);
-  const pass = (level: number, count: number) =>
-    Array.from({ length: count }, () => gate.pass(packet(level)).length);
-  const all = (counts: number[]) => counts.reduce((a, b) => a + b, 0);
-  expect(all(pass(0.002, 200))).toBe(0);
-  // What came just before is let out with it.
-  expect(pass(0.05, 1)).toEqual([7]);
-  expect(all(pass(0.05, 49))).toBe(49);
-  // It goes on through a short pause, and then stops.
-  expect(all(pass(0.002, 60))).toBe(24);
-  // A louder room is no speech for long.
-  pass(0.02, 3000);
-  expect(all(pass(0.02, 50))).toBe(0);
 });

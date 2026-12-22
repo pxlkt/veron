@@ -70,6 +70,15 @@ function once<T>(known: Map<string, Promise<T>>, name: string, get: () => Promis
   }
   return got;
 }
+const load = (bytes: Bytes): Promise<Model> => (reader ??= new Reader()).read(bytes);
+const known = new Map<string, Promise<Model>>();
+/** What is in people's hands while they use the taskbar. */
+export const controllers = (): Promise<Model> =>
+  once(known, "", async () => {
+    const file = await fetch(new URL("../../../assets/controllers.glb", import.meta.url));
+    if (!file.ok) throw new Error("the controllers did not load");
+    return load(new Uint8Array(await file.arrayBuffer()));
+  });
 /** One avatar, with those of its files that have been needed so far. */
 export class Avatar {
   private got = new Map<string, Promise<Bytes>>();
@@ -132,7 +141,7 @@ export class Avatar {
     const names = [this.folder.model, ...items.flatMap((i) => i.model ?? [])];
     const all = names.map(async (name): Promise<[string, Model]> => {
       const model = once(this.read, name, async () =>
-        (reader ??= new Reader()).read(await this.get(name)),
+        load(await this.get(name)),
       );
       return [name, await model];
     });

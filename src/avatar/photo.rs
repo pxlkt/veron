@@ -103,6 +103,7 @@ pub fn shown(expression: Option<&str>) -> Now<'_> {
         head: HERE,
         hands: [None; 2],
         curls: [RELAXED; 2],
+        holds: false,
         stance: Stance::Shown,
         mouth: [0.; 3],
         expression,

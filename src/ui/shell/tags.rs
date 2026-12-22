@@ -118,6 +118,7 @@ impl Person {
                 head,
                 hands: self.body.hands,
                 curls: self.body.curls,
+                holds: self.body.holds,
                 stance,
                 mouth: [open, wide, round],
                 expression: self.expression.as_deref(),

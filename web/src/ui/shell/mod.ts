@@ -1,17 +1,19 @@
 //! src/ui/shell/mod.rs: what the surfaces share: which panel is open, pointer
 //! routing, and the per-frame update.
-import { type Matrix, PI, type Point, Pose, clamp, toRadians, wrap } from "../geom.ts";
+import { type Matrix, PI, type Pair, type Point, Pose, clamp, toRadians, wrap } from "../geom.ts";
 import { Glide, PANEL, QUICK, Tween } from "../anim.ts";
 import * as chrome from "../chrome.ts";
 import { ENVIRONMENTS, type Environment } from "../environment.ts";
 import { OUTPUT } from "../geom.ts";
 import { Facing, type Layout } from "../layout.ts";
 import { type Desktop, type Router, type Sample, type Spec, touch } from "../mod.ts";
+import { PAGE_VIEW } from "../../contract.ts";
 import type { Registry } from "../registry.ts";
 import * as activity from "./activity.ts";
 import { UNIT } from "./canvas.ts";
 import * as dressing from "./dressing.ts";
 import * as lobby from "./lobby.ts";
+import * as me from "./me.ts";
 import * as now from "./now.ts";
 import { Pins } from "./pins.ts";
 import {
@@ -34,6 +36,11 @@ const PANEL_RISE = 0.06;
 /** Panels float just behind the taskbar and this far above its top edge. */
 const PANEL_BEHIND = 0.035;
 const PANEL_GAP = 0.045;
+/** A page has room for this many mockup pixels. Panels are a little over its
+ *  middle, and the taskbar's place is this far below that of the desktop's. */
+const PAGE: Pair = [900, 640];
+const RAISED = 0.045;
+const MIDDLE = taskbar.TOP + 0.2;
 const TURN = PI / 6;
 const TURN_TIME = 0.15;
 /** Holding the face button this long brings the desktop round. */
@@ -118,6 +125,9 @@ export class Shell {
   /** Theater is all there is: X brings its panel up without a taskbar. */
   guest = false;
   head: Matrix | null = null;
+  /** How wide the page is for its height, if this is on one: there all that
+   *  belongs to the taskbar is flat on it, wherever they look. */
+  page: number | null = null;
   theater = new theater.Theater();
   open: Panel | null = null;
   panels = Object.fromEntries(PANELS.map((p) => [p, Tween.at()])) as Record<Panel, Tween>;
@@ -131,6 +141,7 @@ export class Shell {
   share = new share.State();
   lobby = new lobby.State();
   dressing = new dressing.State();
+  me = new me.State();
   /** How far the taskbar, with all that is attached to it, has been moved from
    *  its home in the world. */
   dock = new Glide();
@@ -167,10 +178,18 @@ export class Shell {
   }
   /** As `anchor`, `yaw` round to the side. */
   stand(d: Desktop, yaw: number, y: number, depth: number, tilt: number): Matrix {
+    if (this.page !== null) return this.flat(depth * Math.sin(yaw), y - MIDDLE);
     return d.layout.room(Pose(this.dock.at(d.now)).then(stance(yaw, y, depth, tilt)));
+  }
+  /** As far across and up from the middle of the page. */
+  private flat(x: number, y: number): Matrix {
+    const [wide, high] = PAGE.map((v) => (v * UNIT) / 2 / PAGE_VIEW) as Pair;
+    const far = Math.max(wide / this.page!, high);
+    return Pose(this.head!).translateLocal(x, y, -far);
   }
   /** Where a panel of `height` mockup pixels stands above the taskbar. */
   above(d: Desktop, p: Panel, height: number, tilt: number): Matrix {
+    if (this.page !== null) return this.flat(0, RAISED - PANEL_RISE * (1 - this.progress(d.now, p)));
     const half = (height * UNIT * Math.cos(toRadians(tilt))) / 2;
     return this.anchor(
       d,

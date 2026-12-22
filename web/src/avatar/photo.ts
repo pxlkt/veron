@@ -79,6 +79,7 @@ export const shown = (expression: string | null): Now => ({
   head: HERE,
   hands: [null, null],
   curls: [RELAXED, RELAXED],
+  holds: false,
   stance: "Shown",
   mouth: [0, 0, 0],
   expression,
@@ -196,7 +197,7 @@ export class Album {
     }
     const hair = item !== null && wardrobe[item]!.kind === "hair";
     const turned = portrait ? ASIDE : hair ? BEHIND : 0;
-    const person = { worn: someone.wears, pose: HERE };
+    const person = { worn: someone.frame(), pose: HERE };
     this.there.set(name, camera(person, frame.view(1, turned), SIZE));
   }
 }

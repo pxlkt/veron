@@ -209,7 +209,7 @@ impl Stage {
                     .push((Instant::now(), scene.screen_tag));
             }
             // Over the dashboard SteamVR draws its own controllers.
-            let props = if vr.draws_controllers() {
+            let props = if scene.controllers && vr.draws_controllers() {
                 models.props(vr, gpu, &frame.controllers)
             } else {
                 vec![]

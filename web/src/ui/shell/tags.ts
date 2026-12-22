@@ -133,9 +133,12 @@ export class Person {
       // A mouth is never one shape for long.
       const open = clamp(this.level, 0, 1);
       const [wide, round] = [7.3, 5.1].map((v) => Math.max(Math.sin(now * v + v), 0) * open * 0.5);
-      const { head, hands, curls } = this.body;
+      const { head, hands, curls, holds } = this.body;
       const { expression } = this;
-      this.dressing.step({ head, hands, curls, stance, mouth: [open, wide!, round!], expression }, since);
+      this.dressing.step(
+        { head, hands, curls, holds, stance, mouth: [open, wide!, round!], expression },
+        since,
+      );
     }
     this.shown.toggle(now, now < this.until, QUICK, "Out");
     if (this.shown.target() === 0 && this.shown.settled(now)) [this.words, this.said] = [null, ""];

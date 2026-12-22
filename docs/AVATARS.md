@@ -192,7 +192,7 @@ Everything in the Dressing Room that can be on or off:
 | `shape` | capsules that hair bumps into besides the body's |
 | `hides` | by the body's materials, a picture that is black where it hides them |
 | `covers` | ids of what is not seen while it is on, as a watch under a sleeve |
-| `grip` | `left` and `right`: how far each finger is curled round it, from the thumb on, 0 to 1 |
+| `grip` | `left` and `right`: how far each finger is curled round it, from the thumb on, 0 to 1. All zeros is a glove. Anything else is in the hand, and put away while that holds a controller |
 
 ## Converting
 
@@ -256,6 +256,9 @@ numbers are checked before they are used (src/avatar/folder.rs, model.rs).
 | src/avatar/figure.rs | web/src/avatar/figure.ts | moves it |
 | src/avatar/photo.rs | web/src/avatar/photo.ts | its picture, and those of the tiles |
 | src/vulkan/figure.rs | web/src/render/figures.ts | draws it, with src/figure.vert and .frag |
+
+`look_at_who_sits` does the same on every kind of seat, and `look_at_oneself` shows it to its
+own eyes, with and without controllers.
 
 `VERON_AVATAR=<folder> VERON_SCENE_DIR=<dir> cargo test look_at_one -- --ignored`
 draws one from all round, sitting, standing, making faces, and in each outfit

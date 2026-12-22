@@ -412,12 +412,11 @@ pub fn frame(d: &Desktop) -> Option<Matrix> {
     let room = d.shell.theater.world(d.now, d.layout.stands())?;
     (room.amount > 0.5).then_some(room.frame)
 }
-pub fn update(r: &mut Registry, since: f32) {
-    let d = &mut r.desktop;
-    let (now, head) = (d.now, aside(d));
+/// How we are, from our seat.
+pub fn body(d: &Desktop) -> Body {
     let own = own(d);
     let within = |m: Matrix| Pose(m).within(own);
-    let body = Body {
+    Body {
         head: d.shell.head.map(within),
         hands: d.aims.map(|a| a.map(within)),
         curls: d.curls.map(|c| c.unwrap_or(RELAXED)),
@@ -425,7 +424,11 @@ pub fn update(r: &mut Registry, since: f32) {
         left: d.shell.theater.left(),
         jumps: d.shell.theater.jumps(),
         holds: d.shell.theater.menu,
-    };
+    }
+}
+pub fn update(r: &mut Registry, since: f32) {
+    let d = &mut r.desktop;
+    let (now, head, body) = (d.now, aside(d), body(d));
     let s = &mut d.shell;
     let was = s.lobby.link.guest();
     s.lobby.link.poll();

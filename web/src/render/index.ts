@@ -3,8 +3,6 @@ import { type Frame, type Matrix, PAGE_VIEW, type Placement, type Renderer, type
 import {
   eyeFrag,
   eyeVert,
-  modelFrag,
-  modelVert,
   sheetFrag,
   sheetVert,
 } from "../../generated/shaders.ts";
@@ -22,7 +20,6 @@ import { Figures } from "./figures.ts";
 import {
   type Fov,
   BEAM_WIDTH,
-  PROP_FLOOR,
   STEP,
   TIP,
   TIP_LIFT,
@@ -36,14 +33,7 @@ import {
 import { HallRenderer } from "./hall.ts";
 import { LakeRenderer } from "./lake.ts";
 import { SurfaceManager } from "./surfaces.ts";
-import {
-  type ControllerMesh,
-  type XrControllerPose,
-  type XrEyeView,
-  XrSessionManager,
-  createControllerMesh,
-  disposeControllerMesh,
-} from "./xr.ts";
+import { type XrEyeView, XrSessionManager } from "./xr.ts";
 
 export interface StereoEyeSpec {
   pose: Matrix;
@@ -94,11 +84,6 @@ interface SheetUniforms {
   picture: WebGLUniformLocation | null;
 }
 
-interface ModelUniforms {
-  clip: WebGLUniformLocation | null;
-  view: WebGLUniformLocation | null;
-  skin: WebGLUniformLocation | null;
-}
 
 interface SortSlot {
   surface: Surface | null;
@@ -161,7 +146,6 @@ export function createRenderer(canvas: HTMLCanvasElement): VeronRenderer {
 
   const eyeProg = linkProgram(gl, eyeVert, eyeFrag, "eye");
   const sheetProg = linkProgram(gl, sheetVertSrc, sheetFrag, "sheet");
-  const modelProg = linkProgram(gl, modelVert, modelFrag, "model");
 
   const eyeU: EyeUniforms = {
     right: gl.getUniformLocation(eyeProg, "p.right"),
@@ -186,17 +170,10 @@ export function createRenderer(canvas: HTMLCanvasElement): VeronRenderer {
     picture: gl.getUniformLocation(sheetProg, "picture"),
   };
 
-  const modelU: ModelUniforms = {
-    clip: gl.getUniformLocation(modelProg, "p.clip[0]"),
-    view: gl.getUniformLocation(modelProg, "p.view[0]"),
-    skin: gl.getUniformLocation(modelProg, "skin"),
-  };
-
   const halls = new HallRenderer(gl, emptyVao, reversedZ);
   const lake = new LakeRenderer(gl, emptyVao, reversedZ);
   const backdrop = new BackdropPipeline(gl, emptyVao, caps);
   const surfaces = new SurfaceManager(gl, emptyVao);
-  const controllerMesh: ControllerMesh = createControllerMesh(gl);
   const figures = new Figures(gl, caps, configureDepthState);
 
   let pageWidth = Math.max(1, canvas.width || 1280);
@@ -212,7 +189,6 @@ export function createRenderer(canvas: HTMLCanvasElement): VeronRenderer {
   // Pre-allocated scratch buffers (zero per-frame allocations).
   const scratchClip = new Float32Array(16);
   const scratchSeen = new Float32Array(12);
-  const scratchView = new Float32Array(12);
   const scratchBeamPose: Matrix = identityMatrix();
   const scratchTipPose: Matrix = identityMatrix();
   const pageFov: [number, number, number, number] = [-1, 1, 1, -1];
@@ -300,34 +276,6 @@ export function createRenderer(canvas: HTMLCanvasElement): VeronRenderer {
     gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
   }
 
-  function beginModels(): void {
-    gl.enable(gl.DEPTH_TEST);
-    gl.depthMask(true);
-    gl.disable(gl.BLEND);
-    gl.disable(gl.CULL_FACE);
-    gl.useProgram(modelProg);
-    gl.activeTexture(gl.TEXTURE0);
-    gl.uniform1i(modelU.skin, 0);
-  }
-
-  function drawModel(
-    mesh: ControllerMesh,
-    viewPose: Matrix,
-    fov: Fov,
-    pose: Matrix,
-    brightness: number,
-  ): void {
-    const shade = PROP_FLOOR + (1 - PROP_FLOOR) * Math.max(0, Math.min(1, brightness));
-    clipMatrix(viewPose, fov, pose, reversedZ, scratchClip, scratchSeen);
-    scratchView.set(scratchSeen);
-    scratchView[3] = scratchView[7] = scratchView[11] = shade;
-    gl.bindTexture(gl.TEXTURE_2D, mesh.skinTex);
-    gl.bindVertexArray(mesh.vao);
-    gl.uniform4fv(modelU.clip, scratchClip);
-    gl.uniform4fv(modelU.view, scratchView);
-    gl.drawElements(gl.TRIANGLES, mesh.indexCount, gl.UNSIGNED_SHORT, 0);
-  }
-
   function drawEye(
     frame: Frame,
     viewPose: Matrix,
@@ -336,8 +284,6 @@ export function createRenderer(canvas: HTMLCanvasElement): VeronRenderer {
     vpY: number,
     vpW: number,
     vpH: number,
-    controllers: readonly XrControllerPose[] | null,
-    controllerCount: number,
     mediaLayerActive: boolean,
     transparentClear: boolean,
     canInvalidateColor: boolean,
@@ -451,12 +397,14 @@ export function createRenderer(canvas: HTMLCanvasElement): VeronRenderer {
       gl.bindVertexArray(null);
     }
 
-    // 4. Everyone else in the lobby, who stands in the room with depth.
-    if (frame.people?.length) figures.draw(frame.people, viewPose, fov, sky.shade);
+    // 4. Everyone in the lobby, who stands in the room with depth.
+    const { people = [], own, controllers } = frame;
+    const everyone = own ? [...people, own] : people;
+    if (everyone.length) figures.draw(everyone, viewPose, fov, sky.shade);
 
     // 5. Desktop layer over the room: zero 2nd depth clear via depthRange [0.5, 1.0]!
     const hasDesktop =
-      controllerCount > 0 ||
+      !!controllers ||
       frame.surfaces.length > 0 ||
       frame.beams.length > 0 ||
       (!screenInRoom && hasDrawScreen);
@@ -496,7 +444,7 @@ export function createRenderer(canvas: HTMLCanvasElement): VeronRenderer {
         slot.order = 6;
       }
 
-      const simpleOverlay = controllerCount === 0 && slotCount <= 1;
+      const simpleOverlay = !controllers && slotCount <= 1;
       if (simpleOverlay) {
         // Single overlay surface + laser: needs no depth test or depth write at all!
         gl.disable(gl.DEPTH_TEST);
@@ -509,14 +457,8 @@ export function createRenderer(canvas: HTMLCanvasElement): VeronRenderer {
         gl.clear(gl.DEPTH_BUFFER_BIT);
       }
 
-      // 6. Tracked XR controllers.
-      if (controllers && controllerCount > 0) {
-        beginModels();
-        for (let i = 0; i < controllerCount; i++) {
-          drawModel(controllerMesh, viewPose, fov, controllers[i]!.pose, sky.shade);
-        }
-        gl.bindVertexArray(null);
-      }
+      // 6. Tracked XR controllers, and our hands round them.
+      if (controllers) figures.draw(own ? [own, controllers] : [controllers], viewPose, fov, sky.shade, true);
 
       // Insertion sort surfaces farthest-to-nearest.
       for (let i = 1; i < slotCount; i++) {
@@ -630,8 +572,8 @@ export function createRenderer(canvas: HTMLCanvasElement): VeronRenderer {
       if (!halls.asked(room.world)) halls.prepare(room.world).catch(console.error);
       halls.update(frame.sky, nowMs, forceBackdrop);
     }
-    const { people = [], mirror } = frame;
-    figures.prepare(mirror ? [...people, mirror.person] : people);
+    const { people = [], own, controllers, mirror } = frame;
+    figures.prepare([...people, own, controllers, mirror?.person].filter((p) => !!p));
     figures.reflect(mirror);
     backdrop.updateFilm(frame.screen, nowMs, forceBackdrop);
     if (room?.world === "Lake") {
@@ -657,8 +599,6 @@ export function createRenderer(canvas: HTMLCanvasElement): VeronRenderer {
       _xrFrame: XRFrame,
       eyes: readonly XrEyeView[],
       eyeCount: number,
-      controllers: readonly XrControllerPose[],
-      controllerCount: number,
       framebuffer: WebGLFramebuffer | null,
       _isMultiview: boolean,
       mediaLayerActive: boolean,
@@ -681,8 +621,6 @@ export function createRenderer(canvas: HTMLCanvasElement): VeronRenderer {
           e.viewportY,
           e.viewportW,
           e.viewportH,
-          controllers,
-          controllerCount,
           mediaLayerActive,
           transparent,
           false,
@@ -702,7 +640,7 @@ export function createRenderer(canvas: HTMLCanvasElement): VeronRenderer {
     updateFrameResources(frame, forceBackdrop);
     const target = ensurePageTarget();
     gl.bindFramebuffer(gl.FRAMEBUFFER, target.msaaFbo);
-    drawEye(frame, pose, fov, 0, 0, target.width, target.height, null, 0, false, false, true);
+    drawEye(frame, pose, fov, 0, 0, target.width, target.height, false, false, true);
     gl.invalidateFramebuffer(gl.FRAMEBUFFER, invDepthArr);
 
     gl.bindFramebuffer(gl.READ_FRAMEBUFFER, target.msaaFbo);
@@ -752,8 +690,8 @@ export function createRenderer(canvas: HTMLCanvasElement): VeronRenderer {
       gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
     }
 
-    drawEye(frame, left.pose, left.fov, 0, 0, eyeWidth, eyeHeight, null, 0, false, false, false, true);
-    drawEye(frame, right.pose, right.fov, eyeWidth, 0, eyeWidth, eyeHeight, null, 0, false, false, false, true);
+    drawEye(frame, left.pose, left.fov, 0, 0, eyeWidth, eyeHeight, false, false, false, true);
+    drawEye(frame, right.pose, right.fov, eyeWidth, 0, eyeWidth, eyeHeight, false, false, false, true);
 
     gl.invalidateFramebuffer(gl.FRAMEBUFFER, invDepthArr);
     gl.bindFramebuffer(gl.READ_FRAMEBUFFER, target.msaaFbo);
@@ -834,13 +772,11 @@ export function createRenderer(canvas: HTMLCanvasElement): VeronRenderer {
       lake.dispose();
       backdrop.dispose();
       surfaces.dispose();
-      disposeControllerMesh(gl, controllerMesh);
       figures.dispose();
       if (pageTarget) disposeEyeTarget(gl, pageTarget);
       if (stereoTarget) disposeEyeTarget(gl, stereoTarget);
       gl.deleteProgram(eyeProg);
       gl.deleteProgram(sheetProg);
-      gl.deleteProgram(modelProg);
       gl.deleteTexture(blankTex);
       gl.deleteVertexArray(emptyVao);
     },

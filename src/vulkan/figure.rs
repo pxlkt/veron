@@ -124,24 +124,40 @@ struct Mesh {
     rest: HostBuffer,
     indices: HostBuffer,
     count: u32,
+    /// How many of those are what goes with the lower arms, which come first.
+    near: u32,
 }
 impl Shape {
-    /// `left` has a part's indices where some of it is left out.
-    pub fn new(g: &Arc<Gpu>, model: &Model, left: &[Option<Vec<u32>>]) -> Result<Arc<Self>> {
+    /// `left` has a part's indices where some of it is left out, and `near` says
+    /// which bones are the lower arms.
+    pub fn new(
+        g: &Arc<Gpu>,
+        model: &Model,
+        left: &[Option<Vec<u32>>],
+        near: &[bool],
+    ) -> Result<Arc<Self>> {
         let vertices = vk::BufferUsageFlags::VERTEX_BUFFER;
         let parts = model.parts.iter().zip(left).map(|(p, left)| {
             let indices = left.as_ref().unwrap_or(&p.indices);
-            // A buffer holds something, even when nothing is drawn of it.
-            let held = if indices.is_empty() {
-                &[0; 3][..]
-            } else {
-                indices
+            let with = |&i: &u32| {
+                let Rest { bones, weights, .. } = p.rest[i as usize];
+                let most = (0..4).max_by_key(|&k| weights[k]).unwrap_or(0);
+                near.get(bones[most] as usize).is_some_and(|near| *near)
             };
+            let (mut held, others): (Vec<_>, Vec<_>) =
+                (indices.as_chunks::<3>().0.iter()).partition(|corners| corners.iter().all(with));
+            let first = held.len() * 3;
+            held.extend(others);
+            // A buffer holds something, even when nothing is drawn of it.
+            if held.is_empty() {
+                held.push([0; 3])
+            }
             Ok(Mesh {
                 corners: Arc::new(stored(g, bytes(&p.corners), vertices)?),
                 rest: stored(g, bytes(&p.rest), vertices)?,
-                indices: stored(g, bytes(held), vk::BufferUsageFlags::INDEX_BUFFER)?,
+                indices: stored(g, bytes(&held), vk::BufferUsageFlags::INDEX_BUFFER)?,
                 count: indices.len() as u32,
+                near: first as u32,
             })
         });
         let parts = parts.collect::<Result<_>>()?;
@@ -232,6 +248,8 @@ pub struct Figure {
     pub clip: [[f32; 4]; 4],
     pub view: [[f32; 3]; 3],
     pub shade: f32,
+    /// Only their lower arms.
+    pub near: bool,
 }
 /// Position and normal, then what never changes.
 pub(super) const STRIDES: [usize; 2] = [size_of::<Corner>(), size_of::<Rest>()];
@@ -255,7 +273,8 @@ impl Painter<'_> {
                 for ((mesh, corners), (skin, look)) in
                     w.shape.parts.iter().zip(&w.corners).zip(&w.skins)
                 {
-                    if (look.solid < 1.) != (clear == 1) || look.solid <= 0. || mesh.count == 0 {
+                    let count = if f.near { mesh.near } else { mesh.count };
+                    if (look.solid < 1.) != (clear == 1) || look.solid <= 0. || count == 0 {
                         continue;
                     }
                     let mut words = f.clip.as_flattened().to_vec();
@@ -307,7 +326,7 @@ impl Painter<'_> {
                         d.cmd_bind_vertex_buffers(cmd, 0, &buffers, &[0, 0]);
                         let wide = vk::IndexType::UINT32;
                         d.cmd_bind_index_buffer(cmd, mesh.indices.buffer, 0, wide);
-                        d.cmd_draw_indexed(cmd, mesh.count, 1, 0, 0, 0)
+                        d.cmd_draw_indexed(cmd, count, 1, 0, 0, 0)
                     }
                 }
             }

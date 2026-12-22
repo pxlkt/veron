@@ -5,7 +5,7 @@ use super::{
     model::{Bone, Model},
     turn::{Point, Turn, about, add, frame, length, nearest, sub, then, unit},
 };
-use crate::geom::cross;
+use crate::geom::{cross, dot};
 use anyhow::{Context, Result, ensure};
 use std::{
     collections::{BTreeMap, HashMap},
@@ -19,7 +19,14 @@ pub struct Rig {
     pub eyes: Point,
     /// How far the body goes on over its eyes.
     pub top: f32,
+    /// How far their neck, chest and what is on them are ahead of the bone of
+    /// the head.
+    pub front: f32,
     pub head: usize,
+    /// Which bones are the head and what goes with it.
+    pub crown: Vec<bool>,
+    /// The same for their lower arms.
+    pub near: Vec<bool>,
     /// From the hips up to the neck, those of them there are.
     pub trunk: Vec<usize>,
     pub hips: Option<usize>,
@@ -37,6 +44,11 @@ pub struct Rig {
     /// How the fingers of each hand hold something they have on.
     pub grips: [Option<[f32; 5]>; 2],
 }
+/// A hand that is closed like this has something in it, which it puts away for
+/// a controller. A glove is only on it.
+pub fn full(grip: &[f32; 5]) -> bool {
+    grip.iter().any(|v| *v > 0.)
+}
 pub struct Worn {
     pub model: Arc<Model>,
     /// Its bones' places in the rig.
@@ -45,6 +57,8 @@ pub struct Worn {
     pub looks: Vec<Look>,
     /// What its morphs are while nothing else happens.
     pub morphs: Vec<f32>,
+    /// Whether it is in the left hand, and in the right.
+    pub held: [bool; 2],
 }
 pub struct Arm {
     pub shoulder: Option<usize>,
@@ -55,6 +69,9 @@ pub struct Arm {
     pub fingers: [Vec<(usize, Point)>; 5],
     /// The hand at rest: y along it, x out of the palm.
     pub palm: Turn,
+    /// How far it goes along it to where the fingers begin, and out of it to
+    /// what they hold.
+    pub reach: [f32; 2],
 }
 pub struct Leg {
     pub upper: usize,
@@ -138,12 +155,13 @@ impl Rig {
         let mut bodies = vec![];
         // What is worn can change how the body's own materials look.
         let changed: BTreeMap<_, _> = items.iter().flat_map(|i| &i.looks).collect();
-        let files = [(&folder.model, &folder.looks)].into_iter().chain(
-            items
-                .iter()
-                .filter_map(|i| Some((i.model.as_ref()?, &i.looks))),
-        );
-        for (file, looks) in files {
+        let body = (&folder.model, &folder.looks, [false; 2]);
+        let files = [body].into_iter().chain(items.iter().filter_map(|i| {
+            let held = [&i.grip.left, &i.grip.right];
+            let held = held.map(|g| g.as_ref().is_some_and(full));
+            Some((i.model.as_ref()?, &i.looks, held))
+        }));
+        for (file, looks, held) in files {
             let model = get(file)?;
             let mut bones = vec![];
             for b in &model.bones {
@@ -169,6 +187,7 @@ impl Rig {
                 morphs: vec![0.; model.morphs.len()],
                 bones,
                 model,
+                held,
             })
         }
         ensure!(
@@ -220,7 +239,7 @@ impl Rig {
             .iter()
             .chain(items.iter().flat_map(|i| &i.springs));
         let sides = [&s.left, &s.right];
-        let [left, right] = sides.map(|l| arm(l, &rig, &names));
+        let [left, right] = sides.map(|l| arm(l, &rig, &names, &bodies[0]));
         let arms = [left?, right?];
         let mut chains: Vec<Chain> = vec![];
         for s in springs {
@@ -254,7 +273,38 @@ impl Rig {
         let [left, right] = sides.map(|l| leg(l, &names));
         let corners = bodies[0].model.parts.iter().flat_map(|p| &p.corners);
         let top = corners.fold(folder.eyes[1], |top, c| top.max(c[1])) - folder.eyes[1];
+        let below = |roots: &[usize]| {
+            let mut all = vec![false; rig.len()];
+            for (i, b) in rig.iter().enumerate() {
+                all[i] = roots.contains(&i) || b.above.is_some_and(|above| all[above])
+            }
+            all
+        };
+        let crown = below(&[head]);
+        let lower: Vec<_> = arms.iter().flatten().map(|arm| arm.lower).collect();
+        let near = below(&lower);
+        // As far down as a collar goes, for people of their size.
+        let (neck, size) = (rig[head].at, folder.eyes[1] / 1.6);
+        let mut front: f32 = 0.;
+        for w in &bodies {
+            for (corner, rest) in w
+                .model
+                .parts
+                .iter()
+                .flat_map(|p| p.corners.iter().zip(&p.rest))
+            {
+                let [x, y, z] = [0, 1, 2].map(|k| (corner[k] - neck[k]) / size);
+                let most = (0..4).max_by_key(|&k| rest.weights[k]).unwrap_or(0);
+                let bone = w.bones[rest.bones[most] as usize];
+                if x.abs() < 0.12 && (-0.14..0.02).contains(&y) && !crown[bone] {
+                    front = front.max(z * size)
+                }
+            }
+        }
         Ok(Self {
+            crown,
+            near,
+            front,
             eyes: folder.eyes,
             top,
             legs: [left?, right?],
@@ -294,7 +344,7 @@ fn leg(l: &Limbs, names: &Names) -> Result<Option<Leg>> {
         _ => None,
     })
 }
-fn arm(l: &Limbs, rig: &[Bone], names: &Names) -> Result<Option<Arm>> {
+fn arm(l: &Limbs, rig: &[Bone], names: &Names, body: &Worn) -> Result<Option<Arm>> {
     let bones = [&l.upper_arm, &l.lower_arm, &l.hand].map(|n| names.maybe(n));
     let [upper, lower, hand] = bones;
     let (Some(upper), Some(lower), Some(hand)) = (upper?, lower?, hand?) else {
@@ -314,6 +364,8 @@ fn arm(l: &Limbs, rig: &[Bone], names: &Names) -> Result<Option<Arm>> {
             sub(middle, at(hand))
         }
     };
+    // One without fingers holds things with the end of its arm.
+    let far = if long.is_empty() { 0. } else { length(along) };
     let along = unit(along);
     // The palm faces down, unless a thumb or the row of fingers says more.
     // Arms at rest are to the sides, so x says which hand it is.
@@ -338,8 +390,20 @@ fn arm(l: &Limbs, rig: &[Bone], names: &Names) -> Result<Option<Arm>> {
         let axis = |k| unit(cross(way(k), toward));
         (0..bones.len()).map(|k| (bones[k], axis(k))).collect()
     };
+    // Hands are as thick as they are: some have paws.
+    let mut deep: f32 = 0.;
+    for part in &body.model.parts {
+        for (corner, rest) in part.corners.iter().zip(&part.rest) {
+            let most = (0..4).max_by_key(|&k| rest.weights[k]).unwrap_or(0);
+            let from = sub([corner[0], corner[1], corner[2]], at(hand));
+            if body.bones[rest.bones[most] as usize] == hand && dot(from, along) > far / 2. {
+                deep = deep.max(dot(from, palm))
+            }
+        }
+    }
     let mut i = 0..;
     Ok(Some(Arm {
+        reach: [far, deep],
         shoulder: names.maybe(&l.shoulder)?,
         upper,
         lower,

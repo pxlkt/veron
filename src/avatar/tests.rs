@@ -44,6 +44,7 @@ fn now(stance: Stance) -> Now<'static> {
         head: Pose::aimed([0.; 3], 0., 0.),
         hands: [None; 2],
         curls: [RELAXED; 2],
+        holds: false,
         stance,
         mouth: [0.; 3],
         expression: None,
@@ -80,9 +81,13 @@ fn walker() -> Figure {
             hand,
             fingers: Default::default(),
             palm: turn::NONE,
+            reach: [0.; 2],
         })
     });
     let rig = rig::Rig {
+        crown: vec![],
+        near: vec![],
+        front: 0.,
         bones,
         models: vec![],
         eyes: [0., 1.5, 0.08],
@@ -281,7 +286,9 @@ fn near(a: &serde_json::Value, b: &serde_json::Value) -> bool {
 #[test]
 #[ignore = "requires Vulkan"]
 fn look_at_a_walk() -> Result<()> {
-    let dir = std::path::PathBuf::from(std::env::var_os("VERON_SCENE_DIR").unwrap());
+    let Some(dir) = std::env::var_os("VERON_SCENE_DIR").map(std::path::PathBuf::from) else {
+        return Ok(());
+    };
     let gpu = Gpu::new()?;
     let avatar = match std::env::var_os("VERON_AVATAR") {
         Some(at) => Arc::new(Avatar::open("", Path::new(&at))?),
@@ -468,6 +475,138 @@ fn look_at_one() -> Result<()> {
                 p[3] = 255
             }
             crate::scene::tests::save(&dir.join(format!("{name}-{side}.png")), size, &pixels)?
+        }
+    }
+    Ok(())
+}
+/// What someone sees of themselves, sitting and standing, with their hands free
+/// and with the controllers in them. Set the same variables as below.
+#[test]
+#[ignore = "requires Vulkan"]
+fn look_at_oneself() -> Result<()> {
+    use crate::{
+        environment::{Clock, Film, Hall, Room, World},
+        scene::{
+            draw,
+            tests::{eye, save, world},
+        },
+        ui::{Desktop, shell::me},
+    };
+    let Some(dir) = std::env::var_os("VERON_SCENE_DIR").map(std::path::PathBuf::from) else {
+        return Ok(());
+    };
+    let gpu = Gpu::new()?;
+    let avatar = match std::env::var_os("VERON_AVATAR") {
+        Some(at) => Arc::new(Avatar::open("", Path::new(&at))?),
+        None => Avatar::tworpian(),
+    };
+    let mut worn = avatar.folder.outfit();
+    if let Ok(outfit) = std::env::var("VERON_OUTFIT") {
+        worn = avatar.folder.change(&worn, Some(&outfit))
+    }
+    // One more thing to have on, by its id.
+    worn.extend(std::env::var("VERON_ITEM").ok().filter(|v| !v.is_empty()));
+    let worn = avatar.folder.settle(worn);
+    let size = [640, 640];
+    let mut viewport = Viewport::new(&Raster::new(&gpu, size)?)?;
+    let mut film = Film::new(&gpu)?;
+    film.texture.wait()?;
+    let place = World::Penthouse;
+    let plan = place.plan();
+    let mut hall = Hall::new(&gpu, place)?;
+    let seat = std::env::var("VERON_SEAT").map_or(4, |v| v.parse().unwrap());
+    let mut sky = Clock::default().sky(&Desktop::default(), false);
+    sky.shade = 1.;
+    sky.room = Some(Room {
+        world: place,
+        part: plan.seats[seat].part,
+        time: 0.,
+        amount: 1.,
+        frame: sky.frame,
+        blink: 0.,
+    });
+    let own = Pose(sky.frame).then(place.seat_frame(seat));
+    let mut scene = world(sky, &film.image(), vec![]);
+    scene.room = Some(hall.whole(&scene.sky, &film, None, false)?);
+    let hand = |x: f32, y, z, yaw, pitch| Some(Pose::aimed([x, y, z], yaw, pitch));
+    let free = [
+        hand(-0.18, -0.32, -0.42, -0.3, 0.3),
+        hand(0.2, -0.3, -0.4, 0.4, 0.5),
+    ];
+    let sat = Stance::Seated(plan.seats[seat].rest);
+    let stood = Stance::Standing { floor: 1.6 };
+    for (name, stance, hands, holds) in [
+        ("sat", sat, [None; 2], false),
+        ("free", sat, free, false),
+        ("holds", sat, free, true),
+        ("stands", stood, free, false),
+    ] {
+        let mut dressed = Dressed::new(&gpu, &avatar, &worn, 7, &Default::default())?;
+        dressed.figure.own = true;
+        for (from, pitch) in [("down", -1.05), ("hands", -0.55)] {
+            // Who lies flat looks up at the ceiling.
+            let pitch = pitch
+                + if plan.seats[seat].rest.lean > 1. {
+                    0.9
+                } else {
+                    0.
+                };
+            let head = Pose::aimed([0.; 3], 0., pitch);
+            let now = Now {
+                head,
+                hands,
+                holds,
+                ..now(stance)
+            };
+            for _ in 0..200 {
+                dressed.figure.step(&now, 1. / 90.)
+            }
+            let mut seen = dressed.frame()?;
+            if holds {
+                // These stand for the real ones.
+                let held = dressed.figure.controllers();
+                seen.push(dressed.controllers.frame(&held, &[])?)
+            }
+            let pose = Pose(own).then(me::sized(&dressed.figure, head));
+            scene.people = vec![];
+            scene.own = Some(Person { worn: seen, pose });
+            scene.controllers = holds;
+            let view = View {
+                pose: Pose(own).then(head),
+                fov: [-0.9, 0.9, 0.9, -0.9],
+            };
+            draw(&mut viewport, &view, &scene, 0., &[], &[])?;
+            let file = dir.join(format!("{name}-{from}.png"));
+            save(&file, size, &viewport.texture.pixels()?)?
+        }
+        // And as others see them.
+        scene.own = None;
+        dressed.figure.own = false;
+        let head = Pose::aimed([0.; 3], 0., -0.2);
+        let now = Now {
+            head,
+            hands,
+            holds,
+            ..now(stance)
+        };
+        for _ in 0..200 {
+            dressed.figure.step(&now, 1. / 90.)
+        }
+        scene.people = vec![Person {
+            worn: dressed.frame()?,
+            pose: own,
+        }];
+        for (from, at, yaw, pitch) in [
+            ("front", [0.3, 0.2, -1.45], 0.2, -0.25),
+            ("near", [0.45, -0.12, -0.75], 0.9, -0.25),
+        ] {
+            let view = View {
+                pose: Pose(own).then(eye(at, std::f32::consts::PI + yaw, pitch)),
+                fov: [-0.55, 0.55, 0.55, -0.55],
+            };
+            draw(&mut viewport, &view, &scene, 0., &[], &[])?;
+            let file = dir.join(format!("{name}-{from}.png"));
+            save(&file, size, &viewport.texture.pixels()?)?
         }
     }
     Ok(())

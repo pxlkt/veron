@@ -279,7 +279,9 @@ picture clears the chairs in front. The left stick stands you up and walks,
 1.7 m a second, the way you look: eyes 1.6 m over the floor, which knows the
 rows' steps, and round furniture and walls (src/environment/world/walk.rs, from
 the plan's `ground`). It takes a moment to set off and to stop, and pushing
-against something slides along it. Press a seat to sit down again, or point at a chair in the room
+against something slides along it. Held in, the stick runs. A jumps, or gets
+you up, and a tap of Y sits you down on a seat within 0.8 m or gets you up.
+A seat is yours until you are 0.6 m away from it. Press a seat to sit down again, or point at a chair in the room
 and press **Sit**: while standing, or while the taskbar is out with no panel. Ambient restores the sky choices and the adjustable
 size and curve. The room
 fits the film to its flat screen and stays fixed when the desktop moves.
@@ -425,10 +427,11 @@ src/glass.comp blurs the panorama and the nearest window behind it.
 | Either trigger | Left click, and press shell buttons |
 | Grip tap, either hand | Right click; holding the grip still grabs |
 | Grip, either hand | Grab pills, windows and their group bars, the taskbar or a panel by any bare part, the separate keyboard; carry an app icon |
-| Left stick, in a room | Stand up and walk; the right one turns and scrolls |
+| Left stick, in a room | Stand up and walk, or run while it is held in; the right one turns and scrolls |
 | Either stick left/right | Snap turn by 30°, or choose a game in the launcher's Games tab |
 | Either stick up/down | Scroll, also the launcher's games, turn its pages, or push and pull a held group |
-| A | Dictation on and off |
+| A | Dictation on and off; in a room without the taskbar, jump, or get up |
+| Y, tapped in a room without the taskbar | Sit down or get up |
 | B, held | Radial menu at that controller |
 | X | In theater, call the taskbar back or send it away; without it the lasers leave the picture alone |
 | Y, held half a second | Face me: bring the desktop round in front of you, leaning back with you when you lie back |
@@ -449,7 +452,8 @@ it never jumps with a small change (`Layout::facing`). Hold Y again sitting
 up and the desktop stands upright. Recenter in the control panel does the same. Windows
 keep the arrangement they are in: if none is in front of you afterwards, all
 turn about you together until the nearest is, and a taskbar or separate
-keyboard left where you would not find it comes home. The lean is one rigid
+keyboard left where you would not find it comes home. In theater X
+brings the taskbar up in front of you, whichever way you face. The lean is one rigid
 turn of the whole world (`Layout::lean`), so snap turn, grabbing and
 placement work as they do upright. In game mode Y is the game's and the
 desktop stays where it is.
@@ -710,6 +714,16 @@ reachable. The code friends type is the tunnel's name without its
   nothing more is sent for it. Whoever has chosen none is a grey Tworpian (assets/avatars/tworpian,
   made by web/scripts/tworpian.ts). The card on the right of the panel shows
   yours and leads to the Dressing Room (src/ui/shell/dressing.rs).
+- **You see yourself** in a room as well (src/ui/shell/me.rs), and nowhere else:
+  your avatar without its head, as large as you are however small it is to
+  others. Your eyes are where the headset is, and the seat holds the rest. Where a
+  seat has them lower than a back is long, you lie farther down in it
+  (`slouch` in src/avatar/figure.rs). Your hands take the place of the controllers.
+- **Controllers** are in everyone's hands while the taskbar is out. Others see
+  drawn ones (assets/controllers.glb, made by web/scripts/controllers.ts), in the
+  palm of whatever hand an avatar has. You see the real ones, so your lower arms are drawn
+  a second time in the desktop's layer: fingers go in front of a controller, and a
+  panel does not cover the hand that points at it.
 - **People here** leads to a page for each of the others: how loud they are for
   you, up to twice as loud, or muted for you alone. That is forgotten with the
   lobby. The host can send them an avatar from there.

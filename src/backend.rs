@@ -396,6 +396,8 @@ impl Backend {
             film: self.film.image(),
             quads,
             people: shell::lobby::people(r),
+            own: shell::me::person(d),
+            controllers: d.shell.theater.menu || !d.shell.me.handed(),
             porthole: d.shell.porthole.seen(d.now),
             beams: d.beams.map(|b| b.map(|(ray, length)| Beam { ray, length })),
             aims: d.aims,

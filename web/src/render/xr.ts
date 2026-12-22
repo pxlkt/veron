@@ -1,6 +1,5 @@
 //! WebXR presentation: projection layers with multiview and fixed foveation,
-//! frame rate selection, XRMediaBinding film layers with automatic fallback,
-//! and tracked controller meshes.
+//! frame rate selection, and XRMediaBinding film layers with automatic fallback.
 import type { Frame, Matrix, Screen } from "../contract.ts";
 import type { Caps } from "./gl.ts";
 import {
@@ -18,123 +17,17 @@ export interface XrEyeView {
   viewportH: number;
 }
 
-export interface XrControllerPose {
-  pose: Matrix;
-}
-
 export interface XrCallbacks {
   onFrame(
     xrFrame: XRFrame,
     eyes: readonly XrEyeView[],
     eyeCount: number,
-    controllers: readonly XrControllerPose[],
-    controllerCount: number,
     framebuffer: WebGLFramebuffer | null,
     isMultiview: boolean,
     mediaLayerActive: boolean,
   ): void;
   /** How much of the resolution there is time for, by side. */
   scale(): number;
-}
-
-/**
- * Simple rounded-grip controller geometry (position, normal, uv) matching
- * src/model.vert's 8-float vertex layout.
- */
-export interface ControllerMesh {
-  vao: WebGLVertexArrayObject;
-  vbo: WebGLBuffer;
-  ibo: WebGLBuffer;
-  skinTex: WebGLTexture;
-  indexCount: number;
-}
-
-/** A mesh for `model.vert`: position, normal and texture coordinate of each
- *  vertex, and a row of colors for its skin. */
-export function createMesh(
-  gl: WebGL2RenderingContext,
-  verts: number[],
-  indices: number[],
-  skin: number[],
-): ControllerMesh {
-  const vao = gl.createVertexArray()!;
-  const vbo = gl.createBuffer()!;
-  const ibo = gl.createBuffer()!;
-  gl.bindVertexArray(vao);
-  gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
-  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(verts), gl.STATIC_DRAW);
-  gl.enableVertexAttribArray(0);
-  gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 32, 0);
-  gl.enableVertexAttribArray(1);
-  gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 32, 12);
-  gl.enableVertexAttribArray(2);
-  gl.vertexAttribPointer(2, 2, gl.FLOAT, false, 32, 24);
-  gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ibo);
-  gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint16Array(indices), gl.STATIC_DRAW);
-  gl.bindVertexArray(null);
-
-  const skinTex = gl.createTexture()!;
-  gl.bindTexture(gl.TEXTURE_2D, skinTex);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-  gl.texImage2D(
-    gl.TEXTURE_2D,
-    0,
-    gl.RGBA8,
-    skin.length / 4,
-    1,
-    0,
-    gl.RGBA,
-    gl.UNSIGNED_BYTE,
-    new Uint8Array(skin),
-  );
-  gl.bindTexture(gl.TEXTURE_2D, null);
-
-  return { vao, vbo, ibo, skinTex, indexCount: indices.length };
-}
-
-export function createControllerMesh(gl: WebGL2RenderingContext): ControllerMesh {
-  // Compact stylized VR controller body (handle + ring/head) in meters.
-  const verts: number[] = [];
-  const indices: number[] = [];
-  const addBox = (
-    cx: number, cy: number, cz: number,
-    sx: number, sy: number, sz: number,
-  ) => {
-    for (let face = 0; face < 6; face++) {
-      const axis = Math.floor(face / 2);
-      const sign = face % 2 === 0 ? 1 : -1;
-      const n = [0, 0, 0];
-      n[axis] = sign;
-      const base = verts.length / 8;
-      for (let corner = 0; corner < 4; corner++) {
-        const a = (corner & 1) - 0.5;
-        const b = (corner >> 1) - 0.5;
-        const p = [0, 0, 0];
-        p[axis] = 0.5 * sign;
-        p[(axis + 1) % 3] = a;
-        p[(axis + 2) % 3] = b;
-        verts.push(
-          cx + p[0]! * sx, cy + p[1]! * sy, cz + p[2]! * sz,
-          n[0]!, n[1]!, n[2]!,
-          a + 0.5, b + 0.5,
-        );
-      }
-      indices.push(base, base + 1, base + 2, base + 2, base + 1, base + 3);
-    }
-  };
-  // Grip stem and upper faceplate
-  addBox(0, -0.025, 0.03, 0.036, 0.095, 0.042);
-  addBox(0, 0.02, -0.015, 0.056, 0.034, 0.072);
-
-  return createMesh(gl, verts, indices, [200, 205, 215, 255]);
-}
-
-export function disposeControllerMesh(gl: WebGL2RenderingContext, m: ControllerMesh): void {
-  gl.deleteVertexArray(m.vao);
-  gl.deleteBuffer(m.vbo);
-  gl.deleteBuffer(m.ibo);
-  gl.deleteTexture(m.skinTex);
 }
 
 interface XrMediaBindingLike {
@@ -237,7 +130,7 @@ export class XrSessionManager {
   private activeXrFrame: XRFrame | null = null;
   private renderedCurrentXrFrame = false;
 
-  // Pre-allocated eye & controller slots (zero per-frame allocation).
+  // Pre-allocated eye slots (zero per-frame allocation).
   private readonly eyes: [XrEyeView, XrEyeView] = [
     {
       pose: identityMatrix(),
@@ -253,10 +146,6 @@ export class XrSessionManager {
   private readonly fovScratch: [Float32Array, Float32Array] = [
     new Float32Array(4),
     new Float32Array(4),
-  ];
-  private readonly controllers: [XrControllerPose, XrControllerPose] = [
-    { pose: identityMatrix() },
-    { pose: identityMatrix() },
   ];
 
   constructor(gl: WebGL2RenderingContext, caps: Caps, callbacks: XrCallbacks) {
@@ -526,19 +415,6 @@ export class XrSessionManager {
 
     const mediaActive = this.syncMediaLayer(frame.screen);
 
-    // Gather controller grip poses (up to 2).
-    let ctrlCount = 0;
-    const sources = session.inputSources;
-    for (let i = 0; i < sources.length && ctrlCount < 2; i++) {
-      const src = sources[i]!;
-      const space = src.gripSpace ?? src.targetRaySpace;
-      if (!space) continue;
-      const gp = xrFrame.getPose(space, refSpace);
-      if (!gp) continue;
-      matrixFromColumnMajor(gp.transform.matrix, this.controllers[ctrlCount]!.pose);
-      ctrlCount++;
-    }
-
     const views = viewerPose.views;
     const eyeCount = Math.min(views.length, 2);
     const gl = this.gl;
@@ -586,8 +462,6 @@ export class XrSessionManager {
           xrFrame,
           this.eyes,
           2,
-          this.controllers,
-          ctrlCount,
           this.projFbo,
           true,
           mediaActive,
@@ -646,8 +520,6 @@ export class XrSessionManager {
           xrFrame,
           this.eyes,
           1,
-          this.controllers,
-          ctrlCount,
           this.projFbo,
           false,
           mediaActive,
@@ -677,8 +549,6 @@ export class XrSessionManager {
         xrFrame,
         this.eyes,
         eyeCount,
-        this.controllers,
-        ctrlCount,
         this.baseLayer.framebuffer,
         false,
         false,

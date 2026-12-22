@@ -36,6 +36,9 @@ interface Worn {
     /** What is drawn of it, if not all, and how many indices that is. */
     left: WebGLBuffer | null;
     count: number;
+    /** How many of those are what goes with the lower arms, which come
+     *  first. */
+    near: number;
   }[];
 }
 /** What is made of something, until it has not been seen for a while. */
@@ -59,6 +62,27 @@ class Kept<K extends object, V> {
       this.all.delete(key);
     }
   }
+}
+/** These of a part's indices with those of the lower arms first, and how many
+ *  that are. */
+function nearFirst(
+  { rest }: Part,
+  indices: Uint32Array<ArrayBuffer>,
+  near: boolean[],
+): [Uint32Array<ArrayBuffer>, number] {
+  const goes = (v: number) => {
+    let most = 0;
+    for (let k = 1; k < 4; k++)
+      if (rest[v * REST + 12 + k]! >= rest[v * REST + 12 + most]!) most = k;
+    return near[rest[v * REST + 8 + most]!];
+  };
+  const [first, others]: [number[], number[]] = [[], []];
+  for (let i = 0; i < indices.length; i += 3) {
+    const corners = indices.subarray(i, i + 3);
+    (corners.every(goes) ? first : others).push(...corners);
+  }
+  if (!first.length) return [indices, 0];
+  return [new Uint32Array([...first, ...others]), first.length];
 }
 export class Figures {
   private program: WebGLProgram;
@@ -145,17 +169,18 @@ export class Figures {
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
     return texture;
   }
-  private wear({ model, left: lefts }: Wear): Worn {
+  private wear({ model, left: lefts, near }: Wear): Worn {
     const { gl } = this;
     const meshes = this.shapes.of(model, this.frame);
     const parts = model.parts.map((part, i) => {
       const { corners, rest, indices } = meshes[i]!;
       const moves = part.moved.some((m) => m.at.length > 0);
       const own = moves ? this.buffer(gl.ARRAY_BUFFER, part.corners, gl.DYNAMIC_DRAW) : null;
-      const some = lefts[i];
+      const [some, first] = nearFirst(part, lefts[i] ?? part.indices, near);
       // Which vertex array has them is said below.
       gl.bindVertexArray(null);
-      const left = some ? this.buffer(gl.ELEMENT_ARRAY_BUFFER, some, gl.STATIC_DRAW) : null;
+      const other = some !== part.indices;
+      const left = other ? this.buffer(gl.ELEMENT_ARRAY_BUFFER, some, gl.STATIC_DRAW) : null;
       const vao = gl.createVertexArray()!;
       gl.bindVertexArray(vao);
       gl.bindBuffer(gl.ARRAY_BUFFER, own ?? corners);
@@ -173,7 +198,8 @@ export class Figures {
         own,
         corners: moves ? new Float32Array(part.corners.length) : null,
         left,
-        count: (some ?? part.indices).length,
+        count: some.length,
+        near: first,
       };
     });
     return {
@@ -217,13 +243,20 @@ export class Figures {
     }
   }
   /** Everything solid, then what shows it through. `brightness` is the
-   *  room's. */
-  draw(people: readonly Person[], pose: Matrix, fov: Fov, brightness: number): void {
+   *  room's. Of `near` there are only the lower arms. */
+  draw(people: readonly Person[], pose: Matrix, fov: Fov, brightness: number, near = false): void {
     const shade = PROP_FLOOR + (1 - PROP_FLOOR) * Math.min(Math.max(brightness, 0), 1);
-    this.paint(people, pose, fov, shade, false);
+    this.paint(people, pose, fov, shade, false, near);
   }
   /** `over` has it upside down, as pictures are kept with their top first. */
-  private paint(people: readonly Person[], from: Matrix, fov: Fov, shade: number, over: boolean): void {
+  private paint(
+    people: readonly Person[],
+    from: Matrix,
+    fov: Fov,
+    shade: number,
+    over: boolean,
+    near = false,
+  ): void {
     const { gl } = this;
     const [clip, seen, view] = this.scratch;
     gl.useProgram(this.program);
@@ -242,19 +275,20 @@ export class Figures {
         gl.uniform4fv(this.clip, clip);
         view.set(seen);
         view[11] = shade;
-        for (const wear of worn) this.one(wear, clear, view);
+        for (const wear of worn) this.one(wear, clear, view, near);
       }
     }
     gl.bindVertexArray(null);
     gl.frontFace(gl.CCW);
     gl.depthMask(true);
   }
-  private one(wear: Wear, clear: boolean, view: Float32Array): void {
+  private one(wear: Wear, clear: boolean, view: Float32Array, near: boolean): void {
     const { gl } = this;
     const { bones, parts } = this.wears.of(wear, this.frame);
     gl.bindBufferBase(gl.UNIFORM_BUFFER, 0, bones);
     for (const [i, { look, picture }] of wear.skins.entries()) {
-      const { vao, count } = parts[i]!;
+      const { vao, ...part } = parts[i]!;
+      const count = near ? part.near : part.count;
       if (look.solid < 1 !== clear || look.solid <= 0 || !count) continue;
       view[3] = STYLES.indexOf(look.look);
       view[7] = (look.holes ? 1 : 0) + (look.thin ? 2 : 0);

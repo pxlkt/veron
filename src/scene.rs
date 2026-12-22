@@ -108,6 +108,11 @@ pub struct Scene {
     pub quads: Vec<Quad>,
     /// Everyone else in the room, behind the desktop as its walls are.
     pub people: Vec<Person>,
+    /// What we see of ourselves.
+    pub own: Option<Person>,
+    /// Whether the controllers are seen: our own hands may be there instead. If
+    /// there are both, those are before the desktop too, round them.
+    pub controllers: bool,
     pub porthole: Option<Porthole>,
     pub beams: [Option<Beam>; 2],
     /// Where each hand pointed when the beams were worked out.
@@ -164,6 +169,7 @@ pub fn portrait(viewport: &mut Viewport, view: &View, person: &Person) -> Result
             clip,
             view: turned,
             shade: 1.,
+            near: false,
         })
         .collect();
     viewport.render(&Picture {
@@ -256,17 +262,21 @@ fn paint(
         props.iter().map(draw).collect()
     };
     let meshes = solid(props);
-    let people: Vec<_> = (scene.people.iter())
-        .flat_map(|p| {
-            let (clip, view) = view.clip(p.pose);
-            p.worn.iter().map(move |worn| Figure {
-                worn: worn.clone(),
-                clip,
-                view,
-                shade,
-            })
-        })
-        .collect();
+    let figures = |p: &Person, near| -> Vec<_> {
+        let (clip, view) = view.clip(p.pose);
+        let figure = |worn: &Arc<vulkan::Worn>| Figure {
+            worn: worn.clone(),
+            clip,
+            view,
+            shade,
+            near,
+        };
+        p.worn.iter().map(figure).collect()
+    };
+    let everyone = scene.people.iter().chain(&scene.own);
+    let people: Vec<_> = everyone.flat_map(|p| figures(p, false)).collect();
+    let holding = scene.own.as_ref().filter(|_| scene.controllers);
+    let hands = holding.map_or(vec![], |p| figures(p, true));
     // Farthest first, so what is see-through shows what is behind it. Where
     // two are as far, and on one plane, their order says which is in front.
     let eye = Pose(view.pose).origin();
@@ -324,6 +334,7 @@ fn paint(
         iris: iris.as_ref().map(|v| &v[..]),
         fixed: &fixed,
         people: &people,
+        hands: &hands,
         meshes: &meshes,
         sheets: &sheets,
         guard,
@@ -499,6 +510,8 @@ pub mod tests {
             film: film.clone(),
             quads,
             people: vec![],
+            own: None,
+            controllers: true,
             porthole: None,
             beams: [None; 2],
             aims: [None; 2],

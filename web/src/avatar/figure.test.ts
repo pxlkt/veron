@@ -14,6 +14,7 @@ const arm = (upper: number) => ({
   hand: upper + 2,
   fingers: [[], [], [], [], []],
   palm: NONE,
+  reach: [0, 0],
 });
 const leg = (upper: number) => ({ upper, lower: upper + 1, foot: upper + 2 });
 const nothing = { morphs: [], turns: [] };
@@ -23,6 +24,9 @@ const rig = {
   eyes: [0, 1.5, 0.08],
   top: 0.12,
   head: 2,
+  front: 0,
+  crown: [],
+  near: [],
   trunk: [0, 1],
   hips: 0,
   chest: 1,
@@ -44,7 +48,7 @@ test("a walk goes as it does on the desktop", () => {
     const [x, z, yaw] = head;
     const stance: Stance = sits ? { Seated: walk.seat } : { Standing: { floor: walk.floor } };
     const now = { head: aimed([x, 0, z], yaw, 0), stance, mouth: [0, 0, 0] as Point, expression: null };
-    figure.step({ ...now, hands: [null, null], curls: [RELAXED, RELAXED] }, 1 / 72);
+    figure.step({ ...now, hands: [null, null], curls: [RELAXED, RELAXED], holds: false }, 1 / 72);
     if (n % walk.every !== walk.every - 1) continue;
     const there = walk.frames[(n + 1) / walk.every - 1] as Point[];
     for (const [bone, at] of figure.posed.at.entries())

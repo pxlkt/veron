@@ -8,7 +8,7 @@ import { type Matrix, type Point, Pose, TAU, clamp, dot, wrap } from "../ui/geom
 import { STANDS } from "../ui/walk.ts";
 import { Gait, round, swing } from "./gait.ts";
 import { CORNER, REST } from "./model.ts";
-import { type Arm, type Chain, type Leg, type Rig, way } from "./rig.ts";
+import { type Arm, type Chain, type Leg, type Rig, full, way } from "./rig.ts";
 import {
   ACROSS,
   NONE,
@@ -60,6 +60,16 @@ export interface Arms {
   top: number;
   front: number;
 }
+/** The same for someone who is this much smaller than people are. */
+const byRest = ({ cushion, back, lean, front, feet, lying, arms }: Rest, k: number): Rest => ({
+  cushion: cushion * k,
+  back: back * k,
+  lean,
+  front: front * k,
+  feet: feet * k,
+  lying,
+  arms: arms && { apart: arms.apart * k, wide: arms.wide * k, top: arms.top * k, front: arms.front * k },
+});
 /** Up along the back of the seat, and away from it. */
 function backOf({ lean }: Rest): [Point, Point] {
   const [s, c] = [Math.sin(lean), Math.cos(lean)];
@@ -90,6 +100,8 @@ export interface Now {
   hands: [Matrix | null, Matrix | null];
   /** How far each finger is curled, from the thumb on. */
   curls: Curls;
+  /** Whether the controllers are seen in their hands. */
+  holds: boolean;
   stance: Stance;
   /** How open, wide and round the mouth is. */
   mouth: [number, number, number];
@@ -102,7 +114,13 @@ interface Posed {
 }
 const STRAIGHT = 0.995;
 const TALL = STANDS;
-const WRIST = [0.12, 0.03] as const;
+const HANDLE = [0.0255, -0.02, -0.07] as const;
+const THICK = 0.004;
+const TILT = 0.45;
+const CLEAR = 0.09;
+const OVER = 0.1;
+const GRIP = [0.35, 0.42, 0.72, 0.74, 0.76];
+const CLOSES = 12;
 const ELBOW: Point = [0.35, -0.8, -0.45];
 const SHRUG = 0.14;
 const FOLLOW = [0.22, 0.55] as const;
@@ -133,6 +151,11 @@ const SIGHT = [0.16, 0.1] as const;
 const CHANGE = 7;
 const LIPS = 22;
 
+interface Held {
+  at: Point;
+  turn: Turn;
+  size: number;
+}
 /** From how the desktop has its axes to how a model does, or back. */
 const flip = ([x, y, z]: Point): Point => [-x, y, -z];
 function placed(m: Matrix): [Point, Turn] {
@@ -187,6 +210,16 @@ export class Figure {
    *  and how far they are from there. */
   private before: { posed: Posed; head: Point; t: number } | null = null;
   private sits = false;
+  /** How much of the way their hands have closed round the controllers. */
+  private holds = 0;
+  /** Where those are, how they are turned and how large they are. */
+  held: [Held | null, Held | null] = [null, null];
+  /** Whether whoever this is looks out of it. Then it has no head, and is
+   *  further back than its eyes the more they look down: nobody sees into
+   *  their own collar. */
+  own = false;
+  /** How far ahead of where they would be its eyes are for that. */
+  private ahead: Point = [0, 0, 0];
   private mouth = [0, 0, 0];
   private blink = 1.5;
   private look = [0, 0];
@@ -210,6 +243,9 @@ export class Figure {
     since = clamp(since, 0, 0.1);
     const before = this.posed.at[rig.head]!;
     const [goal, set] = [restOf(rig), rig.bones.map(() => false)];
+    // They are as large as we are to us, and so is the seat.
+    if (this.own && now.stance !== "Shown" && "Seated" in now.stance)
+      now = { ...now, stance: { Seated: byRest(now.stance.Seated, this.small()) } };
     if (now.stance === "Shown") this.show(goal, set);
     else this.sit(now, now.stance, since, goal, set);
     this.express(now, since, goal, set);
@@ -218,6 +254,14 @@ export class Figure {
     this.settle(now, since, this.fresh || far, goal);
     // Nothing that swings goes through what they lie or stand on.
     this.swing(goal, now.stance, since, this.fresh || far);
+    // The controllers go with the hands, wherever those got to.
+    for (const [i, arm] of rig.arms.entries()) {
+      const held = this.held[i];
+      if (!held || !arm) continue;
+      const hand = this.posed.turns[arm.hand]!;
+      held.turn = then(hand, held.turn);
+      held.at = add(this.posed.at[arm.hand]!, turn(hand, held.at), 1);
+    }
     this.fresh = false;
   }
   /** Nobody sits one moment and stands the next. */
@@ -258,6 +302,19 @@ export class Figure {
       this.curl(arm, RELAXED, goal, set);
     }
   }
+  /** How large they are for someone as tall as people are. */
+  small(): number {
+    return clamp(this.rig.eyes[1] / TALL, 0.2, 1);
+  }
+  /** From the neck of someone upright to where they look out of themselves. It
+   *  goes with the trunk rather than the head, so that nobody sees into their
+   *  own collar, and their body stays where it is as they look around. */
+  private perch(small: number, seated: boolean): Point {
+    const { rig } = this;
+    const [, up, ahead] = sub(rig.eyes, rig.bones[rig.head]!.at);
+    const over = OVER * small;
+    return [0, seated ? over : Math.max(up, over), Math.max(ahead, rig.front + CLEAR * small)];
+  }
   private sit(
     now: Now,
     stance: Exclude<Stance, "Shown">,
@@ -269,9 +326,15 @@ export class Figure {
     const at = (b: number) => rig.bones[b]!.at;
     const [here, look] = placed(now.head);
     let eyes: Point = [...here];
-    const small = clamp(rig.eyes[1] / TALL, 0.2, 1);
     const toEyes = sub(rig.eyes, at(rig.head));
     const rest = "Seated" in stance ? stance.Seated : null;
+    // The trunk goes from the hips to the head in a line.
+    const first = rig.trunk[0] ?? rig.head;
+    const spine = way(rig, first, rig.head);
+    const torso = length(spine);
+    const leg = rig.legs.find((l) => l);
+    const thigh = leg ? length(way(rig, leg.upper, leg.lower)) : 0;
+    const small = this.small();
     const floor = "Standing" in stance ? stance.Standing.floor : 0;
     // Nobody is taller than they are.
     if (!rest) eyes[1] = Math.min(((eyes[1] + floor) * rig.eyes[1]) / TALL, rig.eyes[1]) - floor;
@@ -299,21 +362,23 @@ export class Figure {
       this.yaw += past + (off - past) * (1 - Math.exp(-since * (1.5 + 5 * stride.much)));
     }
     const body = about(UP, this.yaw);
+    const perch = this.own ? this.perch(small, seated) : null;
+    if (perch) head = sub(eyes, turn(body, perch));
 
-    // The trunk goes from the hips to the head in a line.
-    const first = rig.trunk[0] ?? rig.head;
-    const spine = way(rig, first, rig.head);
-    const torso = length(spine);
     const under = sub(head, turn(body, spine));
     let hips = under;
     if (rig.hips !== null && rest) {
-      // How far their head is from where it is as they lean back.
-      const leant = about(ACROSS, -rest.lean);
-      const moved = scale(add(head, turn(leant, toEyes), 1), small);
-      const leg = rig.legs.find((l) => l);
-      const thigh = leg ? length(way(rig, leg.upper, leg.lower)) : 0;
-      [hips, head] = seat(rest, torso, thigh, [rig.seat, rig.back], moved);
-      eyes = add(head, turn(look, toEyes), 1);
+      const thick: [number, number] = [rig.seat, rig.back];
+      if (perch) {
+        eyes = scale(eyes, small);
+        [hips, head] = slouch(rest, torso, thigh, thick, perch, eyes);
+      } else {
+        // How far their head is from where it is as they lean back.
+        const leant = turn(about(ACROSS, -rest.lean), toEyes);
+        const moved = scale(add(head, leant, 1), small);
+        [hips, head] = seat(rest, torso, thigh, thick, moved);
+        eyes = add(head, turn(look, toEyes), 1);
+      }
     } else if (rig.hips !== null) {
       // Crouched as low as they go, they lean.
       const y = Math.max(under[1], rig.seat - floor);
@@ -322,12 +387,13 @@ export class Figure {
       hips = [x, y, z];
     }
     // Feet belong under where the hips would be without a step in them.
-    const still = hips;
+    let still = hips;
     hips = add(add(hips, stride.lean, -1), turn(body, ACROSS), stride.sway);
+    const along = (line: Point) =>
+      rig.trunk.length ? then(between(unit(turn(body, spine)), unit(line)), body) : look;
+    this.ahead = sub(eyes, add(head, turn(look, toEyes), 1));
     const line = sub(head, hips);
-    const trunk = rig.trunk.length
-      ? then(between(unit(turn(body, spine)), unit(line)), body)
-      : look;
+    const trunk = along(line);
     const stretch = torso > 1e-3 ? length(line) / torso : 1;
     const turned = then(back(trunk), look);
     for (const b of rig.trunk) {
@@ -346,22 +412,33 @@ export class Figure {
     follow(goal, rig, set);
 
     const chest = goal.turns[rig.chest]!;
+    this.holds += ((now.holds ? 1 : 0) - this.holds) * (1 - Math.exp(-since * CLOSES));
+    this.held = [null, null];
     for (const [i, arm] of rig.arms.entries()) {
       if (!arm) continue;
       const side = i === 0 ? 1 : -1;
       let hand: [Point, Turn] | null = null;
       if (now.hands[i]) {
         const [at, turned] = placed(now.hands[i]!);
-        const [ahead, over] = WRIST;
-        const wrist = add(add(at, turn(turned, AHEAD), -ahead), turn(turned, UP), -over);
-        // The fingers go where the laser does, and the palms face each other.
-        const palm = frame(turn(turned, AHEAD), turn(turned, [-side, 0, 0]));
-        hand = [add(eyes, sub(wrist, here), small), then(palm, back(arm.palm))];
+        // The palms face each other.
+        const palm = frame(AHEAD, [-side, 0, 0]);
+        const tilt = then(about(ACROSS, TILT * this.holds), palm);
+        const turns = then(tilt, back(arm.palm));
+        // The handle lies in the palm, where the fingers begin.
+        const [along, deep] = [arm.reach[0] / small, arm.reach[1] / small];
+        const [x, y, z] = HANDLE;
+        const wrist = add([side * x, y, z], turn(tilt, [deep + THICK, along, 0]), -1);
+        const far = sub(add(at, turn(turned, wrist), 1), here);
+        if (now.holds)
+          this.held[i] = { at: turn(back(turns), scale(wrist, -small)), turn: back(turns), size: small };
+        hand = [add(eyes, far, small), then(turned, turns)];
       }
       const idle: Idle = rest && seated ? { rest, hips } : [-side * swing(stride), stride.much];
       reach(rig, arm, side, hand, idle, chest, goal, set);
-      const curls = seated && !hand ? SPREAD : now.curls[i]!;
-      this.curl(arm, rig.grips[i] ?? curls, goal, set);
+      const curls =
+        seated && !hand ? SPREAD : now.curls[i]!.map((v, f) => Math.max(v, GRIP[f]! * this.holds));
+      const grip = this.held[i] && full(rig.grips[i]) ? null : rig.grips[i];
+      this.curl(arm, grip ?? curls, goal, set);
     }
     this.stand(rest, floor, still, long, since, goal, set);
     if (rest && seated) this.tuck((rest.arms?.apart ?? Infinity) < NARROW, goal, set);
@@ -568,8 +645,14 @@ export class Figure {
    *  desktop has its axes, from the seat's eyes: three rows for each. */
   bones(model: number, out: Float32Array): void {
     const m = this.rig.models[model]!;
+    const neck = flip(this.posed.at[this.rig.head]!);
     for (let i = 0; i < m.bones.length; i++) {
       const [bone, rest] = [m.bones[i]!, m.model.bones[i]!.at];
+      if (this.own && this.rig.crown[bone]) {
+        out.fill(0, i * 12, i * 12 + 12);
+        for (let k = 0; k < 3; k++) out[i * 12 + k * 4 + 3] = neck[k]!;
+        continue;
+      }
       const [x, y, z, w] = this.posed.turns[bone]!;
       const at = sub(this.posed.at[bone]!, turn([x, y, z, w], rest));
       const o = i * 12;
@@ -585,6 +668,17 @@ export class Figure {
       out[o + 9] = -2 * (y * z + x * w);
       out[o + 10] = -(1 - 2 * (x * x + y * y));
       out[o + 11] = -at[2];
+    }
+  }
+  /** The same for the model of the controllers. One that is in no hand is
+   *  nowhere to be seen. */
+  controllers(out: Float32Array): void {
+    out.fill(0, 0, 24);
+    for (const [i, held] of this.held.entries()) {
+      if (!held) continue;
+      const axis = (v: Point) => scale(flip(turn(held.turn, v)), held.size);
+      const all = [axis(ACROSS), axis(UP), axis(AHEAD), flip(held.at)];
+      for (let k = 0; k < 12; k++) out[i * 12 + k] = all[k % 4]![Math.trunc(k / 4)]!;
     }
   }
   /** The lowest and highest corners of some of their models, as the desktop
@@ -618,7 +712,7 @@ export class Figure {
   /** Between their eyes, as the desktop has its axes. */
   eyes(): Matrix {
     const { rig, posed } = this;
-    const at = flip(point(posed, rig, rig.head, rig.eyes));
+    const at = flip(add(point(posed, rig, rig.head, rig.eyes), this.ahead, 1));
     const axis = (v: Point) => flip(turn(posed.turns[rig.head]!, v));
     const [x, y, z] = [axis([-1, 0, 0]), axis(UP), axis([0, 0, -1])];
     return [0, 1, 2].map((i) => [x[i], y[i], z[i], at[i]]) as Matrix;
@@ -652,6 +746,28 @@ function seat(
   const far = clamp(length(line), long * SLUMPS, long);
   const flat = Math.cos(aside);
   return [hips, add(hips, [Math.sin(aside), Math.cos(back) * flat, -Math.sin(back) * flat], far)];
+}
+/** The same for our own, whose eyes are where ours are, and `perch` from the
+ *  neck. Where those are closer to the cushion than our back is long, we lie
+ *  farther down in the seat. */
+function slouch(
+  rest: Rest,
+  long: number,
+  thigh: number,
+  [below, behind]: [number, number],
+  perch: Point,
+  eyes: Point,
+): [Point, Point] {
+  const up = below - rest.cushion;
+  const slides = (neck: number) => Math.sqrt(Math.max(long * long - (up - neck) ** 2, 0));
+  // The more they lie, the more their chest is under their eyes, and their neck
+  // behind it.
+  const [, low, close] = perch;
+  const lies = slides(-low) / long;
+  const [over, ahead] = [low + close * lies, close + low * lies];
+  let far = Math.max(slides(-over) - ahead, behind - rest.back);
+  if (!rest.lying) far = Math.max(far, rest.front + SHIN - thigh);
+  return [[0, up, far], sub(eyes, [0, over, ahead])];
 }
 function place(leg: Leg, bent: Bent, from: Point, goal: Posed, set: boolean[]): void {
   [goal.at[leg.upper], goal.at[leg.lower], goal.at[leg.foot]] = [from, bent.joint, bent.end];
