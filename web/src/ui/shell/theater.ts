@@ -2,7 +2,8 @@
 //! everything else steps away and the room goes dark. Its panel picks the
 //! environment and the screen's size, curve, lights and glow, and has the
 //! lobby's card.
-import type { Stance } from "../../avatar/figure.ts";
+import { type Build, type Stance, eyesIn } from "../../avatar/figure.ts";
+import { TALL } from "../../avatar/rig.ts";
 import type { Glow } from "../../contract.ts";
 import { Glide, PANEL as PANEL_TIME, Tween, ease } from "../anim.ts";
 import * as chrome from "../chrome.ts";
@@ -215,6 +216,9 @@ export class Theater {
     taking(planOf("Cinema").home, [0, 0, 0]),
     taking(planOf("Cinema").home, [0, 0, 0]),
   ];
+  /** How large the avatar is that they look out of, which everything in a room
+   *  is seen from: they are in its place, with its eyes. */
+  build: Build = { small: 1, sits: null };
   blink = Tween.at(1);
   /** The part of the room the film is on in and the one it was on in before,
    *  and how far it has got from there, 0 to 1. */
@@ -278,6 +282,34 @@ export class Theater {
     const floor = taken.eye[1] - below;
     return { Standing: { floor: jumps ? Math.min(floor, up) : floor } };
   }
+  /** Where the head would be, from the eyes of their seat, of someone as tall as
+   *  people are who holds it like this in their place: what others are told, who see an
+   *  avatar do as whoever is in it does. `stance` goes back from that. */
+  human([x, y, z]: Point): Point {
+    const { small } = this.build;
+    const there = this.immersion.target() > 0;
+    const { seat } = this.seat[0];
+    const taken = planOf(this.room).seats[seat]!;
+    if (there && !this.stood()) {
+      const [a, b, c] = eyesIn(this.build, taken.rest);
+      return [(x - a) / small, (y - b) / small, (z - c) / small];
+    }
+    let floor: number | null = lobby.FLOOR;
+    if (there) {
+      const [a, , c] = Pose(seatFrame(this.room, seat)).apply([x, y, z]);
+      const below = under(planOf(this.room).ground, [a, c]);
+      floor = below === null ? null : taken.eye[1] - below;
+    }
+    const air = STANDS - TUCK;
+    if (floor === null || (this.jumps() && (y + floor) / small > air)) return [x, y + air * (1 - small), z];
+    return [x, (y + floor) / small - floor, z];
+  }
+  /** They look out of another avatar. */
+  grow(build: Build): void {
+    if (JSON.stringify(this.build) === JSON.stringify(build)) return;
+    this.build = build;
+    for (const { walk } of this.seat) walk?.grow(build.small * TALL);
+  }
   /** Only watching: in theater with the taskbar away. */
   watching(): boolean {
     return this.active() && !this.menu;
@@ -287,7 +319,8 @@ export class Theater {
   world(now: number, stands: Facing): Room | null {
     const amount = this.amount(now) * this.immersion.value(now);
     const [seat, blink] = this.seated(now);
-    let viewer = seatFrame(this.room, seat.seat);
+    const { rest } = planOf(this.room).seats[seat.seat]!;
+    let viewer = Pose(seatFrame(this.room, seat.seat)).translateLocal(...eyesIn(this.build, rest));
     if (seat.walk) {
       const { at } = seat.walk;
       viewer = viewer.map(([a, b, c], i) => [a, b, c, at[i]!]) as Matrix;
@@ -300,7 +333,8 @@ export class Theater {
       part: this.film(now)[0],
       time: hasDaylight(this.room) ? this.daylight.value(now) : 0,
       amount,
-      frame: Pose(stands.upright()).then(Pose(viewer).inverse()),
+      // Whoever is small is so because all else is large.
+      frame: Pose(stands.upright()).then(Pose(Pose(viewer).inverse()).times(1 / this.build.small)),
       blink,
       drained: this.fallen(now, 0, DRAIN),
     };
@@ -338,7 +372,7 @@ export class Theater {
     // Whoever still holds the stick does not go right back.
     this.strides = false;
     if (!free) {
-      this.seat[0].walk = Walk.beside(planOf(this.room).ground, seatFrame(this.room, seat));
+      this.seat[0].walk = Walk.beside(planOf(this.room).ground, seatFrame(this.room, seat), this.build.small * TALL);
       this.seat[0].left = true;
     }
     this.blink = Tween.at();
@@ -360,7 +394,7 @@ export class Theater {
     if (this.stood() || !there || !this.immersion.target() || this.blink.value(now) < 1) return;
     const seat = seatFrame(this.room, this.seat[0].seat);
     const from = (head && this.settle(now, head, stands)) ?? Pose(seat).origin();
-    this.seat[0].walk = Walk.begin(planOf(this.room).ground, seat, from);
+    this.seat[0].walk = Walk.begin(planOf(this.room).ground, seat, from, this.build.small * TALL);
   }
   /** As tall as whoever stands, however they hold their head now. */
   private stretch(now: number, head: Matrix | null, stands: () => Facing): void {
@@ -426,7 +460,7 @@ export class Theater {
     const [own] = this.seat;
     const room = shown && head && own.walk && this.world(now, stands());
     if (room && own.walk) {
-      const within = Pose(head).within(room.frame);
+      const within = Pose(Pose(head).within(room.frame)).squared();
       const [x, , z] = Pose(within).origin();
       const aside: Pair = [x - own.walk.at[0], z - own.walk.at[2]];
       const to = push(this.push, within).map((v) => v * (this.runs ? RUN : 1)) as Pair;
@@ -769,8 +803,8 @@ function hang(d: Desktop, aspect: number): Hang {
   // Fit the picture inside the proscenium, including 4:3 films.
   const fit = 2 * Math.min(halfWidth, halfHeight * aspect);
   return {
-    pose: Pose(ambient).blend(Pose(hall).then(screenPose(screen)), immersion),
-    width: t.width(now) + (fit - t.width(now)) * immersion,
+    pose: Pose(ambient).blend(Pose(Pose(hall).then(screenPose(screen))).squared(), immersion),
+    width: t.width(now) + (fit * Pose(hall).scale() - t.width(now)) * immersion,
     immersion,
     blink,
     gone: gone * immersion,
@@ -970,7 +1004,7 @@ function chairs(r: Registry, out: Spec[]): void {
     const at = Pose(frame).apply([x, seat.eye[1] - CHEST, z]);
     const to = viewer.map((v, i) => v - at[i]!) as Point;
     const away = Math.sqrt(dot(to, to));
-    const near = Math.min(wide / 2, away / 2) / away;
+    const near = Math.min((wide * Pose(frame).scale()) / 2, away / 2) / away;
     const spot = at.map((v, i) => v + to[i]! * near) as Point;
     const pose = Pose(aimed(spot, 0, 0)).facing(viewer, up);
     const [w, h] = SIT;

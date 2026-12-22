@@ -1,11 +1,12 @@
 //! We ourselves, as we see ourselves in a room: our avatar without its head,
-//! whose hands are where ours are. It is as large as we are, however small the
-//! avatar is to others. web/src/ui/shell/me.ts is the same in the browser.
+//! whose hands are where ours are. We look out of its eyes, so it is as large
+//! in the room as others see it. web/src/ui/shell/me.ts is the same in the browser.
 use super::*;
 use crate::{
     avatar::{
         dressed::{Dressing, Which},
-        figure::{Figure, Now},
+        figure::{Build, Figure, Now},
+        rig::small,
     },
     lobby::wire::Body,
     scene::Person,
@@ -24,15 +25,28 @@ impl State {
         figure.is_some_and(|f| f.rig.arms.iter().any(Option::is_some))
     }
 }
+/// The avatar whose eyes we look out of: the one we have on, and until that is
+/// there as much as is known of it.
+pub fn measure(d: &mut Desktop) {
+    let s = &mut d.shell;
+    let build = match s.me.dressing.figure() {
+        Some(figure) => figure.build(),
+        None => Build {
+            small: small(s.dressing.closet.avatar().folder.eyes),
+            sits: None,
+        },
+    };
+    s.theater.grow(build)
+}
 pub fn update(d: &mut Desktop, body: &Body, since: f32) {
-    let there = lobby::frame(d).is_some();
+    let eyes = lobby::frame(d).and_then(|_| lobby::eyes(d));
     let s = &mut d.shell;
     if !s.theater.open {
         s.me = State::default();
         return;
     }
     let me = &mut s.me;
-    me.eyes = body.head.filter(|_| there);
+    me.eyes = eyes;
     let closet = &s.dressing.closet;
     me.dressing.own = true;
     me.dressing.wear(
@@ -41,7 +55,11 @@ pub fn update(d: &mut Desktop, body: &Body, since: f32) {
         &closet.worn(),
         0,
     );
-    let Some((head, stance)) = me.eyes.zip(s.theater.stance(s.theater.seat(), body)) else {
+    let Some((head, stance)) = body
+        .head
+        .filter(|_| eyes.is_some())
+        .zip(s.theater.stance(s.theater.seat(), body))
+    else {
         return;
     };
     let now = Now {
@@ -56,12 +74,11 @@ pub fn update(d: &mut Desktop, body: &Body, since: f32) {
     me.dressing.step(&now, since)
 }
 /// From how `figure` is to whoever it is, whose eyes are at `eyes`.
-pub fn sized(figure: &Figure, eyes: Matrix) -> Matrix {
-    let k = 1. / figure.small();
+pub fn put(figure: &Figure, eyes: Matrix) -> Matrix {
     let (to, from) = (Pose(eyes).origin(), Pose(figure.eyes()).origin());
     std::array::from_fn(|i| {
-        let mut row = [0.; 4];
-        (row[i], row[3]) = (k, to[i] - from[i] * k);
+        let mut row = Pose::IDENTITY[i];
+        row[3] = to[i] - from[i];
         row
     })
 }
@@ -71,6 +88,6 @@ pub fn person(d: &Desktop) -> Option<Person> {
     let (eyes, figure) = me.eyes.zip(me.dressing.figure())?;
     Some(Person {
         worn: me.dressing.seen.clone(),
-        pose: Pose(lobby::own(d)).then(sized(figure, eyes)),
+        pose: Pose(lobby::own(d)).then(put(figure, eyes)),
     })
 }

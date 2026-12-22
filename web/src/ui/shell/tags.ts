@@ -266,7 +266,7 @@ function camera([w, name]: [number, string]): Canvas {
 /** Over everyone's head and where cameras are, for whoever looks from `d`'s. */
 export function draw(d: Desktop, out: Spec[]): void {
   const own = lobby.own(d);
-  const up = Pose(own).axis(1);
+  const [up, scale] = [Pose(Pose(own).squared()).axis(1), Pose(own).scale()];
   const viewer = Pose(d.shell.head ?? own).origin();
   const there = d.shell.theater.amount(d.now);
   for (const [p, head] of lobby.heads(d)) {
@@ -274,7 +274,7 @@ export function draw(d: Desktop, out: Spec[]): void {
     const away = middle.map((v, i) => v - viewer[i]!) as Point;
     const size = sizeAt(Math.sqrt(dot(away, away)));
     const hang = (c: Canvas, key: string, high: number, alpha: number) => {
-      const by = p.top() + OVER + high * UNIT * size;
+      const by = p.top() * scale + OVER + high * UNIT * size;
       const at = middle.map((v, i) => v + up[i]! * by) as Point;
       const pose = Pose(aimed(at, 0, 0)).facing(viewer, up);
       const spec = c.finish(key, pose, alpha * there);

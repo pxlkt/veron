@@ -71,8 +71,8 @@ export type Grip = { Still: number[] } | { Round: Closed };
  *  far with it. */
 export const TALL = STANDS;
 /** How large someone is whose eyes are this high, for one as tall as people
- *  are. */
-export const small = (eyes: Point): number => clamp(eyes[1] / TALL, 0.2, 1);
+ *  are: mostly smaller. */
+export const small = (eyes: Point): number => clamp(eyes[1] / TALL, 0.2, 2.5);
 /** A hand that is closed like this has something in it, which it puts away for
  *  a controller. A glove is only on it. */
 export const full = (grip?: number[] | null): boolean => !!grip?.some((v) => v > 0);

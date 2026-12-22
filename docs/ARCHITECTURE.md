@@ -293,8 +293,9 @@ Press another seat to sit there: the view goes
 dark for a blink and the room is then seen from that seat. Your facing
 stays the same. The room stands so that the seat's eyes are where your head
 was when you sat down, however low you sit, and from every seat the whole
-picture clears the chairs in front. The left stick stands you up and walks,
-1.7 m a second, the way you look: eyes 1.6 m over the floor, which knows the
+picture clears the chairs in front for someone as tall as people are. The left stick stands you up and walks,
+1.7 m a second, the way you look: your avatar's eyes as high as it has them over
+the floor, 1.6 m for one as tall as people are, which knows the
 rows' steps, and round furniture and walls (src/environment/world/walk.rs, from
 the plan's `ground`). It takes a moment to set off and to stop, and pushing
 against something slides along it. What is more than 0.65 m up is no step.
@@ -816,8 +817,15 @@ reachable. The code friends type is the tunnel's name without its
   yours and leads to the Dressing Room (src/ui/shell/dressing.rs), where
   Tworpians choose a color and accessories.
 - **You see yourself** in a room as well (src/ui/shell/me.rs), and nowhere else:
-  your avatar without its head, as large as you are however small it is to
-  others. Your eyes are where the headset is, and the seat holds the rest. Where a
+  your avatar without its head. **You look out of its eyes** (`Build` in
+  src/avatar/figure.rs, `Theater::world`): the room is scaled about your head by
+  how much smaller than people your avatar is, so that you stand as high in it as
+  others see you stand, sit as high as it sits, and your own hands fit its arms.
+  A small one therefore sees less over the chairs in front. The room's frame is the only
+  one with a scale (`Pose::scale`); panels, windows and the camera keep the size
+  they have. What is told to others stays in people's measure
+  (`Theater::human`), and `Theater::stance` and `Figure::step` go back from it, so
+  it fits whatever they draw. Where a
   seat has them lower than a back is long, you lie farther down in it
   (`slouch` in src/avatar/figure.rs). Your hands take the place of the controllers.
 - **Fingers** come from the headset if it tracks them. A controller only

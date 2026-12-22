@@ -54,11 +54,25 @@ class PoseOf {
       return [cell(0), cell(1), cell(2), cell(3)];
     });
   }
-  /** The inverse of a rigid transform. */
+  /** How large what is in this frame is outside of it: 1 for a rigid one, as
+   *  nearly all are. */
+  scale(): number {
+    const x = this.axis(0);
+    const k = Math.sqrt(dot(x, x));
+    // Rounding makes nothing larger.
+    return Math.abs(k - 1) < 1e-4 ? 1 : k;
+  }
+  /** This and all in it, so many times as large and as far from the origin. */
+  times(k: number): Matrix {
+    return this.at.map((row) => row.map((v) => v * k)) as Matrix;
+  }
+  /** The inverse of a transform that only moves, turns and scales alike all
+   *  ways. */
   inverse(): Matrix {
     const o = this.origin();
+    const k = 1 / this.scale() ** 2;
     return matrix((i) => {
-      const r = this.axis(i);
+      const r = this.axis(i).map((v) => v * k) as Point;
       return [...r, -dot(r, o)];
     });
   }
@@ -77,7 +91,8 @@ class PoseOf {
     const y = cross(z, x);
     return matrix((i) => [x[i]!, y[i]!, z[i]!, o[i]!]);
   }
-  /** This pose with what rounding has added up in its axes taken out. */
+  /** This pose with what rounding has added up in its axes taken out, and any
+   *  scale. */
   squared(): Matrix {
     const unit = (v: Point): Point => {
       const length = Math.sqrt(dot(v, v));
@@ -127,12 +142,14 @@ class PoseOf {
       pivot[i]! + arm[i]!,
     ]);
   }
-  /** This pose as seen from `frame`, both rigid. */
+  /** This pose as seen from `frame`. In a frame that is scaled it is no longer
+   *  rigid: see `squared`. */
   within(frame: Matrix): Matrix {
     const [f, origin] = [Pose(frame), this.origin()];
     const offset = three((i) => origin[i]! - frame[i]![3]);
+    const k = 1 / f.scale() ** 2;
     return matrix((i) => {
-      const row = f.axis(i);
+      const row = f.axis(i).map((v) => v * k) as Point;
       return [
         dot(row, this.axis(0)),
         dot(row, this.axis(1)),

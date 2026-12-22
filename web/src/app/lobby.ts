@@ -3,8 +3,9 @@
 import { needs } from "../avatar/folder.ts";
 import { Avatar, type Bytes, type Look, sameParts } from "../avatar/mod.ts";
 import type { World } from "../ui/environment.ts";
+import { type Matrix, Pose } from "../ui/geom.ts";
 import type { Desktop } from "../ui/mod.ts";
-import { heads, own as seat } from "../ui/shell/lobby.ts";
+import { heads, own as seat, place as placeOf } from "../ui/shell/lobby.ts";
 import type { Body } from "../ui/shell/tags.ts";
 import type { Hosted } from "../ui/shell/theater.ts";
 import { Stream } from "./stream.ts";
@@ -178,9 +179,12 @@ export class Lobby {
     this.dress();
     const { room, environment } = theater;
     const place = theater.immersion.target() > 0 ? sound(room, theater.part(this.d.now)) : environment;
+    // As far as it is in the room, whatever size we are.
+    const frame = placeOf(this.d)?.[1] ?? seat(this.d);
+    const within = (m: Matrix) => Pose(Pose(m).within(frame)).squared();
     this.voice.stand(
-      shell.head ?? seat(this.d),
-      new Map(heads(this.d).map(([person, head]) => [person.id, head])),
+      within(shell.head ?? seat(this.d)),
+      new Map(heads(this.d).map(([person, head]) => [person.id, within(head)])),
       // The real world has a sound of its own already.
       place === "Passthrough" ? null : place,
       (id) => lobby.gain(id),

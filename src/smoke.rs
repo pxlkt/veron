@@ -1863,7 +1863,7 @@ fn a_seat_is_taken_on_the_plan() -> Result<()> {
         assert_eq!(room.blink, 0.);
         // The viewer's eyes are where that seat's are, facing the way it
         // does, and the picture hangs where the room has its screen.
-        let eyes = Pose(sky.frame).within(room.frame);
+        let eyes = Pose(Pose(sky.frame).within(room.frame)).squared();
         for (i, want) in plan.seats[seat].eye.into_iter().enumerate() {
             assert!((eyes[i][3] - want).abs() < 1e-3, "{eyes:?}");
             assert!((eyes[i][i] - 1.).abs() < 1e-4)

@@ -20,15 +20,17 @@ export function pixels(size: readonly [number, number]): [number, number] {
   ];
 }
 
-/** `out = frame^-1 * pose` for rigid 3x4 transforms (12 floats, row-major). */
+/** `out = frame^-1 * pose` for 3x4 transforms (12 floats, row-major) that move,
+ *  turn and scale alike all ways. */
 export function within(pose: Matrix, frame: Matrix, out: Float32Array): void {
   const ox = pose[0][3] - frame[0][3];
   const oy = pose[1][3] - frame[1][3];
   const oz = pose[2][3] - frame[2][3];
+  const k = 1 / (frame[0][0] ** 2 + frame[1][0] ** 2 + frame[2][0] ** 2);
   for (let i = 0; i < 3; i++) {
-    const fx = frame[0][i]!;
-    const fy = frame[1][i]!;
-    const fz = frame[2][i]!;
+    const fx = frame[0][i]! * k;
+    const fy = frame[1][i]! * k;
+    const fz = frame[2][i]! * k;
     const base = i * 4;
     out[base + 0] = fx * pose[0][0] + fy * pose[1][0] + fz * pose[2][0];
     out[base + 1] = fx * pose[0][1] + fy * pose[1][1] + fz * pose[2][1];

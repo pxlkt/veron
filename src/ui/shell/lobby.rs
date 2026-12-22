@@ -452,11 +452,21 @@ fn end(r: &mut Registry) {
         theater::exit(r)
     }
 }
-/// Where a seat's eyes are, or where someone stands without a room.
+/// Where a seat's eyes are, or where someone stands without a room. All of it
+/// is as large as it is for whoever has our avatar's eyes.
 fn stand(room: Option<Matrix>, d: &Desktop, seat: usize, beside: f32) -> Matrix {
-    match (room, d.shell.theater.world_seat(seat)) {
+    let t = &d.shell.theater;
+    match (room, t.world_seat(seat)) {
         (Some(frame), Some(seat)) => Pose(frame).then(seat),
-        _ => Pose(d.layout.ground()).translate_local(beside * BESIDE, 0., 0.),
+        _ => {
+            let small = t.build.small;
+            let place = [beside * BESIDE, FLOOR * (1. - small), 0.];
+            let mut there = Pose::IDENTITY;
+            for i in 0..3 {
+                there[i][3] = place[i]
+            }
+            Pose(d.layout.ground()).then(Pose(there).times(1. / small))
+        }
     }
 }
 /// Where our own seat has us.
@@ -468,10 +478,27 @@ pub fn frame(d: &Desktop) -> Option<Matrix> {
     let room = d.shell.theater.world(d.now, d.layout.stands())?;
     (room.amount > 0.5).then_some(room.frame)
 }
-/// How we are now, from our seat.
+/// Where our head is, from our seat.
+pub fn eyes(d: &Desktop) -> Option<Matrix> {
+    let own = own(d);
+    let head = d.shell.head?;
+    Some(Pose(Pose(head).within(own)).squared())
+}
+/// How we are now, from our seat, as someone would be who is as tall as people
+/// are: so it fits an avatar of any size.
 pub fn body(d: &Desktop) -> Body {
     let own = own(d);
-    let within = |m: Matrix| Pose(m).within(own);
+    let within = |m: Matrix| Pose(Pose(m).within(own)).squared();
+    let eyes = eyes(d);
+    let small = d.shell.theater.build.small;
+    let from = eyes.map_or([0.; 3], |m| Pose(m).origin());
+    let to = d.shell.theater.human(from);
+    let human = |mut m: Matrix| {
+        for i in 0..3 {
+            m[i][3] = to[i] + (m[i][3] - from[i]) / small
+        }
+        m
+    };
     let holds = d.shell.theater.menu;
     // The controllers are in their hands as they are, or nobody sees them.
     let curls = |i: usize| match d.curls[i] {
@@ -480,8 +507,8 @@ pub fn body(d: &Desktop) -> Body {
         None => RELAXED,
     };
     Body {
-        head: d.shell.head.map(within),
-        hands: d.aims.map(|a| a.map(within)),
+        head: eyes.map(human),
+        hands: d.aims.map(|a| a.map(|a| human(within(a)))),
         curls: [curls(0), curls(1)],
         stands: d.shell.theater.stood(),
         left: d.shell.theater.left(),
@@ -634,9 +661,13 @@ fn portray(m: &mut State, dressing: &mut dressing::State, gpu: Option<&Arc<Gpu>>
 /// Everyone speaks from where they are seen, in a place that sounds as it
 /// looks.
 fn listen(d: &mut Desktop) {
+    // As far as it is in the room, whatever size we are.
+    let place = frame(d).unwrap_or_else(|| own(d));
+    let within = |m: Matrix| Pose(Pose(m).within(place)).squared();
+    let speakers = heads(d).into_iter().map(|(id, at)| (id, within(at)));
     let scene = Scene {
-        listener: Some(d.shell.head.unwrap_or_else(|| own(d))),
-        speakers: heads(d),
+        listener: Some(within(d.shell.head.unwrap_or_else(|| own(d)))),
+        speakers: speakers.collect(),
         volumes: d.shell.lobby.volumes(),
         ..Scene::in_room(Some(&d.shell.theater.room()), d.shell.theater.part(d.now))
     };
@@ -659,13 +690,13 @@ fn others(d: &Desktop) -> impl Iterator<Item = (&tags::Person, Pose)> {
 /// Where their heads are.
 pub fn heads(d: &Desktop) -> Vec<(u16, Matrix)> {
     others(d)
-        .filter_map(|(p, at)| Some((p.id, at.then(p.eyes()?))))
+        .filter_map(|(p, at)| Some((p.id, Pose(at.then(p.eyes()?)).squared())))
         .collect()
 }
 /// Where their cameras are.
 pub fn cameras(d: &Desktop) -> Vec<(u16, Matrix)> {
     others(d)
-        .filter_map(|(p, at)| Some((p.id, at.then(p.body.camera?))))
+        .filter_map(|(p, at)| Some((p.id, Pose(at.then(p.body.camera?)).squared())))
         .collect()
 }
 /// All of them, where they are.

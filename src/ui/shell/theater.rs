@@ -3,7 +3,7 @@
 //! the screen's size, curve, lights and glow, and has the lobby's card.
 use super::*;
 use crate::{
-    avatar::figure::Stance,
+    avatar::figure::{Build, Stance},
     environment::{
         Room, Seat, World,
         walk::{self, Walk},
@@ -156,6 +156,9 @@ pub struct Theater {
     /// The seat taken in the room, the one before it, and the blink between
     /// them, 0 to 1.
     seat: [Seated; 2],
+    /// How large the avatar is that they look out of, which everything in a
+    /// room is seen from: they are in its place, with its eyes.
+    pub build: Build,
     blink: Tween,
     /// The part of the room the film is on in and the one it was on in before,
     /// and how far it has got from there, 0 to 1.
@@ -290,6 +293,7 @@ impl Default for Theater {
                 left: false,
                 word: None,
             }; 2],
+            build: Build::default(),
             blink: Tween::at(1.),
             aside: Tween::at(1.),
             film: [0; 2],
@@ -339,7 +343,10 @@ impl Theater {
     pub fn world(&self, now: f32, mut stands: Facing) -> Option<Room> {
         let amount = self.amount(now) * self.immersion.value(now);
         let (seat, blink) = self.seated(now);
-        let mut viewer = self.room.seat_frame(seat.seat);
+        let eyes = Pose(self.room.seat_frame(seat.seat));
+        let rest = &self.room.plan().seats[seat.seat].rest;
+        let [x, y, z] = self.build.eyes_in(rest);
+        let mut viewer = eyes.translate_local(x, y, z);
         if let Some(walk) = seat.walk {
             for (row, v) in viewer.iter_mut().zip(walk.at) {
                 row[3] = v
@@ -358,7 +365,9 @@ impl Theater {
                 0.
             },
             amount,
-            frame: Pose(stands.upright()).then(Pose(viewer).inverse()),
+            // Whoever is small is so because all else is large.
+            frame: Pose(stands.upright())
+                .then(Pose(Pose(viewer).inverse()).times(1. / self.build.small)),
             blink,
             drained: self.fallen(now, 0., DRAIN),
         })
@@ -407,7 +416,8 @@ impl Theater {
         self.strides = Some(false);
         if !free {
             let ground = &self.room.plan().ground;
-            self.seat[0].walk = Some(Walk::beside(ground, self.room.seat_frame(seat)));
+            let tall = self.build.tall();
+            self.seat[0].walk = Some(Walk::beside(ground, self.room.seat_frame(seat), tall));
             self.seat[0].left = true
         }
         self.blink = Tween::default();
@@ -432,7 +442,23 @@ impl Theater {
         let seat = self.room.seat_frame(self.seat[0].seat);
         let from = head.and_then(|head| self.settle(now, head, stands));
         let from = from.unwrap_or(Pose(seat).origin());
-        self.seat[0].walk = Some(Walk::begin(&self.room.plan().ground, seat, from))
+        self.seat[0].walk = Some(Walk::begin(
+            &self.room.plan().ground,
+            seat,
+            from,
+            self.build.tall(),
+        ))
+    }
+    /// They look out of another avatar.
+    pub fn grow(&mut self, build: Build) {
+        if self.build != build {
+            self.build = build;
+            for seated in &mut self.seat {
+                if let Some(walk) = &mut seated.walk {
+                    walk.grow(build.tall())
+                }
+            }
+        }
     }
     /// As tall as whoever stands, however they hold their head now.
     fn stretch(&mut self, now: f32, head: Option<Matrix>, stands: Facing) {
@@ -513,7 +539,7 @@ impl Theater {
             } = &mut self.seat[0]
         {
             let real = head;
-            let head = Pose(head).within(room.frame);
+            let head = Pose(Pose(head).within(room.frame)).squared();
             let [x, _, z] = Pose(head).origin();
             let aside = [x - walk.at[0], z - walk.at[2]];
             let push = walk::push(push, head).map(|v| v * fast);
@@ -634,6 +660,34 @@ impl Theater {
             };
             Stance::Standing { floor }
         }))
+    }
+    /// Where the head would be, from the eyes of their seat, of someone as tall
+    /// as people are who holds it like this in their place: what others are told, who
+    /// see an avatar do as whoever is in it does. `stance` goes back from that.
+    pub fn human(&self, [x, y, z]: [f32; 3]) -> [f32; 3] {
+        let small = self.build.small;
+        let there = self.immersion.target() > 0.;
+        let seat = self.seat();
+        let taken = &self.room.plan().seats[seat];
+        if there && !self.stood() {
+            let eyes = self.build.eyes_in(&taken.rest);
+            return std::array::from_fn(|i| ([x, y, z][i] - eyes[i]) / small);
+        }
+        let floor = if there {
+            let [x, _, z] = Pose(self.room.seat_frame(seat)).apply([x, y, z]);
+            let under = self.room.plan().ground.under([x, z]);
+            under.map(|floor| taken.eye[1] - floor)
+        } else {
+            Some(lobby::FLOOR)
+        };
+        let air = walk::STANDS - TUCK;
+        let up = match floor {
+            Some(floor) if !self.jumps() || (y + floor) / small <= air => {
+                (y + floor) / small - floor
+            }
+            _ => y + air * (1. - small),
+        };
+        [x, up, z]
     }
     pub fn house_lights(&self, now: f32) -> f32 {
         let left = LIGHTS_DOWN + (LIGHTS_UP - LIGHTS_DOWN) * self.house.value(now);
@@ -1182,8 +1236,8 @@ fn hang(d: &Desktop, aspect: f32) -> Hang {
     // Fit the picture inside the proscenium, including 4:3 films.
     let fit = 2. * half_width.min(half_height * aspect);
     Hang {
-        pose: Pose(ambient).blend(Pose(hall).then(screen.pose()), immersion),
-        width: t.width(now) + (fit - t.width(now)) * immersion,
+        pose: Pose(ambient).blend(Pose(Pose(hall).then(screen.pose())).squared(), immersion),
+        width: t.width(now) + (fit * Pose(hall).scale() - t.width(now)) * immersion,
         immersion,
         blink,
         gone: gone * immersion,
@@ -1438,7 +1492,7 @@ fn chairs(r: &Registry, out: &mut Vec<Spec>) {
         let at = Pose(frame).apply([x, seats[i].eye[1] - CHEST, z]);
         let to: [f32; 3] = std::array::from_fn(|i| viewer[i] - at[i]);
         let away = crate::geom::dot(to, to).sqrt();
-        let near = (wide / 2.).min(away / 2.) / away;
+        let near = (wide * Pose(frame).scale() / 2.).min(away / 2.) / away;
         let at = Pose::aimed(std::array::from_fn(|i| at[i] + to[i] * near), 0., 0.);
         let pose = Pose(at).facing(viewer, up);
         let [w, h] = SIT;
@@ -1966,6 +2020,77 @@ mod tests {
             // Their own seat takes them back.
             t.click(90., Btn::Seat(home), [0.; 3]);
             assert!(!t.stood())
+        }
+    }
+    #[test]
+    fn they_see_from_the_eyes_of_their_avatar_and_others_see_them_there() {
+        use crate::avatar::{figure::Now, tests::sized_walker};
+        use crate::ui::shell::lobby;
+        for (k, hips) in [(0.5, true), (0.6, false), (1., true), (1.3, true)] {
+            for world in World::ALL {
+                let mut r = Registry::default();
+                let d = &mut r.desktop;
+                let t = &mut d.shell.theater;
+                t.begin(0., 1);
+                t.click(0., Btn::Scene(Scene::Room(world)), [0.; 3]);
+                let plan = world.plan();
+                let home = t.seat();
+                let mut figure = sized_walker(k);
+                figure.rig.hips = figure.rig.hips.filter(|_| hips);
+                t.grow(figure.build());
+                let small = figure.small();
+                let real = d.layout.center;
+                d.now = 5.;
+                // How the figure is that others see, and how far its eyes are
+                // from where we look from.
+                let mut seen = |d: &mut Desktop, by: [f32; 3]| {
+                    let at = std::array::from_fn(|i| real[i] + by[i]);
+                    d.shell.head = Some(Pose::aimed(at, 0., 0.));
+                    let (body, eyes) = (lobby::body(d), lobby::eyes(d).unwrap());
+                    let t = &d.shell.theater;
+                    let now = Now {
+                        head: body.head.unwrap(),
+                        hands: body.hands,
+                        curls: body.curls,
+                        holds: false,
+                        stance: t.stance(home, &body).unwrap(),
+                        mouth: [0.; 3],
+                        expression: None,
+                    };
+                    for _ in 0..120 {
+                        figure.step(&now, 1. / 90.)
+                    }
+                    let (a, b) = (Pose(eyes).origin(), Pose(figure.eyes()).origin());
+                    let off = (0..3).map(|i| (a[i] - b[i]).powi(2)).sum::<f32>().sqrt();
+                    // One who sits only leans as far as their back lets them.
+                    let most = if body.stands || by == [0.; 3] {
+                        0.02
+                    } else {
+                        0.08 * small.max(1.)
+                    };
+                    assert!(off < most, "{world:?} {k} {by:?}: {a:?} and {b:?}");
+                    Pose(world.seat_frame(home)).apply(a)
+                };
+                let sat = seen(d, [0.; 3]);
+                // Whoever leans ahead gets as far as they are large.
+                let leant = seen(d, [0., -0.02, -0.1]);
+                let far = (sat[0] - leant[0]).hypot(sat[2] - leant[2]);
+                assert!((far - 0.1 * small).abs() < 2e-3, "{far}");
+                let (head, stands) = (d.shell.head, d.layout.stands());
+                d.shell.theater.rise(d.now, head, stands);
+                for _ in 0..200 {
+                    d.now += 1. / 90.;
+                    let t = &mut d.shell.theater;
+                    t.stroll(d.now, 1. / 90., [0.; 2], head, stands)
+                }
+                // They are as tall as it is, and crouch as low.
+                for down in [0., 0.4] {
+                    let [x, y, z] = seen(d, [0., -0.02 - down, -0.1]);
+                    let up = y - plan.ground.floor([x, z]);
+                    let is = small * (walk::STANDS - down);
+                    assert!((up - is).abs() < 0.01, "{world:?} {k}: {up}, not {is}")
+                }
+            }
         }
     }
     #[test]

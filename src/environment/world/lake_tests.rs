@@ -45,6 +45,7 @@ fn a_fall_into_the_lake() -> Result<()> {
     r.desktop.shell.theater.begin(0., 1);
     r.desktop.shell.theater.click(0., to, [0.; 3]);
     r.desktop.shell.theater.menu = false;
+    r.desktop.shell.theater.grow(dressed.figure.build());
     let mut sample = Sample::default();
     let mut shown = 0;
     let mut out = 0;
@@ -105,8 +106,8 @@ fn a_fall_into_the_lake() -> Result<()> {
             alpha,
             order,
         };
-        let film_at = frame.then(eyes.pose());
-        let wide = eyes.half.map(|v| 2. * v);
+        let film_at = Pose(frame.then(eyes.pose())).squared();
+        let wide = eyes.half.map(|v| 2. * v * frame.scale());
         let film_quad = |a| quad(screen.image().unwrap(), film_at, wide, a, ZOrder::Room);
         let word = theater::word(t, d.now);
         let mut quads = vec![film_quad(1. - room.blink)];

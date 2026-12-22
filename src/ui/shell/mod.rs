@@ -472,6 +472,7 @@ pub fn update(r: &mut Registry, time: u32) {
         }
     }
     games::update(r);
+    me::measure(&mut r.desktop);
     theater::update(r, since);
     dressing::update(&mut r.desktop, since);
     camera::update(&mut r.desktop, since);

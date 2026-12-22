@@ -51,6 +51,18 @@ fn now(stance: Stance) -> Now<'static> {
         expression: None,
     }
 }
+/// Bones of someone with legs, and nothing round them, who is so many times as
+/// large as people are.
+pub fn sized_walker(k: f32) -> Figure {
+    let mut rig = walker().rig;
+    let larger = |at: &mut Point| *at = at.map(|v| v * k);
+    rig.bones.iter_mut().for_each(|b| larger(&mut b.at));
+    larger(&mut rig.eyes);
+    for v in [&mut rig.seat, &mut rig.back, &mut rig.thigh] {
+        *v *= k
+    }
+    Figure::new(rig, 1)
+}
 /// Bones of someone with legs, and nothing round them.
 fn walker() -> Figure {
     let mut bones: Vec<model::Bone> = vec![];
@@ -570,12 +582,16 @@ fn look_at_oneself() -> Result<()> {
                 let held = dressed.figure.controllers();
                 seen.push(dressed.controllers.frame(&held, &[])?)
             }
-            let pose = Pose(own).then(me::sized(&dressed.figure, head));
+            // The room is as large as it is to them.
+            let frame = Pose(scene.sky.frame).times(1. / dressed.figure.small());
+            scene.sky.room.as_mut().unwrap().frame = frame;
+            let own = Pose(Pose(frame).then(place.seat_frame(seat)));
+            let pose = own.then(me::put(&dressed.figure, dressed.figure.eyes()));
             scene.people = vec![];
             scene.own = Some(Person { worn: seen, pose });
             scene.controllers = holds;
             let view = View {
-                pose: Pose(own).then(head),
+                pose: Pose(own.then(dressed.figure.eyes())).squared(),
                 fov: [-0.9, 0.9, 0.9, -0.9],
             };
             draw(&mut viewport, &view, &scene, 0., &[], &[])?;
@@ -584,6 +600,7 @@ fn look_at_oneself() -> Result<()> {
         }
         // And as others see them.
         scene.own = None;
+        scene.sky.room.as_mut().unwrap().frame = scene.sky.frame;
         dressed.figure.own = false;
         let head = Pose::aimed([0.; 3], 0., -0.2);
         let now = Now {

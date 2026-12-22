@@ -194,9 +194,10 @@ impl State {
     }
 }
 /// The frame it stands in: the room's, which a walk or a turn moves round us,
-/// or without one the desktop's.
+/// or without one the desktop's. A camera is as large as we make it, so this is
+/// not scaled.
 fn base(d: &Desktop) -> Pose {
-    Pose(lobby::frame(d).unwrap_or_else(|| d.layout.ground()))
+    Pose(lobby::frame(d).map_or_else(|| d.layout.ground(), |room| Pose(room).squared()))
 }
 fn room(d: &Desktop) -> Option<World> {
     lobby::frame(d).and(d.shell.theater.room().world)
@@ -346,6 +347,8 @@ pub fn update(d: &mut Desktop, since: f32) {
         // The room it stood in is gone.
         place(d)
     }
+    // How large the room is to us.
+    let scale = 1. / d.shell.theater.build.small;
     let s = &mut d.shell.camera;
     let zoom = s.closer.value(now);
     if let Some(drone) = s.drone.as_mut().filter(|_| s.steered) {
@@ -355,8 +358,9 @@ pub fn update(d: &mut Desktop, since: f32) {
         let share = FAR / dot(away, away).sqrt().max(FAR);
         drone.at = std::array::from_fn(|i| from[i] + away[i] * share);
         if let Some(room) = s.room {
-            let floor = room.plan().ground.floor([drone.at[0], drone.at[2]]);
-            drone.at[1] = drone.at[1].max(floor + LOW)
+            let [x, _, z] = drone.at.map(|v| v / scale);
+            let floor = room.plan().ground.floor([x, z]);
+            drone.at[1] = drone.at[1].max((floor + LOW) * scale)
         }
     }
     s.flash = s.flash.filter(|at| now - at < FLASH);
@@ -654,7 +658,7 @@ mod tests {
     fn it_stays_where_it_is_in_the_room_and_goes_with_theater() {
         let mut s = Stage::new();
         let room = |s: &Stage| lobby::frame(&s.r.desktop).expect("a room");
-        let within = |s: &Stage| Pose(stood(&s.r.desktop)).within(room(s));
+        let within = |s: &Stage| Pose(stood(&s.r.desktop)).within(base(&s.r.desktop).0);
         let (at, before) = (within(&s), room(&s));
         s.r.desktop.shell.head = Some(Pose::aimed([0.4, 1.2, 0.3], 1., 0.2));
         let mut turn = Sample::default();

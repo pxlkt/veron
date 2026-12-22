@@ -7,7 +7,7 @@ use crate::geom::{Matrix, Pose};
 pub type Area = [[f32; 2]; 2];
 /// How wide someone who walks is, to either side.
 const GIRTH: f32 = 0.18;
-/// How high the eyes of someone who stands are.
+/// How high the eyes are of someone who stands and is as tall as people are.
 pub const STANDS: f32 = 1.6;
 /// Meters a second, how fast that is reached, and how fast it is lost.
 pub const SPEED: f32 = 1.7;
@@ -179,11 +179,13 @@ pub struct Walk {
     rises: f32,
     /// How long since there was nothing under them any more.
     fell: Option<f32>,
+    /// How high their eyes are as they stand.
+    tall: f32,
 }
 impl Walk {
     /// Out of a seat, where one looks along `seat`, by someone whose eyes are
-    /// at `from`.
-    pub fn begin(ground: &Ground, seat: Matrix, from: Point) -> Self {
+    /// at `from` and `tall` above the floor as they stand.
+    pub fn begin(ground: &Ground, seat: Matrix, from: Point, tall: f32) -> Self {
         let seat = Pose(seat);
         let (eye, back) = (seat.origin(), seat.axis(2));
         Self {
@@ -195,13 +197,19 @@ impl Walk {
             lift: 0.,
             rises: 0.,
             fell: None,
+            tall,
         }
     }
     /// The same, once they stand.
-    pub fn beside(ground: &Ground, seat: Matrix) -> Self {
-        let mut walk = Self::begin(ground, seat, Pose(seat).origin());
+    pub fn beside(ground: &Ground, seat: Matrix, tall: f32) -> Self {
+        let mut walk = Self::begin(ground, seat, Pose(seat).origin(), tall);
         walk.update(ground, [0.; 2], [0.; 2], RISE);
         walk
+    }
+    /// They are someone else now, whose eyes are this high.
+    pub fn grow(&mut self, tall: f32) {
+        self.at[1] += tall - self.tall;
+        self.tall = tall
     }
     /// Off the floor, if they are on it.
     pub fn jump(&mut self) {
@@ -233,7 +241,7 @@ impl Walk {
             // Rounding, which the browser has another of, takes no frame more.
             self.up += dt + 1e-6;
             let k = self.risen();
-            let to = [self.to[0], ground.floor(self.to) + STANDS, self.to[1]];
+            let to = [self.to[0], ground.floor(self.to) + self.tall, self.to[1]];
             self.at = std::array::from_fn(|i| self.from[i] + (to[i] - self.from[i]) * k);
             return;
         }
@@ -290,7 +298,7 @@ impl Walk {
             (self.at[0], self.at[2]) = (at[0] - aside[0], at[1] - aside[1]);
             return;
         }
-        let eyes = ground.floor(at) + STANDS;
+        let eyes = ground.floor(at) + self.tall;
         let k = 1. - (-CLIMB * dt).exp();
         let mut low = self.at[1] - self.lift;
         if low - eyes > DROP {
@@ -364,7 +372,7 @@ mod tests {
     /// Where they stand up to from a seat.
     fn up(world: World, seat: usize) -> [f32; 2] {
         let seat = world.seat_frame(seat);
-        Walk::begin(&world.plan().ground, seat, Pose(seat).origin()).to
+        Walk::begin(&world.plan().ground, seat, Pose(seat).origin(), STANDS).to
     }
     #[test]
     fn nobody_walks_into_what_there_is() {
@@ -467,7 +475,12 @@ mod tests {
             walls: vec![[[-9., -3.], [9., -2.9]]],
             water: None,
         };
-        let mut w = Walk::begin(&ground, Pose::aimed([0., 1.1, 0.], 0., 0.), [0., 1.1, 0.]);
+        let mut w = Walk::begin(
+            &ground,
+            Pose::aimed([0., 1.1, 0.], 0., 0.),
+            [0., 1.1, 0.],
+            STANDS,
+        );
         let dt = 1. / 90.;
         let go = |w: &mut Walk, push, seconds: f32| {
             for _ in 0..(seconds / dt) as usize {
@@ -505,7 +518,7 @@ mod tests {
             ..Default::default()
         };
         let seat = [0., 1.1, 0.];
-        let mut w = Walk::begin(&ground, Pose::aimed(seat, 0., 0.), seat);
+        let mut w = Walk::begin(&ground, Pose::aimed(seat, 0., 0.), seat, STANDS);
         // Not while they get up.
         w.jump();
         assert!(!w.jumps());
@@ -547,7 +560,7 @@ mod tests {
             water: Some(-2.),
             ..Default::default()
         };
-        let mut w = Walk::beside(&ground, Pose::aimed([0., 1.1, 0.], 0., 0.));
+        let mut w = Walk::beside(&ground, Pose::aimed([0., 1.1, 0.], 0., 0.), STANDS);
         assert_eq!((w.at, w.risen()), ([0., STANDS, 0.], 1.));
         let dt = 1. / 90.;
         let mut go = |push, until: &dyn Fn(&Walk) -> bool| {

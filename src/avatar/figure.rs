@@ -54,23 +54,6 @@ pub struct Arms {
     pub front: f32,
 }
 impl Rest {
-    /// The same for someone who is this much smaller than people are.
-    fn by(&self, small: f32) -> Self {
-        Self {
-            cushion: self.cushion * small,
-            back: self.back * small,
-            lean: self.lean,
-            front: self.front * small,
-            feet: self.feet * small,
-            lying: self.lying,
-            arms: self.arms.map(|a| Arms {
-                apart: a.apart * small,
-                wide: a.wide * small,
-                top: a.top * small,
-                front: a.front * small,
-            }),
-        }
-    }
     /// Ahead and up along the back of the seat, and away from it.
     fn back(&self) -> [Point; 2] {
         let (s, c) = self.lean.sin_cos();
@@ -348,14 +331,6 @@ impl Figure {
         let since = since.clamp(0., 0.1);
         let before = self.posed.at[self.rig.head];
         let (mut goal, mut set) = (Posed::rest(&self.rig), vec![false; self.rig.bones.len()]);
-        let mut now = *now;
-        if let Stance::Seated(rest) = &mut now.stance
-            && self.own
-        {
-            // They are as large as we are to us, and so is the seat.
-            *rest = rest.by(self.small())
-        }
-        let now = &now;
         if now.stance == Stance::Shown {
             self.show(&mut goal, &mut set)
         } else {
@@ -427,6 +402,23 @@ impl Figure {
     pub fn small(&self) -> f32 {
         super::rig::small(self.rig.eyes)
     }
+    /// How large they are, and how they are made to sit.
+    pub fn build(&self) -> Build {
+        let rig = &self.rig;
+        let legs = || rig.legs.iter().flatten();
+        let first = rig.trunk.first().copied().unwrap_or(rig.head);
+        Build {
+            small: self.small(),
+            sits: rig.hips.map(|_| Sits {
+                long: length(rig.way(first, rig.head)),
+                thigh: legs()
+                    .next()
+                    .map_or(0., |l| length(rig.way(l.upper, l.lower))),
+                thick: [rig.seat, rig.back],
+                eyes: sub(rig.eyes, rig.at(rig.head)),
+            }),
+        }
+    }
     fn sit(&mut self, now: &Now, since: f32, goal: &mut Posed, set: &mut [bool]) {
         let rig = &self.rig;
         let (mut eyes, look) = placed(now.head);
@@ -436,12 +428,16 @@ impl Figure {
         let first = rig.trunk.first().copied().unwrap_or(rig.head);
         let way = rig.way(first, rig.head);
         let long = length(way);
-        let thigh = rig.legs.iter().flatten().next();
-        let thigh = thigh.map_or(0., |l| length(rig.way(l.upper, l.lower)));
-        let small = self.small();
-        if let Stance::Standing { floor } = now.stance {
+        let build = self.build();
+        let (small, real) = (build.small, eyes);
+        match now.stance {
             // Nobody is taller than they are.
-            eyes[1] = ((eyes[1] + floor) * rig.eyes[1] / TALL).min(rig.eyes[1]) - floor
+            Stance::Standing { floor } => {
+                eyes[1] = ((eyes[1] + floor) * rig.eyes[1] / TALL).min(rig.eyes[1]) - floor
+            }
+            // How far they lean from how they sit is as large as they are.
+            Stance::Seated(rest) => eyes = add(build.eyes(&rest), eyes, small),
+            Stance::Shown => {}
         }
         let legs = rig.legs.iter().flatten();
         let legs =
@@ -478,20 +474,18 @@ impl Figure {
         let hips = match now.stance {
             _ if rig.hips.is_none() => sub(head, turn(body, way)),
             Stance::Seated(rest) => {
-                let thick = [rig.seat, rig.back];
-                let hips;
+                let Sits { thigh, thick, .. } = build.sits.unwrap_or_default();
                 if self.own {
-                    eyes = eyes.map(|v| v * small);
-                    head = sub(eyes, turn(look, to_eyes));
-                    hips = slouch(&rest, long, thigh, thick, head)
+                    slouch(&rest, long, thigh, thick, head)
                 } else {
                     // How far their head is from where it is as they lean back.
                     let leant = turn(about([1., 0., 0.], -rest.lean), to_eyes);
-                    let moved = add(head, leant, 1.).map(|v| v * small);
-                    [hips, head] = seat(&rest, long, thigh, thick, moved);
-                    eyes = add(head, turn(look, to_eyes), 1.)
+                    let moved = add(sub(real, turn(look, to_eyes)), leant, 1.);
+                    let hips;
+                    [hips, head] = seat(&rest, long, thigh, thick, moved.map(|v| v * small));
+                    eyes = add(head, turn(look, to_eyes), 1.);
+                    hips
                 }
-                hips
             }
             Stance::Standing { floor } => {
                 let under = sub(head, turn(body, way));
@@ -928,6 +922,54 @@ impl Figure {
         let axis = |v| flip(turn(t, v));
         let [x, y, z] = [axis([-1., 0., 0.]), axis(UP), axis([0., 0., -1.])];
         std::array::from_fn(|i| [x[i], y[i], z[i], at[i]])
+    }
+}
+/// What of a figure says where its eyes are, before it is anywhere.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(test, derive(serde::Serialize))]
+pub struct Build {
+    /// How large it is for someone as tall as people are.
+    pub small: f32,
+    /// Without hips it has its eyes where the seat does.
+    pub sits: Option<Sits>,
+}
+/// How long the back and the thighs are, how thick what they sit on and lean
+/// on is, and how far the eyes are from the head's own place.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[cfg_attr(test, derive(serde::Serialize))]
+pub struct Sits {
+    pub long: f32,
+    pub thigh: f32,
+    pub thick: [f32; 2],
+    pub eyes: Point,
+}
+impl Default for Build {
+    fn default() -> Self {
+        Self {
+            small: 1.,
+            sits: None,
+        }
+    }
+}
+impl Build {
+    /// How high the eyes are of whoever stands.
+    pub fn tall(&self) -> f32 {
+        self.small * TALL
+    }
+    /// Where the eyes are, from the seat's, of whoever looks ahead there.
+    fn eyes(&self, rest: &Rest) -> Point {
+        let Some(sits) = self.sits else {
+            return [0.; 3];
+        };
+        // Their head is where it is as they lean back, but upright.
+        let leant = turn(about([1., 0., 0.], -rest.lean), sits.eyes);
+        let moved = sub(leant, sits.eyes).map(|v| v * self.small);
+        let [_, head] = seat(rest, sits.long, sits.thigh, sits.thick, moved);
+        add(head, sits.eyes, 1.)
+    }
+    /// The same as the desktop has its axes.
+    pub fn eyes_in(&self, rest: &Rest) -> Point {
+        flip(self.eyes(rest))
     }
 }
 /// Where the hips and the head of someone who sits are: the hips stay on the

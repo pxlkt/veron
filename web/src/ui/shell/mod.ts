@@ -272,6 +272,7 @@ export function update(r: Registry, time: number): void {
   }
   const s = d.shell;
   look(s, d.layout, now_, since);
+  s.me.measure(d);
   theater.update(r, since);
   dressing.update(d, since);
   s.lobby.update(d, since);

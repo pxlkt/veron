@@ -60,16 +60,6 @@ export interface Arms {
   top: number;
   front: number;
 }
-/** The same for someone who is this much smaller than people are. */
-const byRest = ({ cushion, back, lean, front, feet, lying, arms }: Rest, k: number): Rest => ({
-  cushion: cushion * k,
-  back: back * k,
-  lean,
-  front: front * k,
-  feet: feet * k,
-  lying,
-  arms: arms && { apart: arms.apart * k, wide: arms.wide * k, top: arms.top * k, front: arms.front * k },
-});
 /** Up along the back of the seat, and away from it. */
 function backOf({ lean }: Rest): [Point, Point] {
   const [s, c] = [Math.sin(lean), Math.cos(lean)];
@@ -251,9 +241,6 @@ export class Figure {
     since = clamp(since, 0, 0.1);
     const before = this.posed.at[rig.head]!;
     const [goal, set] = [restOf(rig), rig.bones.map(() => false)];
-    // They are as large as we are to us, and so is the seat.
-    if (this.own && now.stance !== "Shown" && "Seated" in now.stance)
-      now = { ...now, stance: { Seated: byRest(now.stance.Seated, this.small()) } };
     if (now.stance === "Shown") this.show(goal, set);
     else this.sit(now, now.stance, since, goal, set);
     this.express(now, since, goal, set);
@@ -314,6 +301,18 @@ export class Figure {
   small(): number {
     return smallOf(this.rig.eyes);
   }
+  /** How large they are, and how they are made to sit. */
+  build(): Build {
+    const { rig } = this;
+    const leg = rig.legs.find((l) => l);
+    const sits = {
+      long: length(way(rig, rig.trunk[0] ?? rig.head, rig.head)),
+      thigh: leg ? length(way(rig, leg.upper, leg.lower)) : 0,
+      thick: [rig.seat, rig.back] as [number, number],
+      eyes: sub(rig.eyes, rig.bones[rig.head]!.at),
+    };
+    return { small: this.small(), sits: rig.hips === null ? null : sits };
+  }
   private sit(
     now: Now,
     stance: Exclude<Stance, "Shown">,
@@ -331,12 +330,13 @@ export class Figure {
     const first = rig.trunk[0] ?? rig.head;
     const spine = way(rig, first, rig.head);
     const torso = length(spine);
-    const leg = rig.legs.find((l) => l);
-    const thigh = leg ? length(way(rig, leg.upper, leg.lower)) : 0;
-    const small = this.small();
+    const build = this.build();
+    const { small, sits } = build;
     const floor = "Standing" in stance ? stance.Standing.floor : 0;
     // Nobody is taller than they are.
-    if (!rest) eyes[1] = Math.min(((eyes[1] + floor) * rig.eyes[1]) / TALL, rig.eyes[1]) - floor;
+    // How far one who sits leans from how they do is as large as they are.
+    if (rest) eyes = add(eyesOf(build, rest), eyes, small);
+    else eyes[1] = Math.min(((eyes[1] + floor) * rig.eyes[1]) / TALL, rig.eyes[1]) - floor;
     let legs = 0;
     for (const l of rig.legs)
       if (l) legs = Math.max(legs, length(way(rig, l.upper, l.lower)) + length(way(rig, l.lower, l.foot)));
@@ -363,17 +363,14 @@ export class Figure {
     const body = about(UP, this.yaw);
     const under = sub(head, turn(body, spine));
     let hips = under;
-    if (rig.hips !== null && rest) {
-      const thick: [number, number] = [rig.seat, rig.back];
-      if (this.own) {
-        eyes = scale(eyes, small);
-        head = sub(eyes, turn(look, toEyes));
-        hips = slouch(rest, torso, thigh, thick, head);
-      } else {
+    if (sits && rest) {
+      const { thigh, thick } = sits;
+      if (this.own) hips = slouch(rest, torso, thigh, thick, head);
+      else {
         // How far their head is from where it is as they lean back.
         const leant = turn(about(ACROSS, -rest.lean), toEyes);
-        const moved = scale(add(head, leant, 1), small);
-        [hips, head] = seat(rest, torso, thigh, thick, moved);
+        const moved = add(sub(here, turn(look, toEyes)), leant, 1);
+        [hips, head] = seat(rest, torso, thigh, thick, scale(moved, small));
         eyes = add(head, turn(look, toEyes), 1);
       }
     } else if (rig.hips !== null) {
@@ -748,6 +745,26 @@ function seat(
   const flat = Math.cos(aside);
   return [hips, add(hips, [Math.sin(aside), Math.cos(back) * flat, -Math.sin(back) * flat], far)];
 }
+/** What of a figure says where its eyes are, before it is anywhere. */
+export interface Build {
+  /** How large it is for someone as tall as people are. */
+  small: number;
+  /** How long the back and the thighs are, how thick what they sit on and lean
+   *  on is, and how far the eyes are from the head's own place. Without hips it
+   *  has its eyes where the seat does. */
+  sits: { long: number; thigh: number; thick: [number, number]; eyes: Point } | null;
+}
+/** Where the eyes are, from the seat's, of whoever looks ahead there. */
+function eyesOf({ small, sits }: Build, rest: Rest): Point {
+  if (!sits) return [0, 0, 0];
+  // Their head is where it is as they lean back, but upright.
+  const leant = turn(about(ACROSS, -rest.lean), sits.eyes);
+  const moved = scale(sub(leant, sits.eyes), small);
+  const [, head] = seat(rest, sits.long, sits.thigh, sits.thick, moved);
+  return add(head, sits.eyes, 1);
+}
+/** The same as the desktop has its axes. */
+export const eyesIn = (build: Build, rest: Rest): Point => flip(eyesOf(build, rest));
 /** Where the hips of our own are, whose head has to be where ours is: they stay
  *  where the seat has them as far as their back lets them. Whoever is lower than
  *  that slides ahead, and whoever bends over far enough is behind it. */

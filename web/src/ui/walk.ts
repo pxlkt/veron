@@ -145,20 +145,28 @@ export class Walk {
     private from: Point,
     seat: Pair,
     ahead: Pair,
+    /** How high those are as they stand. */
+    private tall: number,
   ) {
     this.to = beside(ground, seat, ahead);
   }
   /** Out of a seat, where one looks along `seat`, by someone whose eyes are at
-   *  `from`. */
-  static begin(ground: Ground, seat: Matrix, from: Point): Walk {
+   *  `from` and `tall` above the floor as they stand. */
+  static begin(ground: Ground, seat: Matrix, from: Point, tall: number): Walk {
     const [eye, back] = [Pose(seat).origin(), Pose(seat).axis(2)];
-    return new Walk(ground, from, from, [eye[0], eye[2]], [-back[0], -back[2]]);
+    return new Walk(ground, from, from, [eye[0], eye[2]], [-back[0], -back[2]], tall);
   }
   /** The same, once they stand. */
-  static beside(ground: Ground, seat: Matrix): Walk {
-    const walk = Walk.begin(ground, seat, Pose(seat).origin());
+  static beside(ground: Ground, seat: Matrix, tall: number): Walk {
+    const walk = Walk.begin(ground, seat, Pose(seat).origin(), tall);
     walk.update(ground, [0, 0], [0, 0], RISE);
     return walk;
+  }
+  /** They are someone else now, whose eyes are this high. */
+  grow(tall: number): void {
+    const [x, y, z] = this.at;
+    this.at = [x, y + tall - this.tall, z];
+    this.tall = tall;
   }
   /** Off the floor, if they are on it. */
   jump(): void {
@@ -184,7 +192,7 @@ export class Walk {
       // Rounding, which Rust has another of, takes no frame more.
       this.up += dt + 1e-6;
       const k = this.risen();
-      const to = [this.to[0], floorAt(ground, this.to) + STANDS, this.to[1]];
+      const to = [this.to[0], floorAt(ground, this.to) + this.tall, this.to[1]];
       this.at = this.from.map((v, i) => v + (to[i]! - v) * k) as Point;
       return;
     }
@@ -237,7 +245,7 @@ export class Walk {
       this.at = [at[0] - aside[0], this.at[1], at[1] - aside[1]];
       return;
     }
-    const eyes = floorAt(ground, at) + STANDS;
+    const eyes = floorAt(ground, at) + this.tall;
     let low = this.at[1] - this.lift;
     if (low - eyes > DROP) {
       this.lift += low - eyes;

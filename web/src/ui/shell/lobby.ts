@@ -2,7 +2,7 @@
 //! into a lobby, and once they are in one who is there. Everyone else has a
 //! page, with how loud they are to us.
 import { gesture } from "../../avatar/figure.ts";
-import { type Matrix, type Pair, Pose, clamp } from "../geom.ts";
+import { type Matrix, type Pair, type Point, Pose, clamp } from "../geom.ts";
 import type { Glyph } from "../glyph.ts";
 import type { Desktop } from "../mod.ts";
 import { BUTTON_RADIUS, type Canvas, GLASS, HI, type Ink, type Rect, WHITE } from "./canvas.ts";
@@ -36,7 +36,7 @@ const LOUDEST = 20;
 /** Without a room, everyone stands this far beside the next, with a floor this
  *  far below their eyes. */
 const BESIDE = 0.9;
-const FLOOR = 1.45;
+export const FLOOR = 1.45;
 
 export type Act =
   | { Type: "Code" }
@@ -252,10 +252,13 @@ function row(c: Canvas, s: State, member: Member, host: boolean, [x, y, w, h]: R
   }
   c.line([x + from, y, end - from - 4, h], member.name, 14, "Bright");
 }
-/** Where a seat's eyes are, or where someone stands without a room. */
+/** Where a seat's eyes are, or where someone stands without a room. All of it is
+ *  as large as it is for whoever has our avatar's eyes. */
 function stand(room: [World, Matrix] | null, d: Desktop, seat: number, beside: number): Matrix {
   if (room && seat < plan(room[0]).seats.length) return Pose(room[1]).then(seatFrame(room[0], seat));
-  return Pose(d.layout.ground()).translateLocal(beside * BESIDE, 0, 0);
+  const { small } = d.shell.theater.build;
+  const there: Matrix = [[1, 0, 0, beside * BESIDE], [0, 1, 0, FLOOR * (1 - small)], [0, 0, 1, 0]];
+  return Pose(d.layout.ground()).then(Pose(there).times(1 / small));
 }
 /** The room and its place, while there is one. */
 export function place(d: Desktop): [World, Matrix] | null {
@@ -266,14 +269,26 @@ export function place(d: Desktop): [World, Matrix] | null {
 export function own(d: Desktop): Matrix {
   return stand(place(d), d, d.shell.theater.seat[0].seat, 0);
 }
-/** How we are, from our seat. */
+/** Where our head is, from our seat. */
+export function eyes(d: Desktop): Matrix | null {
+  const { head } = d.shell;
+  return head && Pose(Pose(head).within(own(d))).squared();
+}
+/** How we are, from our seat, as someone would be who is as tall as people are:
+ *  so it fits an avatar of any size. */
 export function body(d: Desktop, hands: tags.Body["hands"], curls: tags.Body["curls"]): tags.Body {
-  const { head, theater } = d.shell;
+  const { theater } = d.shell;
   const from = own(d);
-  const within = (m: Matrix | null) => m && Pose(m).within(from);
+  const head = eyes(d);
+  const at = head ? Pose(head).origin() : ([0, 0, 0] as Point);
+  const to = theater.human(at);
+  const { small } = theater.build;
+  const human = (m: Matrix | null) =>
+    m && (m.map(([a, b, c, v], i) => [a, b, c, to[i]! + (v - at[i]!) / small]) as Matrix);
+  const within = (m: Matrix | null) => m && Pose(Pose(m).within(from)).squared();
   return {
-    head: within(head),
-    hands: [within(hands[0]), within(hands[1])],
+    head: human(head),
+    hands: [human(within(hands[0])), human(within(hands[1]))],
     // The controllers are in their hands as they are, or nobody sees them.
     curls: theater.menu ? curls : [gesture(curls[0]), gesture(curls[1])],
     stands: theater.stood(),
@@ -298,13 +313,13 @@ export function others(d: Desktop): [tags.Person, Matrix][] {
 export function heads(d: Desktop): [tags.Person, Matrix][] {
   return others(d).flatMap(([p, at]): [tags.Person, Matrix][] => {
     const eyes = p.eyes();
-    return eyes ? [[p, Pose(at).then(eyes)]] : [];
+    return eyes ? [[p, Pose(Pose(at).then(eyes)).squared()]] : [];
   });
 }
 /** Where their cameras are. */
 export function cameras(d: Desktop): [tags.Person, Matrix][] {
   return others(d).flatMap(([p, at]): [tags.Person, Matrix][] =>
-    p.body.camera ? [[p, Pose(at).then(p.body.camera)]] : [],
+    p.body.camera ? [[p, Pose(Pose(at).then(p.body.camera)).squared()]] : [],
   );
 }
 /** All of them, where they are. */

@@ -306,7 +306,8 @@ fn camera(whose: Option<&(f32, String)>) -> Canvas {
 /// Over everyone's head and where cameras are, for whoever looks from `d`'s.
 pub fn draw(d: &Desktop, out: &mut Vec<Spec>) {
     let m = &d.shell.lobby;
-    let up = Pose(lobby::own(d)).axis(1);
+    let own = Pose(lobby::own(d));
+    let (up, scale) = (Pose(own.squared()).axis(1), own.scale());
     let viewer = Pose(d.shell.head.unwrap_or_else(|| lobby::own(d))).origin();
     let there = d.shell.theater.amount(d.now);
     for (id, head) in lobby::heads(d) {
@@ -318,7 +319,7 @@ pub fn draw(d: &Desktop, out: &mut Vec<Spec>) {
         let away = crate::geom::dot(away, away).sqrt();
         let size = size(away);
         let mut hang = |c: Canvas, key: String, high: f32, alpha: f32| {
-            let by = p.top() + OVER + high * UNIT * size;
+            let by = p.top() * scale + OVER + high * UNIT * size;
             let at: [f32; 3] = std::array::from_fn(|i| middle[i] + up[i] * by);
             let pose = Pose(Pose::aimed(at, 0., 0.)).facing(viewer, up);
             let mut spec = c.finish(&key, pose, alpha * there);

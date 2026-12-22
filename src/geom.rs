@@ -64,12 +64,26 @@ impl Pose {
             })
         })
     }
-    /// The inverse of a rigid transform.
+    /// How large what is in this frame is outside of it: 1 for a rigid one,
+    /// as nearly all are.
+    pub fn scale(&self) -> f32 {
+        let x = self.axis(0);
+        let k = dot(x, x).sqrt();
+        // Rounding makes nothing larger.
+        if (k - 1.).abs() < 1e-4 { 1. } else { k }
+    }
+    /// This and all in it, so many times as large and as far from the origin.
+    pub fn times(self, k: f32) -> Matrix {
+        self.0.map(|row| row.map(|v| v * k))
+    }
+    /// The inverse of a transform that only moves, turns and scales alike all
+    /// ways.
     pub fn inverse(&self) -> Matrix {
         let a = self.0;
         let o = self.origin();
+        let k = 1. / self.scale().powi(2);
         std::array::from_fn(|i| {
-            let mut r = [a[0][i], a[1][i], a[2][i], 0.];
+            let mut r = [a[0][i] * k, a[1][i] * k, a[2][i] * k, 0.];
             r[3] = -(0..3).map(|k| r[k] * o[k]).sum::<f32>();
             r
         })
@@ -132,7 +146,8 @@ impl Pose {
         }
         m
     }
-    /// This pose with what rounding has added up in its axes taken out.
+    /// This pose with what rounding has added up in its axes taken out, and any
+    /// scale.
     pub fn squared(self) -> Matrix {
         let unit = |v: [f32; 3]| {
             let length = dot(v, v).sqrt();
@@ -163,12 +178,14 @@ impl Pose {
             ]
         })
     }
-    /// This pose as seen from `frame`: `frame`⁻¹ · `self`, both rigid.
+    /// This pose as seen from `frame`: `frame`⁻¹ · `self`. In a frame that is
+    /// scaled it is no longer rigid: see `squared`.
     pub fn within(self, frame: Matrix) -> Matrix {
         let (f, origin) = (Pose(frame), self.origin());
         let offset: [f32; 3] = std::array::from_fn(|i| origin[i] - frame[i][3]);
+        let k = 1. / f.scale().powi(2);
         std::array::from_fn(|i| {
-            let row = f.axis(i);
+            let row = f.axis(i).map(|v| v * k);
             [
                 dot(row, self.axis(0)),
                 dot(row, self.axis(1)),

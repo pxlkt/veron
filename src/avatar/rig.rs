@@ -55,9 +55,9 @@ pub enum Grip {
 /// far with it.
 pub const TALL: f32 = crate::environment::walk::STANDS;
 /// How large someone is whose eyes are this high, for one as tall as people
-/// are.
+/// are: mostly smaller.
 pub fn small(eyes: Point) -> f32 {
-    (eyes[1] / TALL).clamp(0.2, 1.)
+    (eyes[1] / TALL).clamp(0.2, 2.5)
 }
 /// A hand that is closed like this has something in it, which it puts away for
 /// a controller. A glove is only on it.
