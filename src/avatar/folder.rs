@@ -197,6 +197,9 @@ pub struct Spring {
     pub radius: Thick,
     /// How far each bone turns at most, in degrees.
     pub limit: f32,
+    /// Bones that it turns with, and how much, as a skirt does with the legs.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub follows: BTreeMap<String, f32>,
 }
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
 #[serde(untagged)]
@@ -362,6 +365,12 @@ impl Folder {
             ensure!(
                 (0. ..=180.).contains(&s.limit),
                 "limit of spring {:?}",
+                s.name
+            );
+            let all = s.follows.values().sum::<f32>();
+            ensure!(
+                s.follows.values().all(|v| *v >= 0.) && all <= 1.001,
+                "what spring {:?} follows is more than 1",
                 s.name
             );
             let sizes = [s.end, s.radius.at(0.), s.radius.at(1.)];

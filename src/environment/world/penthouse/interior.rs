@@ -70,9 +70,12 @@ pub(super) fn seats() -> impl Iterator<Item = Seat> {
             eye: [SOFA - FORWARD, 0.21, z],
             rest: Rest {
                 cushion: 0.7,
-                hips: 0.05,
+                back: 0.38,
+                lean: 0.12,
+                front: 0.2,
                 feet: 1.17,
                 lying: false,
+                arms: None,
             },
             shape: rect(SOFA - 0.17, z, 0.53, 0.465),
         }
@@ -85,10 +88,14 @@ pub(super) fn seats() -> impl Iterator<Item = Seat> {
             number: i + 1,
             eye: [x, EYE[1], EYE[2]],
             rest: Rest {
-                cushion: 0.36,
-                hips: 0.45,
-                feet: 0.36,
+                // They lie flat, on the pillow and the duvet.
+                cushion: 0.2,
+                back: -0.5,
+                lean: 1.48,
+                front: 2.,
+                feet: 0.2,
                 lying: true,
+                arms: None,
             },
             shape: rect(x, PILLOW, 0.35, 0.37),
         }

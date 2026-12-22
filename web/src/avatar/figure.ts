@@ -5,6 +5,7 @@
 //! All of it is worked out as the model has its axes, y up and facing +z,
 //! from where the seat's eyes are.
 import { type Matrix, type Point, Pose, TAU, clamp, dot, wrap } from "../ui/geom.ts";
+import { STANDS } from "../ui/walk.ts";
 import { Gait, round, swing } from "./gait.ts";
 import { CORNER, REST } from "./model.ts";
 import { type Arm, type Chain, type Leg, type Rig, way } from "./rig.ts";
@@ -37,14 +38,50 @@ const AHEAD: Point = [0, 0, 1];
 /** How they are, all in meters from the seat's eyes. */
 export type Stance = "Shown" | { Standing: { floor: number } } | { Seated: Rest };
 export interface Rest {
-  /** How far down the cushion is. */
+  /** How far down the cushion is, how far behind the eyes the back of the seat
+   *  rises from it, and how far that leans back, from upright. */
   cushion: number;
-  /** How far ahead the hips are when they sit as they should. */
-  hips: number;
+  back: number;
+  lean: number;
+  /** How far ahead the cushion ends. */
+  front: number;
   /** How far down the floor is, or what the legs lie on. */
   feet: number;
   /** The legs lie along it. */
   lying: boolean;
+  arms: Arms | null;
+}
+/** What the arms of someone who sits lie on. */
+export interface Arms {
+  /** How far to either side they begin, and how wide they are. */
+  apart: number;
+  wide: number;
+  /** How far down their top is, and how far ahead they end. */
+  top: number;
+  front: number;
+}
+/** Up along the back of the seat, and away from it. */
+function backOf({ lean }: Rest): [Point, Point] {
+  const [s, c] = [Math.sin(lean), Math.cos(lean)];
+  return [[0, c, -s], [0, s, c]];
+}
+/** Where the back of the seat and the cushion meet. */
+const corner = (rest: Rest): Point => [0, -rest.cushion, -rest.back];
+/** What is this thick and swings is on the seat rather than in it. */
+function keep(rest: Rest, at: Point, thick: number): Point {
+  const [, off] = backOf(rest);
+  const into = thick - dot(sub(at, corner(rest)), off);
+  if (into > 0 && at[1] > -rest.cushion - thick) at = add(at, off, into);
+  // Past the front of the cushion there is room down to the floor.
+  const low = at[2] < rest.front || rest.lying ? rest.cushion : rest.feet;
+  let [x, y, z] = at;
+  y = Math.max(y, thick - low);
+  const { arms } = rest;
+  if (arms && y < thick - arms.top && z < arms.front) {
+    const most = Math.max(arms.apart - thick, 0);
+    x = clamp(x, -most, most);
+  }
+  return [x, y, z];
 }
 export type Curls = [number[], number[]];
 /** What is known of them now. */
@@ -64,7 +101,7 @@ interface Posed {
   turns: Turn[];
 }
 const STRAIGHT = 0.995;
-const TALL = 1.5;
+const TALL = STANDS;
 const WRIST = [0.12, 0.03] as const;
 const ELBOW: Point = [0.35, -0.8, -0.45];
 const SHRUG = 0.14;
@@ -77,7 +114,16 @@ const TWIST = 0.13;
 const ARMS = 0.42;
 const RISE = 0.45;
 const LEGS = 0.7;
-const ASIDE = [1.3, 1.2] as const;
+const BOWS = [0.9, 0.5] as const;
+const SLUMPS = 0.88;
+const SHIN = 0.05;
+const LIES = 0.035;
+const FLAT = 1.2;
+const SPREAD = [0.1, 0.12, 0.12, 0.14, 0.18];
+const ASIDE = [1.25, 0.75, 0.55] as const;
+const ROUND_FRONT = [1.35, 1.45, 0.3] as const;
+const NARROW = 0.35;
+const DROOPS = 0.3;
 const RATE = 120;
 const SWINGS = [0.9, 6] as const;
 const ALONG = 0.8;
@@ -171,12 +217,7 @@ export class Figure {
     const far = length(sub(goal.at[rig.head]!, before)) > JUMP;
     this.settle(now, since, this.fresh || far, goal);
     // Nothing that swings goes through what they lie or stand on.
-    let ground = -Infinity;
-    if (now.stance !== "Shown") {
-      if ("Standing" in now.stance) ground = -now.stance.Standing.floor;
-      else ground = now.stance.Seated.lying ? -now.stance.Seated.cushion : -now.stance.Seated.feet;
-    }
-    this.swing(goal, ground, since, this.fresh || far);
+    this.swing(goal, now.stance, since, this.fresh || far);
     this.fresh = false;
   }
   /** Nobody sits one moment and stands the next. */
@@ -227,17 +268,13 @@ export class Figure {
     const { rig } = this;
     const at = (b: number) => rig.bones[b]!.at;
     const [here, look] = placed(now.head);
-    const eyes: Point = [...here];
+    let eyes: Point = [...here];
     const small = clamp(rig.eyes[1] / TALL, 0.2, 1);
     const toEyes = sub(rig.eyes, at(rig.head));
     const rest = "Seated" in stance ? stance.Seated : null;
     const floor = "Standing" in stance ? stance.Standing.floor : 0;
-    // Whoever is shorter than the seat's eyes are high sits lower.
-    if (!rest) eyes[1] = (eyes[1] + floor) * Math.min(rig.eyes[1] / TALL, 1) - floor;
-    else if (rig.hips !== null) {
-      const high = rig.eyes[1] - at(rig.hips)[1] + rig.seat;
-      eyes[1] -= Math.max(rest.cushion - high, 0);
-    }
+    // Nobody is taller than they are.
+    if (!rest) eyes[1] = Math.min(((eyes[1] + floor) * rig.eyes[1]) / TALL, rig.eyes[1]) - floor;
     let legs = 0;
     for (const l of rig.legs)
       if (l) legs = Math.max(legs, length(way(rig, l.upper, l.lower)) + length(way(rig, l.lower, l.foot)));
@@ -246,7 +283,7 @@ export class Figure {
     else this.gait.go(eyes, this.yaw, long, legs > 0, since);
     const stride = this.gait.now;
     eyes[1] += stride.up;
-    const head = sub(eyes, turn(look, toEyes));
+    let head = sub(eyes, turn(look, toEyes));
     // They face where the head does, seen from above. Of one that looks
     // straight up or down, its top says where.
     const [nose, top] = [turn(look, AHEAD), turn(look, UP)];
@@ -269,8 +306,15 @@ export class Figure {
     const torso = length(spine);
     const under = sub(head, turn(body, spine));
     let hips = under;
-    if (rig.hips !== null && rest) hips = seat(head, torso, rest, rig.seat);
-    else if (rig.hips !== null) {
+    if (rig.hips !== null && rest) {
+      // How far their head is from where it is as they lean back.
+      const leant = about(ACROSS, -rest.lean);
+      const moved = scale(add(head, turn(leant, toEyes), 1), small);
+      const leg = rig.legs.find((l) => l);
+      const thigh = leg ? length(way(rig, leg.upper, leg.lower)) : 0;
+      [hips, head] = seat(rest, torso, thigh, [rig.seat, rig.back], moved);
+      eyes = add(head, turn(look, toEyes), 1);
+    } else if (rig.hips !== null) {
       // Crouched as low as they go, they lean.
       const y = Math.max(under[1], rig.seat - floor);
       const lean = y > under[1] ? Math.sqrt(Math.max(torso * torso - (head[1] - y) ** 2, 0)) : 0;
@@ -314,13 +358,31 @@ export class Figure {
         const palm = frame(turn(turned, AHEAD), turn(turned, [-side, 0, 0]));
         hand = [add(eyes, sub(wrist, here), small), then(palm, back(arm.palm))];
       }
-      // They hang, and swing against the legs.
-      const swings: [number, number] | null = seated ? null : [-side * swing(stride), stride.much];
-      reach(rig, arm, side, hand, hips, line, swings, chest, goal, set);
-      this.curl(arm, rig.grips[i] ?? now.curls[i]!, goal, set);
+      const idle: Idle = rest && seated ? { rest, hips } : [-side * swing(stride), stride.much];
+      reach(rig, arm, side, hand, idle, chest, goal, set);
+      const curls = seated && !hand ? SPREAD : now.curls[i]!;
+      this.curl(arm, rig.grips[i] ?? curls, goal, set);
     }
     this.stand(rest, floor, still, long, since, goal, set);
-    if (seated) this.tuck(goal, set);
+    if (rest && seated) this.tuck((rest.arms?.apart ?? Infinity) < NARROW, goal, set);
+    this.drape(goal, set);
+  }
+  /** The skirt goes with the legs. */
+  private drape(goal: Posed, set: boolean[]): void {
+    for (const { links, follows } of this.rig.chains) {
+      if (!follows.length) continue;
+      const { bone } = links[0]!;
+      let all = 1 - follows.reduce((a, [, share]) => a + share, 0);
+      let by = goal.turns[this.rig.bones[bone]!.above ?? bone]!;
+      for (const [leg, share] of follows) {
+        all += share;
+        by = mix(by, goal.turns[leg]!, share / Math.max(all, 1e-6));
+      }
+      this.hang(goal, bone);
+      goal.turns[bone] = by;
+      set[bone] = true;
+    }
+    follow(goal, this.rig, set);
   }
   private curl(arm: Arm, curls: number[], goal: Posed, set: boolean[]): void {
     for (const [i, finger] of arm.fingers.entries()) {
@@ -363,16 +425,20 @@ export class Figure {
       let pole: Point;
       let sole: Turn;
       if (rest) {
-        const x = from[0] + side * 0.03;
+        const x = from[0];
         const [thigh, shin] = [length(ways[0]), length(ways[1])];
         const ground = ankle - rest.feet;
         if (rest.lying) {
-          to = [x, ground, from[2] + (thigh + shin) * 0.97];
-          [pole, sole] = [[side * 0.12, 1, 0.1], about(ACROSS, (-Math.PI / 2) * 0.85)];
+          // One knee is up a little more than the other.
+          const heel = SHIN - rest.feet;
+          const down = Math.max(from[1] - heel, 0);
+          const long = (thigh + shin) * (i === 0 ? 0.975 : 0.93);
+          to = [x, heel, from[2] + Math.sqrt(Math.max(long * long - down * down, 0))];
+          [pole, sole] = [[side * 0.05, 1, 0.1], about(ACROSS, (-Math.PI / 2) * 0.85)];
         } else {
           // Thighs along the cushion. Short legs do not reach the floor.
           to = [x, Math.max(ground, from[1] - shin * 0.96), from[2] + thigh * 0.98];
-          [pole, sole] = [[side * 0.1, 1, 0.6], NONE];
+          [pole, sole] = [[side * 0.03, 1, 0.6], NONE];
         }
       } else {
         const first = rig.hips ?? rig.head;
@@ -390,17 +456,19 @@ export class Figure {
     follow(goal, rig, set);
   }
   /** A tail that would go through the back of the seat goes round to a side. */
-  private tuck(goal: Posed, set: boolean[]): void {
+  private tuck(narrow: boolean, goal: Posed, set: boolean[]): void {
     const { tail } = this.rig;
     if (!tail.length) return;
     const line = way(this.rig, tail[0]!, tail.at(-1)!);
     if (line[2] > -0.6 * length(line)) return;
-    const rest = Math.max(tail.length, 2) - 1;
-    let by = goal.turns[tail[0]!]!;
+    const [first, next, rest] = narrow ? ROUND_FRONT : ASIDE;
+    const near = Math.max(Math.ceil(tail.length / 3), 2);
+    let round = 0;
     for (const [i, bone] of tail.entries()) {
-      by = then(by, about(UP, i === 0 ? ASIDE[0] : ASIDE[1] / rest));
+      round += i === 0 ? first : i < near ? next / (near - 1) : rest / (tail.length - near);
       this.hang(goal, bone);
-      goal.turns[bone] = by;
+      // Level, however far they lean back.
+      goal.turns[bone] = then(about(UP, round), about(ACROSS, -DROOPS));
       set[bone] = true;
     }
   }
@@ -462,7 +530,7 @@ export class Figure {
     }
   }
   /** What swings lags behind where the pose would have it. */
-  private swing(goal: Posed, ground: number, since: number, fresh: boolean): void {
+  private swing(goal: Posed, stance: Stance, since: number, fresh: boolean): void {
     const { rig } = this;
     const loose = new Map<number, [number, number]>();
     rig.chains.forEach((chain, c) => chain.links.forEach((link, l) => loose.set(link.bone, [c, l])));
@@ -486,7 +554,9 @@ export class Figure {
       const link = rig.chains[c]!.links[l]!;
       const state = this.swings[c]![l]!;
       const reach = turn(out.turns[i]!, link.reach);
-      const pull = new Pull(rig.chains[c]!, out.at[i]!, unit(reach), length(reach), link.clear, round, ground);
+      const chain = rig.chains[c]!;
+      const away = chain.out && turn(out.turns[i]!, chain.out);
+      const pull = new Pull(chain, out.at[i]!, unit(reach), length(reach), link.clear, round, away, link.thick, stance);
       if (fresh) [state[0], state[1]] = [add(pull.from, pull.goal(), pull.long), [0, 0, 0]];
       else state[0] = add(state[0], got, ALONG);
       for (let k = 0; k < steps; k++) pull.step(state, h);
@@ -554,38 +624,51 @@ export class Figure {
     return [0, 1, 2].map((i) => [x[i], y[i], z[i], at[i]]) as Matrix;
   }
 }
-/** Where the hips of someone who sits are, so that their back is as long as
- *  it is: on the cushion, as near as can be to where they belong. */
-function seat(head: Point, long: number, rest: Rest, thick: number): Point {
-  const y = thick - rest.cushion;
-  const up = head[1] - y;
-  const x = clamp(head[0], -0.12, 0.12);
-  const aside = head[0] - x;
-  const flat = long * long - up * up - aside * aside;
-  if (up > 0 && flat < 0) {
-    // They get up a little.
-    const up = Math.sqrt(Math.max(long * long - aside * aside, 0));
-    return [x, Math.max(head[1] - up, y), head[2]];
+/** Where the hips and the head of someone who sits are: the hips stay on the
+ *  seat, and the head goes where `moved` takes it from leaning back, as far as
+ *  their back lets it. */
+function seat(
+  rest: Rest,
+  long: number,
+  thigh: number,
+  [below, behind]: [number, number],
+  moved: Point,
+): [Point, Point] {
+  const [up, off] = backOf(rest);
+  // Of one who lies flat, only their back is on something.
+  const along = (below - Math.sin(rest.lean) * behind) / Math.max(Math.cos(rest.lean), 0.05);
+  const hips = add(add(corner(rest), off, behind), up, clamp(along, -below, below));
+  // Knees come over the edge. Whoever is too short for that slides ahead, and
+  // leans back farther.
+  let { lean } = rest;
+  if (!rest.lying) {
+    const slides = clamp(rest.front + SHIN - hips[2] - thigh, 0, long * 0.6);
+    hips[2] += slides;
+    lean = Math.asin(Math.min(Math.sin(lean) + slides / long, 0.95));
   }
-  const off = Math.sqrt(Math.max(flat, 0));
-  const [front, behind] = [head[2] + off, head[2] - off];
-  const near = (z: number) => Math.abs(z - rest.hips);
-  return [x, y, near(front) < near(behind) || rest.lying ? front : behind];
+  const line = add([0, Math.cos(lean) * long, -Math.sin(lean) * long], moved, 1);
+  const back = clamp(Math.atan2(-line[2], line[1]), -BOWS[0], lean);
+  const aside = clamp(Math.atan2(line[0], Math.hypot(line[1], line[2])), -BOWS[1], BOWS[1]);
+  const far = clamp(length(line), long * SLUMPS, long);
+  const flat = Math.cos(aside);
+  return [hips, add(hips, [Math.sin(aside), Math.cos(back) * flat, -Math.sin(back) * flat], far)];
 }
 function place(leg: Leg, bent: Bent, from: Point, goal: Posed, set: boolean[]): void {
   [goal.at[leg.upper], goal.at[leg.lower], goal.at[leg.foot]] = [from, bent.joint, bent.end];
   set[leg.upper] = set[leg.lower] = set[leg.foot] = true;
   [goal.turns[leg.upper], goal.turns[leg.lower]] = bent.turns;
 }
+/** What an arm does that has no hand to reach for: it swings this far ahead for
+ *  so much of a walk, or lies on the seat's or on the legs of someone with hips
+ *  here. */
+type Idle = [number, number] | { rest: Rest; hips: Point };
 /** An arm toward its hand, or to where it rests. */
 function reach(
   rig: Rig,
   arm: Arm,
   side: number,
   hand: [Point, Turn] | null,
-  hips: Point,
-  line: Point,
-  swings: [number, number] | null,
+  idle: Idle,
   chest: Turn,
   goal: Posed,
   set: boolean[],
@@ -595,16 +678,31 @@ function reach(
   let from = goal.at[arm.upper]!;
   let to: Point;
   if (hand) to = hand[0];
-  else if (swings) {
+  else if (Array.isArray(idle)) {
     // Bent a little as it comes forward, and hardly as it goes back.
-    const [ahead, much] = swings;
+    const [ahead, much] = idle;
     const by = turn(chest, unit([side * 0.22, -1, 0.1 + 0.04 * much + ARMS * ahead]));
     to = add(from, by, long * (0.96 - 0.03 * much - 0.09 * Math.max(ahead, 0)));
   } else {
-    // On the thighs, or beside them if those lie flat.
-    const by = (-dot(AHEAD, unit(line)) * 0.6) / Math.max(length(line), 0.1);
-    const on = add(hips, unit(add(AHEAD, line, by)), long * 0.55);
-    to = [on[0] + side * 0.15, on[1] + rig.seat * 0.3, on[2]];
+    const { rest, hips } = idle;
+    const { arms } = rest;
+    if (arms && from[2] + long * 0.6 < arms.front + 0.1)
+      to = [
+        side * (arms.apart + arms.wide / 2),
+        LIES - arms.top,
+        Math.min(from[2] + long * 0.55, arms.front - 0.03),
+      ];
+    else if (rest.lean > FLAT)
+      // Beside whoever lies flat.
+      to = [side * (0.16 + rig.back), LIES - rest.cushion, from[2] + long * 0.8];
+    else {
+      // On the thighs, as far down those as is easy.
+      const [x, y] = [hips[0] + side * 0.12, hips[1] + rig.seat * 0.5 + LIES];
+      const far = (long * 0.93) ** 2 - (x - from[0]) ** 2 - (y - from[1]) ** 2;
+      const leg = rig.legs.find((l) => l);
+      const thigh = leg ? length(way(rig, leg.upper, leg.lower)) : long * 0.5;
+      to = [x, y, Math.min(from[2] + Math.sqrt(Math.max(far, 0)), hips[2] + thigh * 0.85)];
+    }
   }
   if (arm.shoulder !== null) {
     const rest = turn(chest, unit(ways[0]));
@@ -620,7 +718,10 @@ function reach(
   const [upper, lower] = bent.turns;
   goal.turns[arm.upper] = upper;
   // The forearm goes half the way round with the hand.
-  const turned = hand ? hand[1] : lower;
+  let turned = lower;
+  if (hand) turned = hand[1];
+  // Flat on what it lies on.
+  else if (!Array.isArray(idle)) turned = then(frame([-side * 0.15, 0, 1], DOWN), back(arm.palm));
   const round = twist(then(back(lower), turned), unit(ways[1]));
   goal.turns[arm.lower] = then(lower, mix(NONE, round, 0.5));
   goal.turns[arm.hand] = turned;
@@ -635,7 +736,9 @@ class Pull {
     readonly long: number,
     private clear: number[],
     private round: [Point, Point][],
-    private ground: number,
+    private out: Point | null,
+    private thick: number,
+    private stance: Stance,
   ) {}
   goal(): Point {
     return unit(lerp(this.along, DOWN, this.chain.gravity));
@@ -652,9 +755,17 @@ class Pull {
     for (let i = 0; i < this.round.length; i++) {
       const on = nearest(at, ...this.round[i]!);
       const off = sub(at, on);
-      if (length(off) < this.clear[i]!) at = add(on, unit(off), this.clear[i]!);
+      const clear = this.clear[i]!;
+      if (length(off) >= clear) continue;
+      if (this.out) {
+        const along = dot(off, this.out);
+        at = add(at, this.out, Math.sqrt(clear ** 2 - dot(off, off) + along ** 2) - along);
+      } else at = add(on, unit(off), clear);
     }
-    at = [at[0], Math.max(at[1], this.ground), at[2]];
+    const { stance, thick } = this;
+    if (stance === "Shown") at = [...at];
+    else if ("Seated" in stance) at = keep(stance.Seated, at, thick);
+    else at = [at[0], Math.max(at[1], thick - stance.Standing.floor), at[2]];
     let along = unit(sub(at, from));
     const angle = Math.acos(clamp(dot(along, this.along), -1, 1));
     if (angle > chain.limit) {

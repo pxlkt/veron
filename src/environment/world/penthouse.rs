@@ -42,9 +42,17 @@ fn deck_seats() -> impl Iterator<Item = Seat> {
             eye: [x, 0., 0.],
             rest: Rest {
                 cushion: 0.48,
-                hips: 0.4,
+                back: 0.1,
+                lean: 0.54,
+                front: 1.3,
                 feet: 0.48,
                 lying: true,
+                arms: Some(Arms {
+                    apart: WIDTH / 2. - 0.08,
+                    wide: 0.08,
+                    top: 0.37,
+                    front: 0.4,
+                }),
             },
             shape: [
                 [x - w, -FOOT],

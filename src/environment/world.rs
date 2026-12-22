@@ -2,7 +2,7 @@
 //! snap turns and Face me carry it round and lean it. Its static geometry is
 //! built once on the compositor, shared by both eyes and by screenshot
 //! cameras.
-use crate::avatar::figure::Rest;
+use crate::avatar::figure::{Arms, Rest};
 use crate::vulkan::{Geometry, Gpu, Vertex};
 use anyhow::Result;
 use std::{

@@ -7,15 +7,26 @@ use crate::{
 
 const CINEMA: Rest = Rest {
     cushion: 0.86,
-    hips: 0.02,
+    back: 0.13,
+    lean: 0.09,
+    front: 0.22,
     feet: 1.5,
     lying: false,
+    arms: Some(Arms {
+        apart: 0.27,
+        wide: 0.12,
+        top: 0.735,
+        front: 0.22,
+    }),
 };
 const LOUNGER: Rest = Rest {
     cushion: 0.48,
-    hips: 0.4,
+    back: 0.1,
+    lean: 0.54,
+    front: 1.3,
     feet: 0.48,
     lying: true,
+    arms: None,
 };
 /// The Tworpian as an avatar of somebody's own.
 pub fn fox() -> Avatar {
@@ -88,6 +99,7 @@ fn walker() -> Figure {
         capsules: vec![],
         face: Default::default(),
         seat: 0.09,
+        back: 0.09,
         grips: [None; 2],
     };
     Figure::new(rig, 1)
@@ -186,19 +198,19 @@ fn who_stops_stands() {
 fn sitting_down_takes_a_moment() {
     let mut f = walker();
     walk(&mut f, [0.; 3], [0.; 3], 90., 1.);
-    let hips = f.rig.hips.unwrap();
-    let mut was = f.posed.at[hips];
+    let knee = f.rig.legs[0].as_ref().unwrap().lower;
+    let mut was = f.posed.at[knee];
     let first = was;
     for _ in 0..90 {
         f.step(&now(Stance::Seated(CINEMA)), 1. / 90.);
-        let at = f.posed.at[hips];
+        let at = f.posed.at[knee];
         assert!(turn::length(turn::sub(at, was)) < 0.05, "{was:?} to {at:?}");
         was = at
     }
     assert!(turn::length(turn::sub(was, first)) > 0.1);
     let mut sat = walker();
     sat.step(&now(Stance::Seated(CINEMA)), 1. / 90.);
-    assert!(turn::length(turn::sub(was, sat.posed.at[hips])) < 1e-4)
+    assert!(turn::length(turn::sub(was, sat.posed.at[knee])) < 1e-4)
 }
 /// A walk with all there is to one, which web/src/avatar/figure.test.ts takes
 /// too. Set VERON_WALK to write down anew how it goes.
@@ -275,6 +287,10 @@ fn look_at_a_walk() -> Result<()> {
         Some(at) => Arc::new(Avatar::open("", Path::new(&at))?),
         None => Avatar::tworpian(),
     };
+    let mut worn = avatar.folder.outfit();
+    if let Ok(outfit) = std::env::var("VERON_OUTFIT") {
+        worn = avatar.folder.change(&worn, Some(&outfit))
+    }
     let size = [300, 420];
     let mut viewport = Viewport::new(&Raster::new(&gpu, size)?)?;
     let floor = Stance::Standing { floor: 1.5 };
@@ -288,8 +304,7 @@ fn look_at_a_walk() -> Result<()> {
         ("starts", [0., 0., -1.7], 1.9),
     ];
     for (name, speed, yaw) in ways {
-        let first = avatar.folder.outfit();
-        let mut dressed = Dressed::new(&gpu, &avatar, &first, 7, &Default::default())?;
+        let mut dressed = Dressed::new(&gpu, &avatar, &worn, 7, &Default::default())?;
         let from = if name == "starts" { 0 } else { 220 };
         for n in 0..from + 96 {
             let t = (n as f32 - 30.).max(0.) / 90.;
@@ -453,6 +468,104 @@ fn look_at_one() -> Result<()> {
                 p[3] = 255
             }
             crate::scene::tests::save(&dir.join(format!("{name}-{side}.png")), size, &pixels)?
+        }
+    }
+    Ok(())
+}
+/// Someone in each kind of seat there is, from before them, from the side and
+/// from above: as they should sit, with their head higher than that, and
+/// leaning. Set VERON_AVATAR and VERON_SCENE_DIR as above, and VERON_OUTFIT
+/// to what they have on.
+#[test]
+#[ignore = "requires Vulkan"]
+fn look_at_who_sits() -> Result<()> {
+    use crate::{
+        environment::{Clock, Film, Hall, Room, World},
+        scene::{
+            draw,
+            tests::{eye, save, world},
+        },
+        ui::Desktop,
+    };
+    let Some(dir) = std::env::var_os("VERON_SCENE_DIR").map(std::path::PathBuf::from) else {
+        return Ok(());
+    };
+    let gpu = Gpu::new()?;
+    let avatar = match std::env::var_os("VERON_AVATAR") {
+        Some(at) => Arc::new(Avatar::open("", Path::new(&at))?),
+        None => Avatar::tworpian(),
+    };
+    let folder = &avatar.folder;
+    let mut worn = folder.outfit();
+    if let Ok(outfit) = std::env::var("VERON_OUTFIT") {
+        worn = folder.change(&worn, Some(&outfit))
+    }
+    let size = [560, 560];
+    let mut viewport = Viewport::new(&Raster::new(&gpu, size)?)?;
+    let mut film = Film::new(&gpu)?;
+    film.texture.wait()?;
+    for (place, seats) in [
+        (World::Cinema, &[("chair", 0), ("home", usize::MAX)][..]),
+        (World::Penthouse, &[("deck", 1), ("sofa", 4), ("bed", 7)]),
+        (World::Lake, &[("lake", 1)]),
+    ] {
+        let mut hall = Hall::new(&gpu, place)?;
+        let plan = place.plan();
+        for &(name, seat) in seats {
+            let seat = if seat == usize::MAX { plan.home } else { seat };
+            let mut sky = Clock::default().sky(&Desktop::default(), false);
+            sky.shade = 1.;
+            sky.room = Some(Room {
+                world: place,
+                part: plan.seats[seat].part,
+                time: 0.,
+                amount: 1.,
+                frame: sky.frame,
+                blink: 0.,
+            });
+            let own = Pose(sky.frame).then(place.seat_frame(seat));
+            let mut scene = world(sky, &film.image(), vec![]);
+            scene.room = Some(hall.whole(&scene.sky, &film, None, false)?);
+            let rest = plan.seats[seat].rest;
+            let level = plan.parts[plan.seats[seat].part].level;
+            // Whoever lies flat looks up at the screen there.
+            let ahead = if level { 1.3 } else { 0.1 };
+            for (pose, head) in [
+                ("rest", Pose::aimed([0.; 3], 0., ahead)),
+                ("high", Pose::aimed([0., 0.14, 0.], 0., ahead)),
+                ("lean", Pose::aimed([0.12, -0.05, -0.2], 0.5, -0.3)),
+            ] {
+                let mut dressed = Dressed::new(&gpu, &avatar, &worn, 7, &Default::default())?;
+                let now = Now {
+                    head,
+                    ..now(Stance::Seated(rest))
+                };
+                for _ in 0..200 {
+                    dressed.figure.step(&now, 1. / 90.)
+                }
+                scene.people = vec![Person {
+                    worn: dressed.frame()?,
+                    pose: own,
+                }];
+                for (from, at, yaw, pitch) in [
+                    ("front", [0.35, 0.35, -1.75], 0.2, -0.38),
+                    ("side", [1.75, 0.1, -0.35], -1.57, -0.22),
+                    ("above", [0., 1.15, -0.95], 0., -1.05),
+                ] {
+                    let turned = if from == "side" {
+                        yaw
+                    } else {
+                        std::f32::consts::PI + yaw
+                    };
+                    let view = View {
+                        pose: Pose(own).then(eye(at, turned, pitch)),
+                        fov: [-0.55, 0.55, 0.55, -0.55],
+                    };
+                    draw(&mut viewport, &view, &scene, 0., &[], &[])?;
+                    let file = format!("{name}-{pose}-{from}.png");
+                    save(&dir.join(file), size, &viewport.texture.pixels()?)?
+                }
+            }
         }
     }
     Ok(())

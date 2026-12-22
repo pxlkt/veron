@@ -46,8 +46,9 @@ export interface Rig {
   chains: Chain[];
   capsules: Round[];
   face: Face;
-  /** How thick they are to sit on. */
+  /** How thick they are to sit on, and to lie on. */
   seat: number;
+  back: number;
   /** How the fingers of each hand hold something they have on. */
   grips: [number[] | null, number[] | null];
 }
@@ -81,6 +82,10 @@ export interface Chain {
   drag: number;
   gravity: number;
   limit: number;
+  /** Bones it turns with, and how much. What does is cloth round them, and they
+   *  push it this way: never aside, or it would fall between two legs. */
+  follows: [number, number][];
+  out: Point | null;
 }
 interface Link {
   bone: number;
@@ -88,6 +93,8 @@ interface Link {
   reach: Point;
   /** How near to each capsule its end comes. */
   clear: number[];
+  /** How thick what hangs on it is. */
+  thick: number;
 }
 export interface Round {
   bone: number;
@@ -174,9 +181,10 @@ export function rigOf(folder: Folder, models: Map<string, Model>, worn: string[]
     ...items.flatMap((i) => i.shape).map(round(true)),
   ];
   const under = capsules.find((c) => c.bone === hips);
-  const seat = under
-    ? bones[under.bone]!.at[1] - (Math.min(under.from[1], under.to[1]) - under.radius)
-    : SEAT;
+  const thick = (i: 1 | 2) =>
+    under
+      ? bones[under.bone]!.at[i] - (Math.min(under.from[i], under.to[i]) - under.radius)
+      : SEAT;
   const shift = (c: Change): Shift => shiftOf(c, bodies, get);
   const { mouth, blink, expressions } = folder.face;
   const springs = [...folder.springs, ...items.flatMap((i) => i.springs)];
@@ -185,6 +193,12 @@ export function rigOf(folder: Folder, models: Map<string, Model>, worn: string[]
     const [upper, lower, foot] = [maybe(l.upper_leg), maybe(l.lower_leg), maybe(l.foot)];
     return upper === null || lower === null || foot === null ? null : { upper, lower, foot };
   };
+  const arms: [Arm | null, Arm | null] = [arm(s.left), arm(s.right)];
+  // Things worn over each other can hang from the same bones: the first counts.
+  const roots = new Set<string>();
+  const chains = springs
+    .filter(({ bones: [root] }) => !roots.has(root!) && roots.add(root!))
+    .map((s) => chainOf(s, bones, get, capsules, arms));
   let top = folder.eyes[1];
   for (const { corners } of bodies[0]!.model.parts)
     for (let i = 1; i < corners.length; i += CORNER) top = Math.max(top, corners[i]!);
@@ -198,10 +212,10 @@ export function rigOf(folder: Folder, models: Map<string, Model>, worn: string[]
     hips,
     chest,
     sight: s.eyes.map(get),
-    arms: [arm(s.left), arm(s.right)],
+    arms,
     legs: [leg(s.left), leg(s.right)],
     tail: s.tail.map(get),
-    chains: springs.map((s) => chainOf(s, bones, get, capsules)),
+    chains,
     capsules,
     face: {
       mouth: [mouth.open, mouth.wide, mouth.round].map(shift),
@@ -213,7 +227,8 @@ export function rigOf(folder: Folder, models: Map<string, Model>, worn: string[]
         }),
       ),
     },
-    seat,
+    seat: thick(1),
+    back: thick(2),
     grips: [
       items.findLast((i) => i.grip.left)?.grip.left ?? null,
       items.findLast((i) => i.grip.right)?.grip.right ?? null,
@@ -265,11 +280,16 @@ function chainOf(
   rig: Bone[],
   get: (name: string) => number,
   capsules: Round[],
+  arms: [Arm | null, Arm | null],
 ): Chain {
   const bones = s.bones.map(get);
   const last = bones.length - 1;
   const hung = rig[bones[0] ?? -1]?.above;
   if (hung == null) throw new Error(`spring ${s.name} hangs from nothing`);
+  const follows = Object.entries(s.follows).map(([n, by]): [number, number] => [get(n), by]);
+  // Hands lie on a skirt, and do not push it aside.
+  const passes = (b: number) =>
+    follows.length > 0 && arms.some((a) => a && [a.upper, a.lower, a.hand].includes(b));
   const [root, tip] = typeof s.radius === "number" ? [s.radius, s.radius] : s.radius;
   const links = bones.map((bone, i): Link => {
     const at = rig[bone]!.at;
@@ -280,13 +300,16 @@ function chainOf(
     const thick = root + (tip - root) * ((i + 1) / bones.length);
     const end = add(at, reach, 1);
     const clear = capsules.map((c) => {
+      if (passes(c.bone)) return 0;
       const apart = length(sub(end, nearest(end, c.from, c.to)));
       return c.firm ? c.radius + thick : Math.min(c.radius + thick, apart * 0.98);
     });
-    return { bone, reach, clear };
+    return { bone, reach, clear, thick };
   });
   const { stiffness, drag, gravity } = s;
-  return { links, stiffness, drag, gravity, limit: toRadians(s.limit) };
+  const [x, , z] = sub(rig[bones[0]!]!.at, rig[hung]!.at);
+  const out = follows.length ? unit([x, 0, z]) : null;
+  return { links, stiffness, drag, gravity, limit: toRadians(s.limit), follows, out };
 }
 function shiftOf(c: Change, bodies: Worn[], get: (name: string) => number): Shift {
   const morphs = Object.entries(c.morphs).flatMap(([name, by]) =>

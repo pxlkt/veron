@@ -70,9 +70,17 @@ pub(super) fn plan() -> Plan {
                 eye: [x, floor + EYES, z],
                 rest: Rest {
                     cushion: 0.86,
-                    hips: 0.02,
+                    back: 0.13,
+                    lean: 0.09,
+                    front: 0.22,
                     feet: EYES,
                     lying: false,
+                    arms: Some(Arms {
+                        apart: ARM[0] - ARM[1] / 2.,
+                        wide: ARM[1],
+                        top: 0.735,
+                        front: 0.22,
+                    }),
                 },
                 shape: footprint().map(|[a, b]| [x + a, z + BEHIND + b]).collect(),
             }

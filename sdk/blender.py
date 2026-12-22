@@ -16,7 +16,11 @@ The recipe says where things come from, by paths from where it is:
             "Body": {
               "set": {"Claws": 1},    shape keys that are part of the design
               "without": ["Lens"],    materials to leave out
-              "drape": 0.13           for a skirt: how thick a thigh is before its bone
+              "skirt": {"name": "Skirt", "from": 0.8},   it hangs from here down, on
+                                      bones of its own. Objects can share one by its name
+              "fbx": "shorts.fbx",    it is in another file
+              "thin": 0.004,          for what is under something else: how much thinner,
+              "below": 0.8            and how high it goes
             }
           }
         }
@@ -24,7 +28,8 @@ The recipe says where things come from, by paths from where it is:
       "pictures": {"body.jpg": {"from": "textures/body.png", "size": 1024, "quality": 90}}
     }
 
-Shape keys and bones that avatar.json does not name are left out: what such a
+Bones for a skirt, and the springs that move them, are made here. Shape keys and
+bones that avatar.json does not name are left out: what such a
 bone moved goes to the nearest one above it that is kept. The body's capsules
 and the eyes are measured where avatar.json does not give them.
 """
@@ -97,38 +102,67 @@ def evaluated(obj, corners):
     return upright(at), upright(normals / np.linalg.norm(normals, axis=1, keepdims=True))
 
 
-def smooth(v, low, high):
-    v = np.clip((v - low) / (high - low), 0, 1)
-    return v * v * (3 - 2 * v)
+class Skirt:
+    """Bones all round a skirt, that it hangs from. The first object that has
+    one is measured, and what goes over it can share it."""
+    AROUND, LINKS = 16, 3
+
+    def __init__(self, name, at, top, armature, skeleton):
+        self.name, self.top, self.hips = name, top, skeleton["hips"]
+        self.low = at[:, 1].min()
+        near = at[np.abs(at[:, 1] - top) < 0.04]
+        self.middle = (near[:, 2].min() + near[:, 2].max()) / 2
+        angles = np.arange(self.AROUND) * 2 * np.pi / self.AROUND
+        m = np.array(armature.matrix_world)
+        self.bones, self.springs = [], []
+        limbs = [skeleton[s]["upper_leg"] for s in ("left", "right")]
+        where = [upright(m[:3, :3] @ np.array(armature.pose.bones[b].head) + m[:3, 3])[0]
+                 for b in limbs]
+        for i, angle in enumerate(angles):
+            ends = np.array([self.edge(at, y, angle) for y in (top, self.low)])
+            names = [f"{name} {i + 1}.{k + 1}" for k in range(self.LINKS)]
+            for k, bone in enumerate(names):
+                at_bone = ends[0] + (ends[1] - ends[0]) * k / self.LINKS
+                self.bones.append((bone, names[k - 1] if k else self.hips, at_bone))
+            # Its front goes where the thighs do, and its back stays behind.
+            along = np.clip(0.5 + np.cos(angle), 0, 1)
+            aside = np.clip(0.5 + np.sin(angle) * np.sign(where[0]) * 1.5, 0, 1)
+            shares = [along * aside, along * (1 - aside)]
+            self.springs.append({
+                "name": name, "bones": names,
+                "end": round(float(np.linalg.norm(ends[1] - ends[0])) / self.LINKS, 4),
+                "stiffness": 0.3, "drag": 0.6, "gravity": 0.35, "radius": [0.035, 0.055], "limit": 70,
+                "follows": {b: round(float(s), 3) for b, s in zip(limbs, shares) if s > 0.01}})
+
+    def edge(self, at, y, angle):
+        """How far out it is at one height, on one side."""
+        near = at[np.abs(at[:, 1] - y) < 0.05]
+        round_ = np.arctan2(near[:, 0], near[:, 2] - self.middle)
+        apart = np.abs((round_ - angle + np.pi) % (2 * np.pi) - np.pi)
+        out = np.hypot(near[:, 0], near[:, 2] - self.middle)
+        far = np.percentile(out[apart <= max(apart.min() + 0.05, np.pi / self.AROUND)], 80)
+        return np.array([np.sin(angle) * far, y, self.middle + np.cos(angle) * far])
+
+    def hang(self, at, weights, where):
+        """Weights for what is below its top."""
+        turn = np.arctan2(at[:, 0], at[:, 2] - self.middle) / (2 * np.pi) * self.AROUND
+        side = np.floor(turn).astype(int)
+        down = np.clip((self.top - at[:, 1]) / (self.top - self.low), 0, 1) * self.LINKS
+        # Above the middle of the first bones, it goes over to what holds it.
+        share = np.clip(down * 2, 0, 1)
+        link = np.clip(np.floor(down - 0.5), 0, self.LINKS - 1).astype(int)
+        after = np.where(link < self.LINKS - 1, np.clip(down - 0.5 - link, 0, 1), 0)
+        out = weights / np.maximum(weights.sum(axis=1, keepdims=True), 1e-9) * (1 - share)[:, None]
+        each = np.arange(len(at))
+        for s, of_side in ((side, 1 - (turn - side)), (side + 1, turn - side)):
+            for k, of_link in ((link, 1 - after), (np.minimum(link + 1, self.LINKS - 1), after)):
+                first = where[self.bones[0][0]]
+                bone = first + s % self.AROUND * self.LINKS + k
+                np.add.at(out, (each, bone), share * of_side * of_link)
+        return out
 
 
-def drape(at, weights, where, armature, skeleton, thick):
-    """Have the front of a skirt follow both legs, so that it lies across a lap
-    instead of falling between the thighs."""
-    m = np.array(armature.matrix_world)
-    left, right = (skeleton[s]["upper_leg"] for s in ("left", "right"))
-    hip = upright(m[:3, :3] @ np.array(armature.pose.bones[left].head) + m[:3, 3])
-    # A leg at rest goes straight down.
-    deep, out = hip[1] - at[:, 1], at[:, 2] - hip[2]
-    # What stands out before a thigh would point up once its leg does. It
-    # follows by as much as leaves it just over the thigh, seated.
-    over = thick + 0.015 + 0.15 * np.maximum(out - thick, 0)
-    lies = np.where(out > over, (over + deep) / np.maximum(out + deep, 1e-6), 1)
-    legs = smooth(deep, -0.05, 0.06) * np.clip(lies, 0, 1)
-    wide = abs(hip[0])
-    side = smooth(at[:, 0] * np.sign(hip[0]), -wide * 0.8, wide * 0.8)
-    before = np.zeros_like(weights)
-    before[:, where[skeleton["hips"]]] = 1 - legs
-    before[:, where[left]] = legs * side
-    before[:, where[right]] = legs * (1 - side)
-    # Towards its sides, and above the hips, it becomes what it was.
-    share = smooth(out, 0.05, 0.12) * smooth(deep, -0.08, -0.02)
-    share = (share * (1 - smooth(np.abs(at[:, 0]), wide * 0.6, wide * 1.2)))[:, None]
-    was = weights / np.maximum(weights.sum(axis=1, keepdims=True), 1e-9)
-    return was * (1 - share) + before * share
-
-
-def read(name, how, armature, keep, morphs, skeleton):
+def read(name, how, armature, keep, morphs, skeleton, skirts):
     """One object's triangles, by material."""
     obj = bpy.data.objects.get(name) or sys.exit(f"there is no object {name!r}")
     obj.hide_set(False)
@@ -176,8 +210,15 @@ def read(name, how, armature, keep, morphs, skeleton):
         a, b, c = (at[vertex[triangles[:, i]]] for i in range(3))
         return np.linalg.norm(np.cross(b - a, c - a), axis=1)
     seen = np.max([area(at), *(area(s[0]) for s in shapes.values())], axis=0) > 1e-9
+    seen &= (at[vertex[triangles], 1] < how.get("below", np.inf)).all(axis=1)
 
     # Weights, of kept bones alone.
+    if "skirt" in how and how["skirt"]["name"] not in skirts:
+        skirt = how["skirt"]
+        skirts[skirt["name"]] = Skirt(skirt["name"], at, skirt["from"], armature, skeleton)
+    if "skirt" in how:
+        # Several objects of one model can hang from the same.
+        keep += [b for b, _, _ in skirts[how["skirt"]["name"]].bones if b not in keep]
     weights = np.zeros((len(at), max(len(keep), INFLUENCES)))
     where = {b: i for i, b in enumerate(keep)}
     if obj.parent_type == "BONE":
@@ -192,8 +233,11 @@ def read(name, how, armature, keep, morphs, skeleton):
     bare = np.flatnonzero(weights.sum(axis=1) <= 0)
     if len(bare):
         sys.exit(f"{name}: {len(bare)} vertices follow no bone")
-    if "drape" in how:
-        weights = drape(at, weights, where, armature, skeleton, how["drape"])
+    if "skirt" in how:
+        weights = skirts[how["skirt"]["name"]].hang(at, weights, where)
+    if "thin" in how:
+        ways = np.stack([np.bincount(vertex, normals[:, k], len(at)) for k in range(3)], axis=1)
+        at = at - ways / np.maximum(np.linalg.norm(ways, axis=1, keepdims=True), 1e-9) * how["thin"]
     joints = np.argsort(-weights, axis=1)[:, :INFLUENCES]
     weights = np.take_along_axis(weights, joints, axis=1)
     weights /= weights.sum(axis=1, keepdims=True)
@@ -201,7 +245,8 @@ def read(name, how, armature, keep, morphs, skeleton):
     left_out = set(how.get("without", []))
     out = []
     for slot, material in enumerate(mesh.materials):
-        if material.name in left_out:
+        called = material.get("called", material.name)
+        if called in left_out:
             continue
         mine = triangles[(materials == slot) & seen]
         if not len(mine):
@@ -214,7 +259,7 @@ def read(name, how, armature, keep, morphs, skeleton):
         first = used[first]
         v = vertex[first]
         out.append({
-            "material": material.name, "indices": index.ravel(),
+            "material": called, "indices": index.ravel(),
             "at": at[v], "normals": normals[first], "uv": uv[first],
             "joints": joints[v], "weights": weights[v],
             "morphs": {m: (s[0][v] - at[v], s[1][first] - normals[first])
@@ -397,7 +442,7 @@ def measure(avatar, parts, bones):
 
 # ---- The whole ----
 
-def model(path, how, here, keep, morphs, skeleton):
+def model(path, how, here, keep, morphs, skeleton, skirts):
     if "fbx" in how:
         bpy.ops.wm.read_factory_settings(use_empty=True)
         bpy.ops.import_scene.fbx(filepath=str((here / how["fbx"]).resolve()))
@@ -418,13 +463,28 @@ def model(path, how, here, keep, morphs, skeleton):
         b.matrix_basis.identity()
         b.scale = (how.get("scale", {}).get(b.name, 1),) * 3
     bpy.context.view_layer.update()
+    for h in how["objects"].values():
+        if "fbx" in h:
+            there = set(bpy.data.materials)
+            bpy.ops.import_scene.fbx(filepath=str((here / h["fbx"]).resolve()))
+            for m in set(bpy.data.materials) - there:
+                # Blender numbers what has the same name as another.
+                same = m.name.rpartition(".")[0]
+                if same in {t.name for t in there}:
+                    m["called"] = same
     kept = [b.name for b in armature.data.bones if b.name in keep]
     parts = together([p for name, h in how["objects"].items()
-                      for p in read(name, h, armature, kept, morphs, skeleton)])
+                      for p in read(name, h, armature, kept, morphs, skeleton, skirts)])
+    hung = {h["skirt"]["name"]: skirts[h["skirt"]["name"]]
+            for h in how["objects"].values() if "skirt" in h}
+    made = {b[0]: b for skirt in hung.values() for b in skirt.bones}
     # Bones that hold nothing and lead to nothing kept are not needed here.
     held = {kept[j] for p in parts for j, w in zip(p["joints"].ravel(), p["weights"].ravel()) if w > 0}
     need = set()
     for name in held | (set(kept) if how.get("skeleton") else set()):
+        while name in made:
+            need |= {name}
+            name = made[name][1]
         while name:
             need.add(name)
             above = armature.data.bones[name].parent
@@ -432,14 +492,17 @@ def model(path, how, here, keep, morphs, skeleton):
                 a.name in kept for a in [above, *above.parent_recursive]) else None
     bones = []
     m = armature.matrix_world
-    for name in (n for n in kept if n in need):
+    for name in (n for n in kept if n in need | made.keys()):
+        if name in made:
+            bones.append(made[name])
+            continue
         above = [a.name for a in armature.data.bones[name].parent_recursive if a.name in need]
         bones.append((name, above[0] if above else None, upright(m @ armature.pose.bones[name].head)))
     index = {kept.index(name): i for i, (name, _, _) in enumerate(bones)}
     for p in parts:
         p["joints"] = np.vectorize(lambda j: index.get(j, 0))(p["joints"])
     write(path, parts, bones)
-    return parts, bones
+    return parts, bones, [s for skirt in hung.values() for s in skirt.springs]
 
 
 def picture(path, how, here):
@@ -461,10 +524,14 @@ def main():
     out = Path(recipe["out"]).expanduser()
     out.mkdir(parents=True, exist_ok=True)
     morphs, keep = wanted(avatar)
+    skirts = {}
     for name, how in recipe["models"].items():
         body = name == avatar["model"]
-        parts, bones = model(out / name, how | {"skeleton": body}, here, keep, morphs,
-                             avatar["skeleton"])
+        parts, bones, springs = model(out / name, how | {"skeleton": body}, here, keep, morphs,
+                                      avatar["skeleton"], skirts)
+        for part in [avatar, *avatar.get("wardrobe", [])]:
+            if springs and part.get("model") == name:
+                part["springs"] = part.get("springs", []) + springs
         if body:
             missing = keep & names(avatar["skeleton"]) - {b for b, _, _ in bones}
             if missing:

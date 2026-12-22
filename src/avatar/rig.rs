@@ -31,8 +31,9 @@ pub struct Rig {
     pub chains: Vec<Chain>,
     pub capsules: Vec<Round>,
     pub face: Face,
-    /// How thick they are to sit on.
+    /// How thick they are to sit on, and to lie on.
     pub seat: f32,
+    pub back: f32,
     /// How the fingers of each hand hold something they have on.
     pub grips: [Option<[f32; 5]>; 2],
 }
@@ -66,6 +67,10 @@ pub struct Chain {
     pub drag: f32,
     pub gravity: f32,
     pub limit: f32,
+    /// Bones it turns with, and how much. What does is cloth round them, and
+    /// they push it this way: never aside, or it would fall between two legs.
+    pub follows: Vec<(usize, f32)>,
+    pub out: Option<Point>,
 }
 pub struct Link {
     pub bone: usize,
@@ -75,6 +80,8 @@ pub struct Link {
     /// so that nothing is pushed away from where it was made to be, unless the
     /// capsule is firm.
     pub clear: Vec<f32>,
+    /// How thick what hangs on it is.
+    pub thick: f32,
 }
 pub struct Round {
     pub bone: usize,
@@ -202,19 +209,29 @@ impl Rig {
             .collect::<Result<_>>()
             .context("shape")?;
         let round = |b: usize| capsules.iter().find(|c| c.bone == b);
-        let seat = hips.and_then(round).map_or(SEAT, |c| {
-            // Its underside, below where the bone is.
-            rig[c.bone].at[1] - (c.from[1].min(c.to[1]) - c.radius)
+        // Its underside, below where the bone is, and its back.
+        let [seat, back] = [1, 2].map(|i| {
+            hips.and_then(round).map_or(SEAT, |c| {
+                rig[c.bone].at[i] - (c.from[i].min(c.to[i]) - c.radius)
+            })
         });
         let springs = folder
             .springs
             .iter()
             .chain(items.iter().flat_map(|i| &i.springs));
-        let chains = springs
-            .map(|s| {
-                chain(s, &rig, &names, &capsules).with_context(|| format!("spring {:?}", s.name))
-            })
-            .collect::<Result<_>>()?;
+        let sides = [&s.left, &s.right];
+        let [left, right] = sides.map(|l| arm(l, &rig, &names));
+        let arms = [left?, right?];
+        let mut chains: Vec<Chain> = vec![];
+        for s in springs {
+            let chain = chain(s, &rig, &names, &capsules, &arms)
+                .with_context(|| format!("spring {:?}", s.name))?;
+            // Things worn over each other can hang from the same bones.
+            let shares = |c: &Chain| c.links[0].bone == chain.links[0].bone;
+            if !chains.iter().any(shares) {
+                chains.push(chain)
+            }
+        }
         let shift = |c: &Change| shift(&c.morphs, &c.turns, &bodies, &names).context("face");
         let f = &folder.face;
         let expressions = f.expressions.iter().map(|e| {
@@ -234,9 +251,6 @@ impl Rig {
             blink: [shift(&f.blink.left)?, shift(&f.blink.right)?],
             expressions: expressions.collect::<Result<_>>()?,
         };
-        let sides = [&s.left, &s.right];
-        let [left, right] = sides.map(|l| arm(l, &rig, &names));
-        let arms = [left?, right?];
         let [left, right] = sides.map(|l| leg(l, &names));
         let corners = bodies[0].model.parts.iter().flat_map(|p| &p.corners);
         let top = corners.fold(folder.eyes[1], |top, c| top.max(c[1])) - folder.eyes[1];
@@ -257,6 +271,7 @@ impl Rig {
             capsules,
             face,
             seat,
+            back,
             grips: [
                 items.iter().rev().find_map(|i| i.grip.left),
                 items.iter().rev().find_map(|i| i.grip.right),
@@ -333,8 +348,21 @@ fn arm(l: &Limbs, rig: &[Bone], names: &Names) -> Result<Option<Arm>> {
         palm: frame(along, palm),
     }))
 }
-fn chain(s: &Spring, rig: &[Bone], names: &Names, capsules: &[Round]) -> Result<Chain> {
+fn chain(
+    s: &Spring,
+    rig: &[Bone],
+    names: &Names,
+    capsules: &[Round],
+    arms: &[Option<Arm>; 2],
+) -> Result<Chain> {
     let bones = names.all(&s.bones)?;
+    let follows = s.follows.iter().map(|(n, &by)| Ok((names.get(n)?, by)));
+    let follows: Vec<_> = follows.collect::<Result<_>>()?;
+    // Hands lie on a skirt, and do not push it aside.
+    let passes = |b: usize| {
+        let mut arms = arms.iter().flatten();
+        !follows.is_empty() && arms.any(|a| [a.upper, a.lower, a.hand].contains(&b))
+    };
     for pair in bones.windows(2) {
         let mut above = rig[pair[1]].above;
         while above.is_some_and(|a| a != pair[0]) {
@@ -369,7 +397,9 @@ fn chain(s: &Spring, rig: &[Bone], names: &Names, capsules: &[Round]) -> Result<
         let clear = capsules.iter().map(|c| {
             let apart = length(sub(tip, nearest(tip, c.from, c.to)));
             let whole = c.radius + thick(i);
-            if c.firm {
+            if passes(c.bone) {
+                0.
+            } else if c.firm {
                 whole
             } else {
                 whole.min(apart * 0.98)
@@ -380,6 +410,7 @@ fn chain(s: &Spring, rig: &[Bone], names: &Names, capsules: &[Round]) -> Result<
             bone: bones[i],
             reach: reach(i),
             clear: clear.collect(),
+            thick: thick(i),
         })
     });
     Ok(Chain {
@@ -388,6 +419,12 @@ fn chain(s: &Spring, rig: &[Bone], names: &Names, capsules: &[Round]) -> Result<
         drag: s.drag,
         gravity: s.gravity,
         limit: s.limit.to_radians(),
+        out: (!follows.is_empty()).then(|| {
+            let above = rig[bones[0]].above.unwrap_or(bones[0]);
+            let [x, _, z] = sub(rig[bones[0]].at, rig[above].at);
+            unit([x, 0., z])
+        }),
+        follows,
     })
 }
 fn shift(

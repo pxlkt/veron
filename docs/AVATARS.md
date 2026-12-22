@@ -152,6 +152,10 @@ become these.
 | `gravity` | 0 keeps its shape, 1 hangs down |
 | `radius` | how thick it is, or `[root, tip]` |
 | `limit` | how far each bone turns at most, in degrees |
+| `follows` | bones that it turns with, and how much, 0 to 1: `{ "Leg.L": 0.5, "Leg.R": 0.5 }` for the front of a skirt. Arms do not push it |
+
+Things worn together can have springs for the same bones, as an apron and the
+dress under it. The first counts.
 
 ### shape
 
@@ -200,13 +204,15 @@ blender -b --factory-startup --python-exit-code 1 --python sdk/blender.py -- rec
 ```
 
 The recipe is explained at the top of the script: which objects make which
-model, shape keys that are part of the design, how a skirt goes round the
-thighs (`drape`), and pictures with the size they should have. Beside it is an `avatar.json` to start from, without `shape`. The
-script then
+model, shape keys that are part of the design, what is a skirt, and pictures with
+the size they should have. Beside it is an `avatar.json` to start from, without
+`shape`. The script then
 
 - leaves out every shape key and bone that `avatar.json` does not name, and
   gives what such a bone moved to the nearest one above it that is kept,
 - measures the capsules,
+- gives a `skirt` bones all round and a spring for each, so that it lies across a
+  lap and swings,
 - stops at the first thing that does not fit, and says what.
 
 To bring over a VRChat avatar, open its FBX in Blender and save that. Then, or

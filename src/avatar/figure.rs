@@ -29,14 +29,63 @@ pub enum Stance {
 }
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize)]
 pub struct Rest {
-    /// How far down the cushion is.
+    /// How far down the cushion is, how far behind the eyes the back of the
+    /// seat rises from it, and how far that leans back, from upright.
     pub cushion: f32,
-    /// How far ahead the hips are when they sit as they should.
-    pub hips: f32,
+    pub back: f32,
+    pub lean: f32,
+    /// How far ahead the cushion ends.
+    pub front: f32,
     /// How far down the floor is, or what the legs lie on.
     pub feet: f32,
     /// The legs lie along it.
     pub lying: bool,
+    pub arms: Option<Arms>,
+}
+/// What the arms of someone who sits lie on.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize)]
+pub struct Arms {
+    /// How far to either side they begin, and how wide they are.
+    pub apart: f32,
+    pub wide: f32,
+    /// How far down their top is, and how far ahead they end.
+    pub top: f32,
+    pub front: f32,
+}
+impl Rest {
+    /// Ahead and up along the back of the seat, and away from it.
+    fn back(&self) -> [Point; 2] {
+        let (s, c) = self.lean.sin_cos();
+        [[0., c, -s], [0., s, c]]
+    }
+    /// Where the back of the seat and the cushion meet.
+    fn corner(&self) -> Point {
+        [0., -self.cushion, -self.back]
+    }
+    /// What is this thick and swings is on the seat rather than in it.
+    fn keep(&self, at: Point, thick: f32) -> Point {
+        let mut at = at;
+        let [_, off] = self.back();
+        let into = thick - dot(sub(at, self.corner()), off);
+        if into > 0. && at[1] > -self.cushion - thick {
+            at = add(at, off, into)
+        }
+        // Past the front of the cushion there is room down to the floor.
+        let low = if at[2] < self.front || self.lying {
+            self.cushion
+        } else {
+            self.feet
+        };
+        at[1] = at[1].max(thick - low);
+        if let Some(arms) = self
+            .arms
+            .filter(|a| at[1] < thick - a.top && at[2] < a.front)
+        {
+            let most = (arms.apart - thick).max(0.);
+            at[0] = at[0].clamp(-most, most)
+        }
+        at
+    }
 }
 /// What is known of them now.
 #[derive(Clone, Copy, Debug)]
@@ -93,7 +142,7 @@ struct Face {
 const STRAIGHT: f32 = 0.995;
 /// People's eyes are about this high. Someone in a smaller body reaches less
 /// far with it.
-const TALL: f32 = 1.5;
+const TALL: f32 = crate::environment::walk::STANDS;
 /// A laser starts this far ahead of the wrist and above it.
 const WRIST: [f32; 2] = [0.12, 0.03];
 /// Where elbows point: out, down and back.
@@ -102,6 +151,12 @@ const ELBOW: Point = [0.35, -0.8, -0.45];
 const SHRUG: f32 = 0.14;
 /// Of the head's turning, the share that each of these has.
 const FOLLOW: [f32; 2] = [0.22, 0.55];
+/// A hand or a heel that lies on something is this far over it.
+const LIES: f32 = 0.035;
+/// Whoever leans back farther than this lies flat.
+const FLAT: f32 = 1.2;
+/// How far the fingers are curled of a hand that lies on something.
+const SPREAD: [f32; 5] = [0.1, 0.12, 0.12, 0.14, 0.18];
 /// How far a relaxed finger is curled.
 pub const RELAXED: [f32; 5] = [0.15, 0.2, 0.25, 0.3, 0.35];
 /// How far each bone of a finger turns when it is curled, and of a thumb.
@@ -118,9 +173,20 @@ const ARMS: f32 = 0.42;
 const RISE: f32 = 0.45;
 /// How long the legs would be of someone who has none, for how high the eyes are.
 const LEGS: f32 = 0.7;
-/// A tail behind someone who sits goes round to the side: at its root, and
-/// along the rest of it.
-const ASIDE: [f32; 2] = [1.3, 1.2];
+/// Someone who sits can lean this far ahead and to the side, and be this much
+/// shorter than their back is long.
+const BOWS: [f32; 2] = [0.9, 0.5];
+const SLUMPS: f32 = 0.88;
+/// How thick a shin is to the back.
+const SHIN: f32 = 0.05;
+/// A tail behind someone who sits goes round to the side: at its root, along
+/// the next few bones, and along the rest. Between the arms of a chair it has
+/// to come round to the front.
+const ASIDE: [f32; 3] = [1.25, 0.75, 0.55];
+const ROUND_FRONT: [f32; 3] = [1.35, 1.45, 0.3];
+const NARROW: f32 = 0.35;
+/// How far it points down.
+const DROOPS: f32 = 0.3;
 /// Springs are worked out this many times a second.
 const RATE: f32 = 120.;
 /// Swings a second, for a chain that is limp and for one that hardly gives.
@@ -234,13 +300,7 @@ impl Figure {
         let far = length(sub(goal.at[self.rig.head], before)) > JUMP;
         self.settle(now, since, self.fresh || far, &mut goal);
         // Nothing that swings goes through what they lie or stand on.
-        let ground = match now.stance {
-            Stance::Shown => f32::MIN,
-            Stance::Standing { floor } => -floor,
-            Stance::Seated(rest) if rest.lying => -rest.cushion,
-            Stance::Seated(rest) => -rest.feet,
-        };
-        self.swing(goal, ground, since, self.fresh || far);
+        self.swing(goal, now.stance, since, self.fresh || far);
         self.fresh = false
     }
     /// Nobody sits one moment and stands the next.
@@ -294,16 +354,9 @@ impl Figure {
         let small = (rig.eyes[1] / TALL).clamp(0.2, 1.);
         let base = rig.at(rig.head);
         let to_eyes = sub(rig.eyes, base);
-        // Whoever is shorter than the seat's eyes are high sits lower.
-        match now.stance {
-            Stance::Seated(rest) if let Some(hips) = rig.hips => {
-                let high = rig.eyes[1] - rig.at(hips)[1] + rig.seat;
-                eyes[1] -= (rest.cushion - high).max(0.)
-            }
-            Stance::Standing { floor } => {
-                eyes[1] = (eyes[1] + floor) * (rig.eyes[1] / TALL).min(1.) - floor
-            }
-            _ => {}
+        if let Stance::Standing { floor } = now.stance {
+            // Nobody is taller than they are.
+            eyes[1] = ((eyes[1] + floor) * rig.eyes[1] / TALL).min(rig.eyes[1]) - floor
         }
         let legs = rig.legs.iter().flatten();
         let legs =
@@ -318,7 +371,7 @@ impl Figure {
         }
         let stride = self.gait.now;
         eyes[1] += stride.up;
-        let head = sub(eyes, turn(look, to_eyes));
+        let mut head = sub(eyes, turn(look, to_eyes));
         // They face where the head does, seen from above. Of one that looks
         // straight up or down, its top says where.
         let (nose, top) = (turn(look, AHEAD), turn(look, UP));
@@ -344,7 +397,17 @@ impl Figure {
         let long = length(way);
         let hips = match now.stance {
             _ if rig.hips.is_none() => sub(head, turn(body, way)),
-            Stance::Seated(rest) => seat(head, long, rest, rig.seat),
+            Stance::Seated(rest) => {
+                // How far their head is from where it is as they lean back.
+                let leant = about([1., 0., 0.], -rest.lean);
+                let moved = add(head, turn(leant, to_eyes), 1.).map(|v| v * small);
+                let thigh = rig.legs.iter().flatten().next();
+                let thigh = thigh.map_or(0., |l| length(rig.way(l.upper, l.lower)));
+                let hips;
+                [hips, head] = seat(&rest, long, thigh, [rig.seat, rig.back], moved);
+                eyes = add(head, turn(look, to_eyes), 1.);
+                hips
+            }
             Stance::Standing { floor } => {
                 let under = sub(head, turn(body, way));
                 // Crouched as low as they go, they lean.
@@ -416,16 +479,40 @@ impl Figure {
                     let palm = frame(turn(turned, AHEAD), turn(turned, [-side, 0., 0.]));
                     (wrist, then(palm, back(arm.palm)))
                 });
-                // They hang, and swing against the legs.
-                let swing = (!seated).then_some([-side * stride.swing(), stride.much]);
-                reach(rig, arm, side, hand, [hips, line], swing, chest, goal, set);
-                self.curl(arm, rig.grips[i].unwrap_or(now.curls[i]), goal, set)
+                let idle = match now.stance {
+                    Stance::Seated(rest) if seated => Idle::Sits(rest, hips),
+                    _ => Idle::Hangs([-side * stride.swing(), stride.much]),
+                };
+                reach(rig, arm, side, hand, idle, chest, goal, set);
+                let lies = seated && hand.is_none();
+                let curls = if lies { SPREAD } else { now.curls[i] };
+                self.curl(arm, rig.grips[i].unwrap_or(curls), goal, set)
             }
         }
         self.stand(now.stance, still, long_legs, since, goal, set);
-        if seated {
-            self.tuck(goal, set)
+        if let Stance::Seated(rest) = now.stance
+            && seated
+        {
+            self.tuck(rest.arms.is_some_and(|a| a.apart < NARROW), goal, set)
         }
+        self.hang(goal, set)
+    }
+    /// The skirt goes with the legs.
+    fn hang(&self, goal: &mut Posed, set: &mut [bool]) {
+        for chain in self.rig.chains.iter().filter(|c| !c.follows.is_empty()) {
+            let bone = chain.links[0].bone;
+            let above = self.rig.bones[bone].above.unwrap_or(bone);
+            let mut all = 1. - chain.follows.iter().map(|f| f.1).sum::<f32>();
+            let mut by = goal.turns[above];
+            for &(leg, share) in &chain.follows {
+                all += share;
+                by = mix(by, goal.turns[leg], share / all.max(1e-6))
+            }
+            goal.at[bone] = goal.point(&self.rig, above, self.rig.at(bone));
+            goal.turns[bone] = by;
+            set[bone] = true
+        }
+        goal.follow(&self.rig, set)
     }
     fn curl(&self, arm: &Arm, curls: [f32; 5], goal: &mut Posed, set: &mut [bool]) {
         for (i, finger) in arm.fingers.iter().enumerate() {
@@ -463,15 +550,24 @@ impl Figure {
             let ankle = rig.at(leg.foot)[1];
             let (to, pole, sole) = match stance {
                 Stance::Seated(rest) => {
-                    let x = from[0] + side * 0.03;
+                    let x = from[0];
                     let ways = [rig.way(leg.upper, leg.lower), rig.way(leg.lower, leg.foot)];
                     let [thigh, shin] = ways.map(length);
                     let floor = ankle - rest.feet;
                     if rest.lying {
-                        let to = [x, floor, from[2] + (thigh + shin) * 0.97];
+                        // One knee is up a little more than the other.
+                        let bent = if i == 0 { 0.975 } else { 0.93 };
+                        let floor = SHIN - rest.feet;
+                        let down = (from[1] - floor).max(0.);
+                        let long = (thigh + shin) * bent;
+                        let to = [
+                            x,
+                            floor,
+                            from[2] + (long * long - down * down).max(0.).sqrt(),
+                        ];
                         (
                             to,
-                            [side * 0.12, 1., 0.1],
+                            [side * 0.05, 1., 0.1],
                             about([1., 0., 0.], -FRAC_PI_2 * 0.85),
                         )
                     } else {
@@ -479,7 +575,7 @@ impl Figure {
                         // the floor.
                         let y = floor.max(from[1] - shin * 0.96);
                         let to = [x, y, from[2] + thigh * 0.98];
-                        (to, [side * 0.1, 1., 0.6], NONE)
+                        (to, [side * 0.03, 1., 0.6], NONE)
                     }
                 }
                 Stance::Standing { floor } => {
@@ -502,7 +598,7 @@ impl Figure {
         goal.follow(rig, set)
     }
     /// A tail that would go through the back of the seat goes round to a side.
-    fn tuck(&self, goal: &mut Posed, set: &mut [bool]) {
+    fn tuck(&self, narrow: bool, goal: &mut Posed, set: &mut [bool]) {
         let (Some(&root), Some(&tip)) = (self.rig.tail.first(), self.rig.tail.last()) else {
             return;
         };
@@ -510,18 +606,21 @@ impl Figure {
         if way[2] > -0.6 * length(way) {
             return;
         }
-        let rest = self.rig.tail.len().max(2) - 1;
-        let mut by = goal.turns[root];
+        let [first, next, rest] = if narrow { ROUND_FRONT } else { ASIDE };
+        let bones = self.rig.tail.len();
+        let near = bones.div_ceil(3).max(2);
+        let mut round = 0.;
         for (i, &bone) in self.rig.tail.iter().enumerate() {
-            let angle = if i == 0 {
-                ASIDE[0]
-            } else {
-                ASIDE[1] / rest as f32
+            let angle = match i {
+                0 => first,
+                i if i < near => next / (near - 1) as f32,
+                _ => rest / (bones - near) as f32,
             };
-            by = then(by, about(UP, angle));
+            round += angle;
             let above = self.rig.bones[bone].above.unwrap_or(bone);
             goal.at[bone] = goal.point(&self.rig, above, self.rig.at(bone));
-            goal.turns[bone] = by;
+            // Level, however far they lean back.
+            goal.turns[bone] = then(about(UP, round), about([1., 0., 0.], -DROOPS));
             set[bone] = true
         }
     }
@@ -603,7 +702,7 @@ impl Figure {
         }
     }
     /// What swings lags behind where the pose would have it.
-    fn swing(&mut self, goal: Posed, ground: f32, since: f32, fresh: bool) {
+    fn swing(&mut self, goal: Posed, stance: Stance, since: f32, fresh: bool) {
         let rig = &self.rig;
         let mut loose = vec![None; rig.bones.len()];
         for (c, chain) in rig.chains.iter().enumerate() {
@@ -635,7 +734,9 @@ impl Figure {
                 long: length(reach),
                 clear: &chain.links[l].clear,
                 round: &round,
-                ground,
+                out: chain.out.map(|o| turn(out.turns[i], o)),
+                thick: chain.links[l].thick,
+                stance,
             };
             if fresh {
                 *state = [add(pull.from, pull.goal(), pull.long), [0.; 3]]
@@ -695,28 +796,31 @@ impl Figure {
         std::array::from_fn(|i| [x[i], y[i], z[i], at[i]])
     }
 }
-/// Where the hips of someone who sits are, so that their back is as long as
-/// it is: on the cushion, as near as can be to where they belong.
-fn seat(head: Point, long: f32, rest: Rest, thick: f32) -> Point {
-    let y = thick - rest.cushion;
-    let up = head[1] - y;
-    let x = head[0].clamp(-0.12, 0.12);
-    let aside = head[0] - x;
-    let flat = long * long - up * up - aside * aside;
-    if up > 0. && flat < 0. {
-        // They get up a little.
-        let up = (long * long - aside * aside).max(0.).sqrt();
-        return [x, (head[1] - up).max(y), head[2]];
+/// Where the hips and the head of someone who sits are: the hips stay on the
+/// seat, and the head goes where `moved` takes it from leaning back, as far as
+/// their back lets it.
+fn seat(rest: &Rest, long: f32, thigh: f32, thick: [f32; 2], moved: Point) -> [Point; 2] {
+    let ([up, off], [below, behind]) = (rest.back(), thick);
+    // Of one who lies flat, only their back is on something.
+    let along = (below - rest.lean.sin() * behind) / rest.lean.cos().max(0.05);
+    let along = along.clamp(-below, below);
+    let mut hips = add(add(rest.corner(), off, behind), up, along);
+    // Knees come over the edge. Whoever is too short for that slides ahead,
+    // and leans back farther.
+    let mut lean = rest.lean;
+    if !rest.lying {
+        let slides = (rest.front + SHIN - hips[2] - thigh).clamp(0., long * 0.6);
+        hips[2] += slides;
+        lean = (lean.sin() + slides / long).min(0.95).asin()
     }
-    let off = flat.max(0.).sqrt();
-    let ways = [head[2] + off, head[2] - off];
-    let near = |z: f32| (z - rest.hips).abs();
-    let z = if near(ways[0]) < near(ways[1]) || rest.lying {
-        ways[0]
-    } else {
-        ways[1]
-    };
-    [x, y, z]
+    let (s, c) = lean.sin_cos();
+    let line = add([0., c * long, -s * long], moved, 1.);
+    let flat = line[1].hypot(line[2]);
+    let back = (-line[2]).atan2(line[1]).clamp(-BOWS[0], lean);
+    let aside = line[0].atan2(flat).clamp(-BOWS[1], BOWS[1]);
+    let far = length(line).clamp(long * SLUMPS, long);
+    let ((s, c), (x, flat)) = (back.sin_cos(), aside.sin_cos());
+    [hips, add(hips, [x, c * flat, -s * flat], far)]
 }
 fn place(leg: &Leg, bent: &Bent, from: Point, goal: &mut Posed, set: &mut [bool]) {
     let bones = [leg.upper, leg.lower, leg.foot];
@@ -726,6 +830,14 @@ fn place(leg: &Leg, bent: &Bent, from: Point, goal: &mut Posed, set: &mut [bool]
     }
     [goal.turns[leg.upper], goal.turns[leg.lower]] = bent.turns
 }
+/// What an arm does that has no hand to reach for.
+#[derive(Clone, Copy)]
+enum Idle {
+    /// It swings this far ahead, for so much of a walk.
+    Hangs([f32; 2]),
+    /// It lies on the seat's, or on the legs of someone with hips here.
+    Sits(Rest, Point),
+}
 /// An arm toward its hand, or to where it rests.
 #[allow(clippy::too_many_arguments)]
 fn reach(
@@ -733,8 +845,7 @@ fn reach(
     arm: &Arm,
     side: f32,
     hand: Option<(Point, Turn)>,
-    [hips, line]: [Point; 2],
-    swing: Option<[f32; 2]>,
+    idle: Idle,
     chest: Turn,
     goal: &mut Posed,
     set: &mut [bool],
@@ -742,23 +853,37 @@ fn reach(
     let ways = [rig.way(arm.upper, arm.lower), rig.way(arm.lower, arm.hand)];
     let long: f32 = ways.into_iter().map(length).sum();
     let from = goal.at[arm.upper];
-    let to = hand.map(|h| h.0).unwrap_or_else(|| {
-        if let Some([ahead, much]) = swing {
+    let to = match (&hand, idle) {
+        (Some(hand), _) => hand.0,
+        (None, Idle::Hangs([ahead, much])) => {
             // Bent a little as it comes forward, and hardly as it goes back.
             let by = [side * 0.22, -1., 0.1 + 0.04 * much + ARMS * ahead];
             let bent = 0.96 - 0.03 * much - 0.09 * ahead.max(0.);
             add(from, turn(chest, unit(by)), long * bent)
-        } else {
-            // On the thighs, or beside them if those lie flat.
-            let ahead = unit(add(
-                AHEAD,
-                line,
-                -dot(AHEAD, unit(line)) * 0.6 / length(line).max(0.1),
-            ));
-            let on = add(hips, ahead, long * 0.55);
-            [on[0] + side * 0.15, on[1] + rig.seat * 0.3, on[2]]
         }
-    });
+        (None, Idle::Sits(rest, hips)) => match rest.arms {
+            Some(arms) if from[2] + long * 0.6 < arms.front + 0.1 => [
+                side * (arms.apart + arms.wide / 2.),
+                LIES - arms.top,
+                (from[2] + long * 0.55).min(arms.front - 0.03),
+            ],
+            // Beside whoever lies flat.
+            _ if rest.lean > FLAT => {
+                let out = side * (0.16 + rig.back);
+                [out, LIES - rest.cushion, from[2] + long * 0.8]
+            }
+            // On the thighs, as far down those as is easy.
+            _ => {
+                let to = [hips[0] + side * 0.12, hips[1] + rig.seat * 0.5 + LIES];
+                let off = [to[0] - from[0], to[1] - from[1]];
+                let far = (long * 0.93).powi(2) - off[0] * off[0] - off[1] * off[1];
+                let thigh = rig.legs.iter().flatten().next();
+                let thigh = thigh.map_or(long * 0.5, |l| length(rig.way(l.upper, l.lower)));
+                let knee = hips[2] + thigh * 0.85;
+                [to[0], to[1], (from[2] + far.max(0.).sqrt()).min(knee)]
+            }
+        },
+    };
     let mut from = from;
     if let Some(shoulder) = arm.shoulder {
         let rest = turn(chest, unit(ways[0]));
@@ -781,7 +906,14 @@ fn reach(
     let [upper, lower] = bent.turns;
     goal.turns[arm.upper] = upper;
     // The forearm goes half the way round with the hand.
-    let turned = hand.map_or(lower, |h| h.1);
+    let turned = match (hand, idle) {
+        (Some(hand), _) => hand.1,
+        (None, Idle::Hangs(_)) => lower,
+        // Flat on what it lies on.
+        (None, Idle::Sits(..)) => {
+            then(frame([-side * 0.15, 0., 1.], [0., -1., 0.]), back(arm.palm))
+        }
+    };
     let round = twist(then(back(lower), turned), unit(ways[1]));
     goal.turns[arm.lower] = then(lower, mix(NONE, round, 0.5));
     goal.turns[arm.hand] = turned;
@@ -795,7 +927,9 @@ struct Pull<'a> {
     long: f32,
     clear: &'a [f32],
     round: &'a [[Point; 2]],
-    ground: f32,
+    out: Option<Point>,
+    thick: f32,
+    stance: Stance,
 }
 impl Pull<'_> {
     fn goal(&self) -> Point {
@@ -813,11 +947,23 @@ impl Pull<'_> {
         for (&[a, b], &clear) in self.round.iter().zip(self.clear) {
             let on = nearest(*at, a, b);
             let off = sub(*at, on);
-            if length(off) < clear {
-                *at = add(on, unit(off), clear)
+            if length(off) >= clear {
+                continue;
+            }
+            *at = match self.out {
+                Some(out) => {
+                    let along = dot(off, out);
+                    let far = clear * clear - dot(off, off) + along * along;
+                    add(*at, out, far.sqrt() - along)
+                }
+                None => add(on, unit(off), clear),
             }
         }
-        at[1] = at[1].max(self.ground);
+        match self.stance {
+            Stance::Shown => {}
+            Stance::Standing { floor } => at[1] = at[1].max(self.thick - floor),
+            Stance::Seated(rest) => *at = rest.keep(*at, self.thick),
+        }
         let mut along = unit(sub(*at, self.from));
         let angle = dot(along, self.along).clamp(-1., 1.).acos();
         if angle > self.chain.limit {

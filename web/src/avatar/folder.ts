@@ -73,6 +73,8 @@ export interface Spring {
   gravity: number;
   radius: number | [number, number];
   limit: number;
+  /** Bones that it turns with, and how much, as a skirt does with the legs. */
+  follows: Record<string, number>;
 }
 export interface Capsule {
   bone: string;
@@ -119,7 +121,7 @@ const look = (v: unknown): Look => ({
   ...(raw(v) as Partial<Look>),
 });
 const moves = (v: unknown): Change => ({ morphs: {}, turns: {}, ...raw(v) });
-const spring = (v: unknown): Spring => ({ name: "", gravity: 0, ...raw(v) }) as Spring;
+const spring = (v: unknown): Spring => ({ name: "", gravity: 0, follows: {}, ...raw(v) }) as Spring;
 const limbs = (v: unknown): Limbs => {
   const fingers = raw(raw(v).fingers);
   const all = FINGERS.map((name) => [name, list(fingers[name])]);

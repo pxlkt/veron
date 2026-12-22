@@ -34,6 +34,7 @@ const rig = {
   capsules: [],
   face: { mouth: [nothing, nothing, nothing], blink: [nothing, nothing], expressions: new Map() },
   seat: 0.09,
+  back: 0.09,
   grips: [null, null],
 } as unknown as Rig;
 

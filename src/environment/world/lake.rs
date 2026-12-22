@@ -43,10 +43,13 @@ pub(super) fn plan() -> Plan {
         number: i as u8 + 1,
         eye: [x, y, z],
         rest: Rest {
-            cushion: 0.6,
-            hips: 0.45,
-            feet: 0.6,
+            cushion: 0.615,
+            back: 0.37,
+            lean: 0.48,
+            front: 1.4,
+            feet: 0.615,
             lying: true,
+            arms: None,
         },
         shape: {
             let w = WIDTH / 2.;
