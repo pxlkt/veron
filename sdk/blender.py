@@ -99,7 +99,9 @@ def evaluated(obj, corners):
     at = at.reshape(-1, 3) @ m[:3, :3].T + m[:3, 3]
     normals = normals.reshape(-1, 3) @ np.linalg.inv(m[:3, :3])
     seen.to_mesh_clear()
-    return upright(at), upright(normals / np.linalg.norm(normals, axis=1, keepdims=True))
+    # What a shape folds away to nothing faces nowhere.
+    long = np.linalg.norm(normals, axis=1, keepdims=True)
+    return upright(at), upright(np.divide(normals, long, out=np.zeros_like(normals), where=long > 0))
 
 
 class Skirt:

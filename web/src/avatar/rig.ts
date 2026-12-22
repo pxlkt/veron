@@ -57,6 +57,8 @@ export interface Rig {
   /** How thick they are to sit on, and to lie on. */
   seat: number;
   back: number;
+  /** How far the top of a thigh is from its middle. */
+  thigh: number;
   /** How the fingers of each hand hold something they have on. */
   grips: [number[] | null, number[] | null];
 }
@@ -263,6 +265,7 @@ export function rigOf(folder: Folder, models: Map<string, Model>, worn: string[]
     },
     seat: thick(1),
     back: thick(2),
+    thigh: capsules.find((c) => c.bone === maybe(s.left.upper_leg))?.radius ?? thick(1) * 0.5,
     grips: [
       items.findLast((i) => i.grip.left)?.grip.left ?? null,
       items.findLast((i) => i.grip.right)?.grip.right ?? null,

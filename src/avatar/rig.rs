@@ -41,6 +41,8 @@ pub struct Rig {
     /// How thick they are to sit on, and to lie on.
     pub seat: f32,
     pub back: f32,
+    /// How far the top of a thigh is from its middle.
+    pub thigh: f32,
     /// How the fingers of each hand hold something they have on.
     pub grips: [Option<[f32; 5]>; 2],
 }
@@ -234,6 +236,12 @@ impl Rig {
                 rig[c.bone].at[i] - (c.from[i].min(c.to[i]) - c.radius)
             })
         });
+        let thigh = s
+            .left
+            .upper_leg
+            .as_ref()
+            .and_then(|b| round(names.get(b).ok()?));
+        let thigh = thigh.map_or(seat * 0.5, |c| c.radius);
         let springs = folder
             .springs
             .iter()
@@ -322,6 +330,7 @@ impl Rig {
             face,
             seat,
             back,
+            thigh,
             grips: [
                 items.iter().rev().find_map(|i| i.grip.left),
                 items.iter().rev().find_map(|i| i.grip.right),

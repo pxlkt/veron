@@ -105,6 +105,7 @@ fn walker() -> Figure {
         face: Default::default(),
         seat: 0.09,
         back: 0.09,
+        thigh: 0.1,
         grips: [None; 2],
     };
     Figure::new(rig, 1)

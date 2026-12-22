@@ -411,6 +411,8 @@ export class Figure {
     set[rig.head] = true;
     follow(goal, rig, set);
 
+    // Hands lie on the legs, so those go first.
+    this.stand(rest, floor, still, long, since, goal, set);
     const chest = goal.turns[rig.chest]!;
     this.holds += ((now.holds ? 1 : 0) - this.holds) * (1 - Math.exp(-since * CLOSES));
     this.held = [null, null];
@@ -440,7 +442,6 @@ export class Figure {
       const grip = this.held[i] && full(rig.grips[i]) ? null : rig.grips[i];
       this.curl(arm, grip ?? curls, goal, set);
     }
-    this.stand(rest, floor, still, long, since, goal, set);
     if (rest && seated) this.tuck((rest.arms?.apart ?? Infinity) < NARROW, goal, set);
     this.drape(goal, set);
   }
@@ -813,11 +814,17 @@ function reach(
       to = [side * (0.16 + rig.back), LIES - rest.cushion, from[2] + long * 0.8];
     else {
       // On the thighs, as far down those as is easy.
-      const [x, y] = [hips[0] + side * 0.12, hips[1] + rig.seat * 0.5 + LIES];
-      const far = (long * 0.93) ** 2 - (x - from[0]) ** 2 - (y - from[1]) ** 2;
-      const leg = rig.legs.find((l) => l);
-      const thigh = leg ? length(way(rig, leg.upper, leg.lower)) : long * 0.5;
-      to = [x, y, Math.min(from[2] + Math.sqrt(Math.max(far, 0)), hips[2] + thigh * 0.85)];
+      const leg = rig.legs[side < 0 ? 1 : 0];
+      const hip = leg ? goal.at[leg.upper]! : add(hips, [side * 0.12, 0, 0], 1);
+      const knee = leg ? goal.at[leg.lower]! : add(hips, [side * 0.12, 0, long * 0.5], 1);
+      const along = sub(knee, hip);
+      const over = add(hip, UP, rig.thigh + LIES);
+      // Where the thigh leaves what the arm reaches.
+      const off = sub(over, from);
+      const [a, b] = [Math.max(dot(along, along), 1e-6), dot(along, off)];
+      const c = dot(off, off) - (long * 0.93) ** 2;
+      const far = (Math.sqrt(Math.max(b * b - a * c, 0)) - b) / a;
+      to = add(over, along, clamp(far, 0, 0.85));
     }
   }
   if (arm.shoulder !== null) {

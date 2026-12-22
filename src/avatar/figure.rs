@@ -552,6 +552,9 @@ impl Figure {
         set[rig.head] = true;
         goal.follow(rig, set);
 
+        // Hands lie on the legs, so those go first.
+        self.stand(now.stance, still, long_legs, since, goal, set);
+        let rig = &self.rig;
         let chest = goal.turns[rig.chest];
         let close = now.holds as u8 as f32;
         self.holds += (close - self.holds) * (1. - (-since * CLOSES).exp());
@@ -597,7 +600,6 @@ impl Figure {
                 self.curl(arm, grip.unwrap_or(curls), goal, set)
             }
         }
-        self.stand(now.stance, still, long_legs, since, goal, set);
         if let Stance::Seated(rest) = now.stance
             && seated
         {
@@ -1024,13 +1026,24 @@ fn reach(
             }
             // On the thighs, as far down those as is easy.
             _ => {
-                let to = [hips[0] + side * 0.12, hips[1] + rig.seat * 0.5 + LIES];
-                let off = [to[0] - from[0], to[1] - from[1]];
-                let far = (long * 0.93).powi(2) - off[0] * off[0] - off[1] * off[1];
-                let thigh = rig.legs.iter().flatten().next();
-                let thigh = thigh.map_or(long * 0.5, |l| length(rig.way(l.upper, l.lower)));
-                let knee = hips[2] + thigh * 0.85;
-                [to[0], to[1], (from[2] + far.max(0.).sqrt()).min(knee)]
+                let leg = &rig.legs[(side < 0.) as usize];
+                let (hip, knee) = leg.as_ref().map_or_else(
+                    || {
+                        (
+                            add(hips, [side, 0., 0.], 0.12),
+                            add(hips, [side * 0.12, 0., long * 0.5], 1.),
+                        )
+                    },
+                    |l| (goal.at[l.upper], goal.at[l.lower]),
+                );
+                let along = sub(knee, hip);
+                let over = add(hip, UP, rig.thigh + LIES);
+                // Where the thigh leaves what the arm reaches.
+                let off = sub(over, from);
+                let [a, b] = [dot(along, along).max(1e-6), dot(along, off)];
+                let c = dot(off, off) - (long * 0.93).powi(2);
+                let far = ((b * b - a * c).max(0.).sqrt() - b) / a;
+                add(over, along, far.clamp(0., 0.85))
             }
         },
     };
