@@ -351,6 +351,14 @@ function buildParityViews(): ParityViewSpec[] {
   addRoom("lake-home-right", "Lake", { time: 2, yawOffset: 1.3, pitch: -0.1 });
   addRoom("lake-home-right-eye", "Lake", { time: 2, eyeOffset: 0.032 });
   addRoom("lake-blink", "Lake", { time: 2, blink: 0.5 });
+  // The cabin, from the jetty, its porch and within.
+  for (const [i, label] of ["day", "sunset", "night"].entries()) {
+    addRoom(`lake-cabin-${label}`, "Lake", { time: i, at: [0.3, 1.05, 26], yawOffset: Math.PI, pitch: 0.05 });
+    addRoom(`lake-room-${label}`, "Lake", { time: i, at: [0.1, 1.1, 37.2], yawOffset: Math.PI, pitch: -0.1 });
+  }
+  addRoom("lake-porch", "Lake", { time: 2, shade: 0.78, at: [-2.9, 1.05, 34.9], yawOffset: 2.1, pitch: -0.18 });
+  addRoom("lake-room-out", "Lake", { time: 1, at: [0.2, 1.1, 42.2], pitch: -0.05 });
+  addRoom("lake-room-stove", "Lake", { time: 2, shade: 0.78, at: [-1.4, 1.1, 39.9], yawOffset: 1.35, pitch: -0.2 });
   // Boards from below, and the deck from the water with most of the color gone.
   addRoom("lake-under", "Lake", { time: 1, at: [2.2, -0.9, 7.4], pitch: 0.1 });
   addRoom("lake-falls", "Lake", { time: 1, at: [2.4, -2.5, -4.2], yawOffset: Math.PI, pitch: 0.2, drained: 0.7 });

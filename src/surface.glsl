@@ -11,13 +11,13 @@ vec3 timed(vec3 a,vec3 b,vec3 c){
 float bright(vec3 c){return dot(c,vec3(.2126,.7152,.0722));}
 
 // How far inside the penthouse a place is, as `indoors` in world/light.rs.
-float indoors(float z){return ROOM==CINEMA?0.:smoothstep(3.9,4.3,z);}
+float indoors(float z){return ROOM!=PENTHOUSE?0.:smoothstep(3.9,4.3,z);}
 // How used the eyes are to the light inside. They take a few steps to be.
-float used(){return ROOM==CINEMA?0.:smoothstep(2.6,5.2,p.eye.z);}
+float used(){return ROOM!=PENTHOUSE?0.:smoothstep(2.6,5.2,p.eye.z);}
 // Each place's light is kept as eyes see it that are used to it. The other
 // side of the glass is brighter or darker than that.
 float against(){
-    if(ROOM==CINEMA)return 1.;
+    if(ROOM!=PENTHOUSE)return 1.;
     return pow(timed(vec3(13.7),vec3(3.75),vec3(1.6)).x,.3*(used()-indoors(at.z)));
 }
 
@@ -134,6 +134,8 @@ vec3 outside(vec3 r){
 // How strongly it lights the room, against the lamps and the day.
 float strong(){
     if(ROOM==CINEMA)return 3.2;
+    // As it falls on the deck.
+    if(ROOM==CABIN)return 2.-1.5*max(0.,1.-p.light.w);
     return mix(timed(vec3(.4),vec3(1.4),vec3(1.6)).x,timed(vec3(1.8),vec3(2.6),vec3(2.6)).x,indoors(at.z));
 }
 
@@ -170,13 +172,28 @@ vec4 mirrored(vec3 from,vec3 R,float rough){
 // ---- Inside ----
 
 // Which part of the room a place is in: the penthouse's are the deck, the
-// living room and the bedroom.
-int part(vec3 q){return ROOM==CINEMA||q.z<4.?0:q.x<2.?1:2;}
+// living room and the bedroom, and the cabin's what is outside and its room.
+int part(vec3 q){
+    if(ROOM==CABIN){
+        float wide=abs(q.x);
+        return wide<3.28&&q.z>36.72&&q.z<43.08&&q.y>-.53&&q.y<4.1-.656*wide?1:0;
+    }
+    return ROOM==CINEMA||q.z<4.?0:q.x<2.?1:2;
+}
 // Two corners of each, as walls() in world/light.rs, and where its picture all
 // round was seen from, as hearts() in world/bake.rs.
-vec3 floor_corner(int i){return ROOM==CINEMA?vec3(-5.17,-2.4,-4.):i==0?vec3(-60.,-1.,-60.):i==1?vec3(-6.9,-1.,4.):vec3(2.1,-1.,4.);}
-vec3 roof_corner(int i){return ROOM==CINEMA?vec3(5.17,3.2,6.1):i==0?vec3(60.,60.,4.):i==1?vec3(1.9,2.35,10.9):vec3(6.9,2.35,10.8);}
-vec3 heart(int i){return ROOM==CINEMA?vec3(0.,.7,.8):i==0?vec3(0.,.5,-.4):i==1?vec3(-2.5,.6,7.45):vec3(4.5,.6,7.4);}
+vec3 floor_corner(int i){
+    if(ROOM==CABIN)return i==0?vec3(-60.,-3.2,-60.):vec3(-3.2,-.5,36.8);
+    return ROOM==CINEMA?vec3(-5.17,-2.4,-4.):i==0?vec3(-60.,-1.,-60.):i==1?vec3(-6.9,-1.,4.):vec3(2.1,-1.,4.);
+}
+vec3 roof_corner(int i){
+    if(ROOM==CABIN)return i==0?vec3(60.,60.,36.7):vec3(3.2,3.4,43.);
+    return ROOM==CINEMA?vec3(5.17,3.2,6.1):i==0?vec3(60.,60.,4.):i==1?vec3(1.9,2.35,10.9):vec3(6.9,2.35,10.8);
+}
+vec3 heart(int i){
+    if(ROOM==CABIN)return i==0?vec3(0.,.9,35.4):vec3(0.,.8,39.6);
+    return ROOM==CINEMA?vec3(0.,.7,.8):i==0?vec3(0.,.5,-.4):i==1?vec3(-2.5,.6,7.45):vec3(4.5,.6,7.4);
+}
 // A part's picture all round, as blurred as `level` says.
 vec3 around(int i,vec3 r,float level){
     // None of the next one's beside it.
@@ -330,7 +347,7 @@ vec3 surface(){
 #endif
     c*=against();
 #endif
-    if(ROOM==CINEMA||(at.z-4.)*(p.eye.z-4.)>=0.)return c;
+    if(ROOM!=PENTHOUSE||(at.z-4.)*(p.eye.z-4.)>=0.)return c;
     // Through the glass of the sliding doors, with what that reflects.
     vec3 pane=p.eye.xyz+r*((4.-p.eye.z)/r.z);
     if(abs(pane.x)>7.||pane.y<-1.||pane.y>2.44)return c;

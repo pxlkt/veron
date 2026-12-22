@@ -1679,7 +1679,10 @@ fn ticket(c: &mut Canvas, t: &Theater, m: &lobby::State) {
         }
     }
     if let Some(walk) = t.seat[0].walk {
+        // Whoever is farther off than the plan goes is at its edge.
         let [x, y] = spot([walk.at[0], walk.at[2]]);
+        let x = x.clamp(area[0], area[0] + area[2]);
+        let y = y.clamp(area[1], area[1] + area[3]);
         c.fill([x - 6., y - 6., 12., 12.], 6., [1., 1., 1., 0.3]);
         c.fill([x - 3.5, y - 3.5, 7., 7.], 3.5, WHITE)
     }

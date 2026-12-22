@@ -41,7 +41,7 @@ vec3 lighted(vec3 at,vec3 N){
         lit+=WARM*glow*(1.15*strip+.055);
         lit+=WARM*glow*.34*exp2(-7.*abs(at.y+1.04))*exp2(-3.*abs(at.z-1.83))*step(at.z,1.9);
     }else{
-        float k=clamp(round((at.z-14.)/9.),0.,4.);
+        float k=clamp(round((at.z-14.)/9.),0.,2.);
         vec3 to=vec3(mix(-.8,.8,mod(k,2.)),.34,14.+9.*k)-at;
         lit+=WARM*glow*1.2*max(0.,.3+.7*dot(N,normalize(to)))/(.3+dot(to,to));
     }

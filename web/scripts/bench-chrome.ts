@@ -431,13 +431,15 @@ export function rendererFile(pathname: string): Response | null {
 }
 /** The files a room is made of, but for the renderer itself. */
 export function roomFiles(world: string): string[] {
-  const room = world.toLowerCase();
+  const room = world === "Lake" ? "cabin" : world.toLowerCase();
   const all = (folder: string) =>
     [...new Bun.Glob("*.avif").scanSync(join(WEB_DIR, "assets", folder))].map((f) => join(WEB_DIR, "assets", folder, f));
   const materials = (layers: number[]) =>
     layers.flatMap((l) => ["", "-relief"].map((kind) => join(WEB_DIR, "assets/materials", `${MATERIALS[l]}${kind}.avif`)));
-  if (world === "Lake") return [join(WEB_DIR, "generated/lake.bin"), ...all("land"), ...materials(lakeMade)];
   const mesh = join(WEB_DIR, "../rooms", room, "mesh.gz");
   const { layers } = readMesh(new Uint8Array(Bun.gunzipSync(readFileSync(mesh))).buffer);
-  return [mesh, ...all(`rooms/${room}`), ...materials(layers)];
+  const own = [mesh, ...all(`rooms/${room}`)];
+  if (world !== "Lake") return [...own, ...materials(layers)];
+  const both = [...new Set([...lakeMade, ...layers])];
+  return [join(WEB_DIR, "generated/lake.bin"), ...all("land"), ...own, ...materials(both)];
 }

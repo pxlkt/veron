@@ -1173,7 +1173,10 @@ function ticket(c: Canvas, t: Theater, m: lobby.State): void {
   }
   const { walk } = t.seat[0];
   if (walk) {
-    const [x, y] = spot([walk.at[0], walk.at[2]]);
+    // Whoever is farther off than the plan goes is at its edge.
+    const at = spot([walk.at[0], walk.at[2]]);
+    const x = clamp(at[0], area[0], area[0] + area[2]);
+    const y = clamp(at[1], area[1], area[1] + area[3]);
     c.fill([x - 6, y - 6, 12, 12], 6, [1, 1, 1, 0.3]);
     c.fill([x - 3.5, y - 3.5, 7, 7], 3.5, WHITE);
   }

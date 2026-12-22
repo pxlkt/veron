@@ -39,8 +39,8 @@ const BACK_TABLES: [f32; 3] = [-2.37, 0.27, 2.37];
 /// they are, and how wide.
 const RINGS: [(f32, f32); 3] = [(6.24, -1.72), (6.86, -2.32), (7.48, -2.92)];
 const RING: f32 = 0.88;
-/// From the back of the deck, as far as the porch.
-const JETTY: [f32; 2] = [MIDDLE + RADIUS - 0.35, 56.];
+/// From the back of the deck, as far as the porch of the cabin.
+const JETTY: [f32; 2] = [MIDDLE + RADIUS - 0.35, cabin::PORCH + 0.05];
 /// Angles from straight back, toward either side.
 const WINDBREAK: [f32; 2] = [0.17, 1.22];
 /// Where the plan has the screen.
@@ -103,8 +103,8 @@ pub(super) fn plan() -> Plan {
         ground: ground(),
     }
 }
-/// The deck and the rings of steps round it, and the jetty. Whoever leaves them
-/// falls into the lake.
+/// The deck and the rings of steps round it, the jetty and the cabin. Whoever
+/// leaves them falls into the lake.
 fn ground() -> Ground {
     let round = |r: f32, height| Floor {
         round: Some(([0., MIDDLE], r)),
@@ -122,6 +122,7 @@ fn ground() -> Ground {
         [[-0.85, from], [0.85, to]],
         FLOOR + RISER - 0.05,
     ));
+    floors.extend(cabin::floors());
     // The riser is too high to step up but for where the steps are.
     let mut walls = vec![[[-3.7, TIER - 0.02], [3.7, TIER + 0.02]]];
     for side in [-1., 1.] {
@@ -155,6 +156,7 @@ fn ground() -> Ground {
     walls.extend(BACK.map(|x| around([x, BACK_ROW + middle], half)));
     walls.extend(FRONT_TABLES.map(|x| around([x, 0.1], [0.25; 2])));
     walls.extend(BACK_TABLES.map(|x| around([x, BACK_ROW + 0.1], [0.25; 2])));
+    walls.extend(cabin::walls());
     walls.extend(lanterns().map(|[x, z]| around([x, z], [0.06; 2])));
     Ground {
         floors,
@@ -864,14 +866,14 @@ fn lantern(b: &mut Builder, [x, y, z]: Point) {
         12,
     );
 }
-/// From the back of the deck to a cabin on stilts, near the shore.
 /// Posts on either side of the jetty, and lanterns by turns.
 fn posts() -> impl Iterator<Item = f32> {
-    (0..12).map(|k| 11.5 + 4. * k as f32)
+    (0..6).map(|k| 11.5 + 4. * k as f32)
 }
 fn lanterns() -> impl Iterator<Item = [f32; 2]> {
-    (0..5).map(|k| [if k % 2 == 0 { -0.816 } else { 0.816 }, 14. + 9. * k as f32])
+    (0..3).map(|k| [if k % 2 == 0 { -0.816 } else { 0.816 }, 14. + 9. * k as f32])
 }
+/// From the back of the deck to the cabin.
 fn jetty(b: &mut Builder) {
     let y = FLOOR + RISER - 0.05;
     let [from, to] = JETTY;
@@ -897,57 +899,6 @@ fn jetty(b: &mut Builder) {
     for [x, z] in lanterns() {
         lantern(b, [x, y, z])
     }
-    let (w, d, z) = (3.1, 3.6, 60.);
-    b.block(
-        Teak,
-        [0., y - 0.1, z - 0.6],
-        [2. * w + 2., 0.2, 2. * d + 3.],
-    );
-    for side in [-1., 1.] {
-        for k in 0..3 {
-            b.block(
-                Teak,
-                [side * w, y - 1.6, z - d + d * k as f32],
-                [0.25, 3.1, 0.25],
-            );
-        }
-        b.block(Slats, [side * w, y + 1.3, z], [0.16, 2.6, 2. * d]);
-        b.block(Pane, [side * (w + 0.09), y + 1.35, z], [0.02, 1.1, 2.4]);
-        // A steep roof, reaching over the porch.
-        let (eaves, top) = ([side * (w + 0.8), y + 2.2], [0., y + 5.3]);
-        for (dy, up) in [(0., -1.), (0.16, 1.)] {
-            b.grid(Metal, [1, 1], |i, j| {
-                let [x0, y0] = if i == 0 { eaves } else { top };
-                (
-                    [x0, y0 + dy, z - d - 1.6 + (2. * d + 2.2) * j as f32],
-                    [up * side * 0.65, up * 0.76, 0.],
-                    1.,
-                )
-            });
-        }
-        // Tall panes either side of the door, and the gable over them.
-        b.block(
-            Pane,
-            [side * 1.75, y + 1.25, z - d + 0.04],
-            [1.5, 2.1, 0.04],
-        );
-        for x in [0.96, 1.75, 2.54] {
-            b.block(Slats, [side * x, y + 1.3, z - d], [0.11, 2.6, 0.12]);
-        }
-        b.grid(Pane, [1, 1], |i, j| {
-            let x = if i == 0 { 0. } else { side * 2.6 };
-            let top = if i == 0 { 5. } else { 2.75 };
-            (
-                [x, y + if j == 0 { 2.72 } else { top }, z - d + 0.03],
-                [0., 0., -1.],
-                1.,
-            )
-        });
-    }
-    b.block(Slats, [0., y + 1.3, z - d + 0.02], [1.8, 2.6, 0.1]);
-    b.block(Slats, [0., y + 2.66, z - d], [2. * w, 0.14, 0.14]);
-    b.block(Slats, [0., y + 3.9, z - d], [0.12, 2.5, 0.12]);
-    b.block(Slats, [0., y + 1.9, z + d], [2. * w, 3.8, 0.16]);
 }
 /// A slab of black glass, as thin as it can look at its size.
 fn monolith(b: &mut Builder) {

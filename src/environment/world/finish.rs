@@ -71,6 +71,9 @@ pub(super) enum Grain {
     Long,
     /// Along x and z, so that everything on the floor agrees.
     Floor,
+    /// Along a wall and up it, or up the slope of a roof, so that the boards of
+    /// what was cut round a window agree.
+    Wall,
     /// From the middle of the surface, for a pattern sewn to fit.
     Middle,
     /// Once over all of it.
@@ -127,6 +130,42 @@ impl Finish {
         let kind = if guide { Kind::Guide } else { Kind::Lamp };
         // A block has flat faces, a cushion has many.
         let flat = lie.cols == 1 && lie.rows == 1;
+        let boards = |tint| Self {
+            grain: Grain::Wall,
+            ..dull(Deck, 2.6, tint)
+        };
+        // The cabin at Stillwater is of other wood and other cloth.
+        let own = match m {
+            _ if world != World::Lake => None,
+            _ if is(Chalk) => Some(boards([0.66, 0.385, 0.195])),
+            _ if is(Oak) => Some(boards([0.58, 0.33, 0.165])),
+            _ if is(Slats) => Some(boards([0.24, 0.116, 0.058])),
+            _ if is(Teak) => Some(floor(Deck, 3.2, [0.42, 0.215, 0.105])),
+            _ if is(Beam) => Some(solid(Walnut, 0.9, [0.30, 0.147, 0.072])),
+            _ if is(Plank) => Some(solid(Walnut, 1.2, [0.49, 0.27, 0.135])),
+            _ if is(Bent) => Some(solid(Metal, 0.8, [0.050, 0.062, 0.060])),
+            // Plates, bowls and jars.
+            _ if is(Stone) && lie.cols >= 24 => Some(Self {
+                rough: 0.55,
+                ..solid(Layer::Plaster, 0.5, [0.56, 0.51, 0.43])
+            }),
+            _ if is(Stone) => Some(solid(Concrete, 1.6, [0.40, 0.355, 0.30])),
+            _ if is(Material::Panel) => Some(solid(Layer::Plaster, 1.3, [0.10, 0.17, 0.165])),
+            _ if is(Mist) => Some(cloth(Teddy, 0.40, [0.40, 0.36, 0.30], 0.35)),
+            _ if is(Material::Curtain) => Some(cloth(Layer::Linen, 0.5, [0.62, 0.57, 0.48], 0.3)),
+            // Cushions, of which each side is so fine.
+            _ if is(Clay) && lie.cols == 16 => {
+                Some(cloth(Layer::Linen, 0.3, [0.43, 0.135, 0.075], 0.3))
+            }
+            // The basket.
+            _ if is(Pad) => Some(cloth(Layer::Wool, 0.24, [0.40, 0.255, 0.12], 0.)),
+            // It burns on when the lamps are down.
+            _ if is(Flame) => Some(glow(Kind::Guide, [1., 0.42, 0.12])),
+            _ => None,
+        };
+        if let Some(own) = own {
+            return own;
+        }
         match m {
             _ if is(Material::Velvet) => cloth(Layer::Velvet, 0.42, [0.250, 0.021, 0.027], 0.9),
             _ if is(Material::Leather) => solid(Layer::Leather, 0.42, [0.062, 0.0125, 0.0155]),

@@ -338,9 +338,14 @@ mod tests {
 
     /// What there is of the mesh from above, and its lowest and highest.
     fn things(world: World) -> Vec<(Area, [f32; 2])> {
-        let mesh = world.mesh();
-        (mesh.indices.chunks(3))
-            .filter_map(|t| {
+        let mut meshes = vec![world.mesh()];
+        if world == World::Lake {
+            // The cabin is apart from what is round it.
+            meshes.push(world.baked())
+        }
+        (meshes.iter())
+            .flat_map(|mesh| mesh.indices.chunks(3).map(move |t| (mesh, t)))
+            .filter_map(|(mesh, t)| {
                 let p = [0, 1, 2].map(|i| mesh.vertices[t[i] as usize]);
                 // One brushes past leaves.
                 if p[0][6] == super::super::Material::Leaf as u8 as f32 {
@@ -437,6 +442,18 @@ mod tests {
                 let [x, z] = up(world, i);
                 let near = free.iter().any(|f| (f[0] - x).hypot(f[1] - z) < 0.15);
                 assert!(near, "{world:?}: {}{} at {x} {z}", seat.row, seat.number)
+            }
+            // And in the cabin the porch, the sofa, the bed, the stove and the sink.
+            let cabin = [
+                [-2.6, 35.],
+                [-1.9, 39.6],
+                [-0.8, 41.6],
+                [1.7, 39.],
+                [2.3, 41.6],
+            ];
+            for [x, z] in cabin.into_iter().filter(|_| world == World::Lake) {
+                let near = free.iter().any(|f| (f[0] - x).hypot(f[1] - z) < 0.15);
+                assert!(near, "{world:?}: {x} {z}")
             }
         }
     }

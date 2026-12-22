@@ -5,6 +5,8 @@
 use super::*;
 mod interior;
 #[cfg(test)]
+use super::props::*;
+#[cfg(test)]
 use std::f32::consts::TAU;
 const FLOOR: f32 = -1.;
 const EDGE: f32 = 7.;
@@ -206,23 +208,6 @@ fn lounge(b: &mut Builder, x: f32) {
         0.08,
         0.5,
     );
-}
-#[cfg(test)]
-fn drum(b: &mut Builder, m: Material, [x, y, z]: Point, r: f32, h: f32) {
-    let cols = match r {
-        ..0.25 => 32,
-        ..0.6 => 64,
-        _ => 96,
-    };
-    b.grid(m, [cols, 3], |i, j| {
-        let (s, c) = (i as f32 * TAU / cols as f32).sin_cos();
-        let d = if j == 3 { 0. } else { r };
-        (
-            [x + c * d, y + h * j.min(1) as f32, z + s * d],
-            if j >= 2 { [0., 1., 0.] } else { [c, 0., s] },
-            0.66 + 0.34 * j.min(1) as f32,
-        )
-    });
 }
 #[cfg(test)]
 fn lantern(b: &mut Builder, x: f32, y: f32, z: f32) {

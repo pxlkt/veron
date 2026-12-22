@@ -42,7 +42,7 @@ describe("sync/rooms", () => {
   });
 
   test("the rooms' meshes are read to their ends", () => {
-    for (const room of ["cinema", "penthouse"]) {
+    for (const room of ["cinema", "penthouse", "cabin"]) {
       const file = Bun.gunzipSync(readFileSync(join(ROOMS, room, "mesh.gz")));
       const mesh = readMesh(file.buffer as ArrayBuffer);
       const vertices = mesh.streams[0]!.byteLength / 12;

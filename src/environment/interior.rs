@@ -1,6 +1,7 @@
-//! The rooms' light and materials. How light spreads in them was worked out
-//! beforehand, for each kind of light: see world/bake.rs. Here the kinds are
-//! added up for the time of day and the house lights, whenever those change.
+//! The rooms' light and materials, and the cabin's at Stillwater. How light
+//! spreads in them was worked out beforehand, for each kind of light: see
+//! world/bake.rs. Here the kinds are added up for the time of day and the house
+//! lights, whenever those change.
 use super::{FRAME, Room, Sky, World, hall::Standing};
 use crate::vulkan::{Geometry, Gpu, Image, Kernel, Texture, View};
 use anyhow::{Context, Result};
@@ -47,6 +48,8 @@ struct Files {
     around: &'static [(usize, Bytes)],
 }
 static CINEMA: Files = room!("cinema", [2, 3], [4], [2, 3]);
+/// The cabin at Stillwater.
+static CABIN: Files = room!("cabin", [0, 1, 2, 3], [4], [0, 1, 2, 3]);
 static PENTHOUSE: Files = room!("penthouse", [0, 1, 2, 3], [4, 5, 6], [0, 1, 2, 3]);
 /// Kinds of light but for the film's.
 const GROUPS: usize = 4;
@@ -177,7 +180,7 @@ impl Parts {
         let files = match world {
             World::Cinema => &CINEMA,
             World::Penthouse => &PENTHOUSE,
-            World::Lake => unreachable!("the lake is lit as it is drawn"),
+            World::Lake => &CABIN,
         };
         let (geometry, layers) = Geometry::room(g, files.mesh)?;
         let shrink = u32::from(small);
@@ -263,15 +266,16 @@ impl Interior {
     /// `small` has all pictures at half their size, as the browser does.
     pub fn new(g: &Arc<Gpu>, world: World, small: bool) -> Result<Self> {
         let size = LIGHT >> u32::from(small);
-        let mut heavens = Texture::new(
-            g,
-            if world.has_daylight() {
-                HEAVENS
-            } else {
-                [1; 2]
-            },
-        )?;
-        if world.has_daylight() {
+        // The cabin stands under the lake's own sky.
+        let above = world == World::Penthouse;
+        // As `tiles` in room.glsl has them.
+        let parts = match world {
+            World::Cinema => 1,
+            World::Penthouse => 3,
+            World::Lake => 2,
+        };
+        let mut heavens = Texture::new(g, if above { HEAVENS } else { [1; 2] })?;
+        if above {
             heavens.run(kernel!("heavens", 2, 0), &[], &WEST.map(f32::to_bits))?
         } else {
             heavens.clear()?
@@ -287,7 +291,7 @@ impl Interior {
             ready: Ready::Loading(Some(loading)),
             light: Texture::new(g, [size; 2])?,
             way: Texture::new(g, [size / 2; 2])?,
-            around: Texture::shrinking(g, [AROUND * world.plan().parts.len() as u32, AROUND])?,
+            around: Texture::shrinking(g, [AROUND * parts, AROUND])?,
             heavens,
             last: None,
         })
@@ -349,6 +353,7 @@ impl Interior {
                 View::repeated(reliefs),
                 view(&self.heavens),
             ],
+            house: None,
         })
     }
     #[cfg(test)]

@@ -31,6 +31,8 @@ pub(super) struct Pipelines {
     skins: vk::Sampler,
     /// One for each world, in their order.
     worlds: [vk::Pipeline; WORLDS],
+    /// The cabin at the lake, which is lit as a room is.
+    cabin: vk::Pipeline,
     /// How far away the lake's mesh is, before any of it is lit.
     depth: vk::Pipeline,
     /// Sheets that only glow, and ones that hide what is behind them.
@@ -100,6 +102,7 @@ impl Pipelines {
                 iris,
                 model,
                 worlds,
+                cabin,
                 depth,
                 real,
                 resolve,
@@ -108,7 +111,7 @@ impl Pipelines {
                 ..
             } = self;
             let others = [
-                sky, iris, model, depth, real, resolve, glow, solid, worn, clear,
+                sky, iris, model, cabin, depth, real, resolve, glow, solid, worn, clear,
             ];
             for p in others.into_iter().chain(worlds) {
                 d.destroy_pipeline(p, None)
@@ -266,6 +269,8 @@ impl Pipelines {
                     pipeline(spv!("lake.vert"), spv!("lake.frag"), Shape::Lake)?
                 }
             }
+            let cabin = Shape::Room(WORLDS as i32 - 1);
+            let cabin = pipeline(spv!("room.vert"), spv!("room.frag"), cabin)?;
             let depth = pipeline(spv!("lake.vert"), spv!("lake.frag"), Shape::Depth)?;
             let model = pipeline(spv!("model.vert"), spv!("model.frag"), Shape::Mesh)?;
             let [worn, clear] = [false, true].map(|clear| {
@@ -303,6 +308,7 @@ impl Pipelines {
                 iris,
                 model,
                 worlds,
+                cabin,
                 depth,
                 sheet,
                 real,
@@ -525,6 +531,29 @@ pub struct Geometry {
     vertices: HostBuffer,
     indices: HostBuffer,
     count: u32,
+    /// Triangles that are near each other, in order, where that is known.
+    clusters: Vec<Cluster>,
+}
+struct Cluster {
+    first: u32,
+    count: u32,
+    /// The corners of a box round it.
+    corners: [[f32; 3]; 2],
+}
+impl Cluster {
+    /// Whether any of its box is within the view that `clip`, by rows, is of.
+    fn seen(&self, clip: &[[f32; 4]; 4]) -> bool {
+        let [min, max] = self.corners;
+        // Of each side of the view, the corner that is farthest in.
+        let within = |plane: [f32; 4]| {
+            let far = |k: usize| (plane[k] * min[k]).max(plane[k] * max[k]);
+            far(0) + far(1) + far(2) + plane[3] >= 0.
+        };
+        let edge = |row: usize, sign: f32| {
+            within(std::array::from_fn(|k| clip[3][k] + sign * clip[row][k]))
+        };
+        within(clip[3]) && edge(0, 1.) && edge(0, -1.) && edge(1, 1.) && edge(1, -1.)
+    }
 }
 impl Geometry {
     pub fn new(g: &Arc<Gpu>, vertices: &[Vertex], indices: &[u32]) -> Result<Self> {
@@ -552,6 +581,14 @@ impl Geometry {
         let [vertices, indices, clusters] = [word(4)?, word(8)?, word(12)?];
         let layers = file[16..32].iter().copied().filter(|&l| l != 255).collect();
         let mut from = 32 + clusters * 32;
+        let packs = file.get(32..from).context("short mesh")?.as_chunks::<4>().0;
+        let clusters: Vec<_> = (packs.as_chunks::<8>().0.iter())
+            .map(|words| Cluster {
+                first: u32::from_le_bytes(words[0]),
+                count: u32::from_le_bytes(words[1]),
+                corners: [2, 5].map(|at| [0, 1, 2].map(|k| f32::from_le_bytes(words[at + k]))),
+            })
+            .collect();
         let whole = from + vertices * ROOM_VERTEX + indices * 4;
         anyhow::ensure!(file.len() == whole, "short mesh");
         // How `each` in environment/world/bake.rs puts them down.
@@ -585,8 +622,14 @@ impl Geometry {
             fits &= (n as u32 as usize) < vertices;
             corners.extend(n.to_le_bytes())
         });
-        anyhow::ensure!(fits, "invalid mesh");
-        Ok((Self::store(g, &out, &corners)?, layers))
+        let mut end = 0;
+        for c in &clusters {
+            fits &= c.first == end;
+            end = c.first.saturating_add(c.count)
+        }
+        anyhow::ensure!(fits && end as usize == indices, "invalid mesh");
+        let stored = Self::store(g, &out, &corners)?;
+        Ok((Self { clusters, ..stored }, layers))
     }
     fn store(g: &Arc<Gpu>, vertices: &[u8], indices: &[u8]) -> Result<Self> {
         let store = |bytes: &[u8], usage| {
@@ -598,6 +641,7 @@ impl Geometry {
             vertices: store(vertices, vk::BufferUsageFlags::VERTEX_BUFFER)?,
             indices: store(indices, vk::BufferUsageFlags::INDEX_BUFFER)?,
             count: (indices.len() / 4) as u32,
+            clusters: vec![],
         })
     }
     unsafe fn draw(&self, d: &Device, cmd: vk::CommandBuffer) {
@@ -605,6 +649,23 @@ impl Geometry {
             d.cmd_bind_vertex_buffers(cmd, 0, &[self.vertices.buffer], &[0]);
             d.cmd_bind_index_buffer(cmd, self.indices.buffer, 0, vk::IndexType::UINT32);
             d.cmd_draw_indexed(cmd, self.count, 1, 0, 0, 0)
+        }
+    }
+    /// As much of it as is in view of `clip`.
+    unsafe fn draw_seen(&self, d: &Device, cmd: vk::CommandBuffer, clip: &[[f32; 4]; 4]) {
+        if self.clusters.is_empty() {
+            return unsafe { self.draw(d, cmd) };
+        }
+        unsafe {
+            d.cmd_bind_vertex_buffers(cmd, 0, &[self.vertices.buffer], &[0]);
+            d.cmd_bind_index_buffer(cmd, self.indices.buffer, 0, vk::IndexType::UINT32);
+            // Those that follow each other are drawn at once.
+            for run in self.clusters.chunk_by(|a, b| a.seen(clip) == b.seen(clip)) {
+                if run[0].seen(clip) {
+                    let count = run.iter().map(|c| c.count).sum();
+                    d.cmd_draw_indexed(cmd, count, 1, run[0].first, 0, 0)
+                }
+            }
         }
     }
 }
@@ -616,6 +677,8 @@ pub struct WorldDraw<'a> {
     pub film: &'a Arc<Image>,
     /// Its light and what surrounds it, as its shader takes them.
     pub views: &'a [View],
+    /// A house that stands in it, with a room's vertices and views.
+    pub house: Option<(&'a Arc<Geometry>, &'a [View])>,
     pub clip: [[f32; 4]; 4],
     /// House lights, screen glow, visibility during a blink and time of day.
     pub light: [f32; 4],
@@ -759,7 +822,7 @@ pub struct Viewport {
     /// Meshes of the last drawing, kept until it has run.
     drawn: Vec<Arc<Mesh>>,
     people: Vec<Arc<Worn>>,
-    world: Option<Arc<Geometry>>,
+    world: Vec<Arc<Geometry>>,
 }
 impl Drop for Viewport {
     fn drop(&mut self) {
@@ -797,7 +860,7 @@ impl Viewport {
             framebuffer,
             drawn: vec![],
             people: vec![],
-            world: None,
+            world: vec![],
         })
     }
     /// Draw the sky, or black without one, and everything in front of it.
@@ -833,7 +896,10 @@ impl Viewport {
                 cmd,
                 world
                     .iter()
-                    .flat_map(|w| w.views.iter().map(|v| &v.image).chain([w.film]))
+                    .flat_map(|w| {
+                        let house = w.house.map_or(&[][..], |h| h.1);
+                        (w.views.iter().chain(house).map(|v| &v.image)).chain([w.film])
+                    })
                     .chain(sky.iter().map(|s| s.1))
                     .chain(meshes.iter().map(|v| &v.mesh.skin))
                     .chain(pictures)
@@ -890,30 +956,37 @@ impl Viewport {
                 );
                 d.cmd_set_scissor(cmd, 0, &[area]);
                 if let Some(w) = world {
-                    bind(p.worlds[w.world]);
+                    let look = |views: &[View]| {
+                        for (i, view) in views.iter().enumerate() {
+                            let sampler = if view.repeated {
+                                g.repeating
+                            } else {
+                                g.sampler
+                            };
+                            show_at(2 + i as u32, &view.image, sampler)
+                        }
+                    };
                     show(w.film);
-                    for (i, view) in w.views.iter().enumerate() {
-                        let sampler = if view.repeated {
-                            g.repeating
-                        } else {
-                            g.sampler
-                        };
-                        show_at(2 + i as u32, &view.image, sampler)
-                    }
                     let mut words = w.clip.as_flattened().to_vec();
                     words.extend(w.light);
                     words.extend(w.screen);
                     words.extend(w.eye);
                     words.extend(w.orientation);
                     d.cmd_push_constants(cmd, p.layout, STAGES, 0, &constants(&bits(&words))?);
+                    if let Some((geometry, views)) = w.house {
+                        bind(p.cabin);
+                        look(views);
+                        geometry.draw_seen(d, cmd, &w.clip)
+                    }
+                    look(w.views);
                     // The deck lies over itself a lot, and its light takes a
                     // while. Only what shows of it is lit.
                     if w.world + 1 == WORLDS {
                         bind(p.depth);
-                        w.geometry.draw(d, cmd);
-                        bind(p.worlds[w.world])
+                        w.geometry.draw(d, cmd)
                     }
-                    w.geometry.draw(d, cmd);
+                    bind(p.worlds[w.world]);
+                    w.geometry.draw_seen(d, cmd, &w.clip);
                 }
                 if let Some((bytes, film)) = &sky {
                     bind(p.sky);
@@ -1011,7 +1084,10 @@ impl Viewport {
             t.sampled(cmd);
             Ok(())
         })?;
-        self.world = world.as_ref().map(|w| w.geometry.clone());
+        self.world = (world.iter())
+            .flat_map(|w| [w.geometry].into_iter().chain(w.house.map(|h| h.0)))
+            .cloned()
+            .collect();
         self.drawn = meshes.iter().map(|v| v.mesh.clone()).collect();
         self.people = people.iter().map(|v| v.worn.clone()).collect();
         Ok(())

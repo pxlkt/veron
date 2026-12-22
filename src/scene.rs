@@ -236,6 +236,7 @@ fn paint(
             geometry: &standing.geometry,
             film: &scene.film,
             views: &standing.views,
+            house: (standing.house.as_ref()).map(|h| (&h.geometry, &h.views[..])),
             clip: view.clip(room.frame).0,
             screen: [a, b, c, screen.half[0]],
             orientation: [yaw, pitch, roll, screen.half[1]],

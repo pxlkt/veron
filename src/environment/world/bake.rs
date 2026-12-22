@@ -9,7 +9,7 @@
 //! else, which has by then the light of the time before.
 use super::{
     finish::{FAR, Finish, Grain, Kind, Layer, Lie},
-    light::{FILM, GROUPS, SUNS, air, indoors, lamps_in},
+    light::{FILM, GROUPS, air, indoors, lamps_in, suns},
     *,
 };
 use crate::{
@@ -128,6 +128,17 @@ fn hidden(world: World, m: u8, min: V3, max: V3, n: V3) -> bool {
     if m == SkyDome as u8 {
         return false;
     }
+    if world == World::Lake {
+        // What stands on the cabin's floor or against its walls.
+        let inside = max[0].abs().max(min[0].abs()) < 3.22 && min[2] > 36.79 && max[2] < 43.02;
+        return m != Teak as u8
+            && m != Beam as u8
+            && inside
+            && (n[1] < -0.99 && max[1] < -0.46
+                || n[0] > 0.99 && min[0] > 3.15
+                || n[0] < -0.99 && max[0] < -3.15
+                || n[2] > 0.99 && min[2] > 42.93);
+    }
     if world == World::Cinema {
         let outer = min[0] >= 5.28 && n[0] > 0.99
             || max[0] <= -5.28 && n[0] < -0.99
@@ -165,6 +176,20 @@ fn hidden(world: World, m: u8, min: V3, max: V3, n: V3) -> bool {
 /// way through it.
 fn eyes(world: World) -> Vec<V3> {
     let plan = world.plan();
+    if world == World::Lake {
+        let walks = [
+            [0., 32.],
+            [-1.9, 35.3],
+            [1.9, 35.3],
+            [0., 37.6],
+            [-0.6, 40.4],
+            [1.2, 40.],
+            [2., 41.4],
+        ];
+        return (walks.iter())
+            .map(|&[x, z]| [x, plan.ground.floor([x, z]) + walk::STANDS, z])
+            .collect();
+    }
     let mut all: Vec<V3> = plan.seats.iter().map(|s| s.eye).collect();
     if world == World::Penthouse {
         let walks = [
@@ -512,6 +537,20 @@ impl Sheet {
                 ([u, v], [right, [0., -1., 0.]])
             }
             Grain::Whole => ([u, v], [along, down]),
+            Grain::Wall => {
+                let [x, y, z] = p;
+                let n = normal(&self.grid[0]);
+                let (place, ways) = if n[1].abs() > 0.4 {
+                    // Up the slope of a roof.
+                    let up = n[1].abs();
+                    ([z, x.abs() / up], [[0., 0., 1.], [x.signum(), 0., 0.]])
+                } else if n[0].abs() > n[2].abs() {
+                    ([z, y], [[0., 0., 1.], [0., 1., 0.]])
+                } else {
+                    ([x, y], [[1., 0., 0.], [0., 1., 0.]])
+                };
+                (place.map(|k| k / tile), ways)
+            }
             Grain::Floor => ([p[0] / tile, p[2] / tile], [[1., 0., 0.], [0., 0., 1.]]),
             Grain::Middle => ([(u - 0.5) * w / tile, (v - 0.5) * h / tile], [along, down]),
             Grain::Long if h > w => (
@@ -569,7 +608,10 @@ fn encode(world: World, sheets: &[Sheet], atlas: u32) -> Vec<u8> {
         };
         groups.entry(key).or_default().push(i)
     }
-    let eye = world.plan().seats[world.plan().home].eye;
+    let eye = match world {
+        World::Lake => [0., 1.1, 38.5],
+        _ => world.plan().seats[world.plan().home].eye,
+    };
     let mut groups: Vec<_> = groups.into_iter().collect();
     let distance = |all: &[usize]| {
         let sum = (all.iter())
@@ -1070,7 +1112,7 @@ fn squares(w: u32, h: u32) -> impl Iterator<Item = (u32, u32)> {
 const BLOT: f32 = 4.;
 impl Stage {
     fn new(world: World, atlas: u32) -> Self {
-        let mut sheets = sheets(world, &world.mesh());
+        let mut sheets = sheets(world, &world.baked());
         let scale = pack_all(&mut sheets, atlas);
         let mut all = vec![];
         let mut lamps = vec![];
@@ -1251,11 +1293,7 @@ impl Stage {
             }
         }
         // The sun, or the moon, which are not points.
-        for (group, sun) in SUNS
-            .iter()
-            .enumerate()
-            .filter(|_| self.world != World::Cinema)
-        {
+        for (group, sun) in suns(self.world).iter().enumerate() {
             let toward = unit(sun.toward);
             let [a, b] = beside(toward);
             for k in 0..rays {
@@ -1279,10 +1317,9 @@ impl Stage {
     fn seen(&self, p: V3, way: V3, lit: &[Gathered], lamps: bool) -> Option<([V3; GROUPS], f32)> {
         let mut out = [[0.; 3]; GROUPS];
         let Some(hit) = self.tree.cast(p, way, 1e4, false) else {
-            if self.world != World::Cinema {
-                for (g, light) in out.iter_mut().take(SUNS.len()).enumerate() {
-                    *light = air(g, way)
-                }
+            let skies = suns(self.world).len();
+            for (g, light) in out.iter_mut().take(skies).enumerate() {
+                *light = air(self.world, g, way)
             }
             return Some((out, 1e4));
         };
@@ -1561,11 +1598,12 @@ fn ppm(path: &Path, size: [u32; 2], pixels: &[[u8; 3]]) -> Result<()> {
 /// used to the light at `p`, and of what is faint in all, enough that the
 /// pictures' few steps do not show. `amounts` in room.glsl goes with it.
 fn raised(world: World, p: V3) -> [f32; GROUPS] {
-    if world != World::Penthouse {
-        return [1.; GROUPS];
-    }
+    let (out, inside) = match world {
+        World::Cinema => return [1.; GROUPS],
+        World::Penthouse => ([0.95, 1.33, 3.2, 0.65], [13., 5., 4.7, 1.8]),
+        World::Lake => ([1.3, 3.5, 25., 1.5], [19., 17., 60., 2.7]),
+    };
     let within = indoors(world, p);
-    let (out, inside) = ([0.95, 1.33, 3.2, 0.65], [13., 5., 4.7, 1.8]);
     std::array::from_fn(|g| match g {
         FILM.. => 1.,
         _ => out[g] + (inside[g] - out[g]) * within,
@@ -1603,7 +1641,10 @@ fn hearts(world: World) -> Vec<V3> {
     let mut all: Vec<V3> = (light::walls(world).iter())
         .map(|&[a, b]| [(a[0] + b[0]) / 2., 0.6, (a[2] + b[2]) / 2.])
         .collect();
-    all[0] = [0., 0.5, -0.4];
+    match world {
+        World::Lake => all = vec![[0., 0.9, 35.4], [0., 0.8, 39.6]],
+        _ => all[0] = [0., 0.5, -0.4],
+    }
     all
 }
 
@@ -1611,7 +1652,8 @@ pub(super) fn folder(world: World) -> &'static str {
     match world {
         World::Cinema => "cinema",
         World::Penthouse => "penthouse",
-        World::Lake => unreachable!("the lake is lit as it is drawn"),
+        // The rest of the lake is lit as it is drawn.
+        World::Lake => "cabin",
     }
 }
 
@@ -1626,7 +1668,7 @@ fn bake() -> Result<()> {
     };
     let only = std::env::var("VERON_BAKE_ROOM").unwrap_or_default();
     let detail: f32 = std::env::var("VERON_BAKE_DETAIL").map_or(Ok(1.), |d| d.parse())?;
-    for world in [World::Cinema, World::Penthouse] {
+    for world in World::ALL {
         if !only.is_empty() && only != folder(world) {
             continue;
         }
@@ -1710,7 +1752,7 @@ fn bake() -> Result<()> {
 /// pictures in rooms/ are of the rooms as they were built then.
 #[test]
 fn the_rooms_are_lit_as_they_are_built() {
-    for world in [World::Cinema, World::Penthouse] {
+    for world in World::ALL {
         let path = format!(
             "{}/rooms/{}/mesh.gz",
             env!("CARGO_MANIFEST_DIR"),
@@ -1719,7 +1761,7 @@ fn the_rooms_are_lit_as_they_are_built() {
         let kept = zune_inflate::DeflateDecoder::new(&std::fs::read(path).unwrap())
             .decode_gzip()
             .unwrap();
-        let mut now = sheets(world, &world.mesh());
+        let mut now = sheets(world, &world.baked());
         pack_all(&mut now, ATLAS);
         assert!(
             encode(world, &now, ATLAS) == kept,

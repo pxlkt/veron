@@ -1,6 +1,6 @@
 // See world::Material.
 const int DOME=14,TEAK=17,METAL=18,STONE=19,LINEN=20,LED=23,SLATS=25,BEZEL=26,
-          BRONZE=31,THROW=35,PILLOW=37,WATER=38,FLAME=39,PANE=40,BEAM=42,PLANK=43,BENT=44;
+          BRONZE=31,THROW=35,PILLOW=37,WATER=38,FLAME=39,BEAM=41,PLANK=42,BENT=43;
 // Which of the rooms' materials that is, as MADE in environment/valley.rs.
 const int DECK=0,WALNUT=1,FLAX=2,HERRINGBONE=3,ROCK=4,BRUSHED=5;
 #include "deck.glsl"
@@ -153,6 +153,17 @@ float streak(vec3 from,vec3 r,vec3 light,float size){
     vec3 off=to-r*along;
     return exp2(-dot(off,off)/(size*size));
 }
+// The cabin in the water, as a dark block with some light in it. In a: how much
+// of the ray it takes.
+vec4 housed(vec3 from,vec3 r){
+    vec3 over=1./(r+1e-5);
+    vec3 a=(vec3(-3.6,-.75,34.4)-from)*over,b=(vec3(3.6,2.9,43.4)-from)*over;
+    vec3 enter=min(a,b),leave=max(a,b);
+    float near=max(max(enter.x,enter.y),max(enter.z,0.));
+    float far=min(leave.x,min(leave.y,leave.z));
+    vec3 c=timed(vec3(.085,.070,.058),vec3(.110,.052,.034),vec3(.0045,.0050,.0062))+WARM*lamps()*.05;
+    return vec4(c,smoothstep(0.,1.2,far-near));
+}
 vec3 water(vec3 from){
     vec3 v=from-p.eye.xyz;
     float d=length(v);
@@ -173,9 +184,11 @@ vec3 water(vec3 from){
         if(seen>.0001)c+=WARM*4.2*lamps()*flicker(side)*seen;
     }
     if(from.z>9.){
-        for(float k=0.;k<5.;k++)
+        vec4 house=housed(from,r);
+        c=mix(c,house.rgb,house.a);
+        for(float k=0.;k<3.;k++)
             c+=WARM*2.2*lamps()*streak(from,r,vec3(mix(-.8,.8,mod(k,2.)),.34,14.+9.*k),.17);
-        c+=WARM*1.3*lamps()*streak(from,r,vec3(0.,-.6,58.),.8);
+        c+=WARM*.9*lamps()*streak(from,r,vec3(0.,.9,36.6),.9);
     }
     vec3 deep=timed(vec3(.012,.055,.075),vec3(.006,.013,.024),vec3(.0010,.0026,.0043));
     // Light goes into the water below the picture and beside the fires.
@@ -334,7 +347,6 @@ vec3 stillwater(){
     if(material==WATER)return water(at);
     if(material==FLAME)return flame();
     if(material==LED)return WARM*(1.15*lamps()+.05)*(.7+.45*abs(dot(normalize(n),v)));
-    if(material==PANE)return vec3(1.,.55,.21)*(1.1*lamps()+.03);
     vec3 N=normalize(n);
     if(dot(N,v)>0.)N=-N;
     float rim=1.-max(0.,-dot(N,v)),ao=openness;

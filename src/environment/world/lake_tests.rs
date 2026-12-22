@@ -209,6 +209,12 @@ fn lake_views() -> Result<()> {
     let plan = room.plan();
     let home = plan.seats[plan.home].eye;
     let start = std::time::Instant::now();
+    // As large as a headset's eye, and there before the room is, as that is.
+    let timing = export && (wanted.is_empty() || wanted.contains("timing"));
+    let mut big = match timing {
+        true => Some(Viewport::new(&Raster::new(&gpu, [2900, 3104])?)?),
+        false => None,
+    };
     let mut hall = Hall::new(&gpu, room)?;
     // Shaders are compiled now, on the compositor's thread.
     eprintln!("Made in {:.1} ms", start.elapsed().as_secs_f64() * 1000.);
@@ -253,6 +259,16 @@ fn lake_views() -> Result<()> {
             ("wall", [0.9, 1.1, 6.6], 2.4, -0.2, 0.9),
             ("lamp", [0.1, 1.05, 10.6], PI - 0.18, -0.1, 0.6),
             ("jetty", [0., 1.05, 8.6], PI, -0.12, 0.9),
+            ("cabin", [0.3, 1.05, 25.], PI, 0.06, 0.75),
+            ("beside", [-8., 1.6, 30.], PI - 0.75, -0.02, 0.8),
+            ("porch", [-2.9, 1.05, 34.9], 2.1, -0.18, 1.1),
+            ("room", [0.1, 1.1, 37.1], PI, -0.1, 1.25),
+            ("bed", [1.3, 1.1, 40.7], PI + 0.95, -0.25, 1.),
+            ("kitchen", [-0.7, 1.1, 40.2], PI - 1.05, -0.2, 1.05),
+            ("stove", [-1.4, 1.1, 39.9], 1.35, -0.2, 0.95),
+            ("sofa", [1.5, 1.1, 40.], -1.2, -0.25, 1.),
+            ("out", [0.2, 1.1, 42.2], 0., -0.02, 1.25),
+            ("roof", [0.4, 1.1, 41.4], 0., 0.75, 1.2),
         ] {
             if !export && name != "ahead" || !wanted.is_empty() && !wanted.contains(name) {
                 continue;
@@ -286,16 +302,21 @@ fn lake_views() -> Result<()> {
                 scene.room = with
             }
         }
-        if export && (wanted.is_empty() || wanted.contains("timing")) {
-            let mut big = Viewport::new(&Raster::new(&gpu, [2900, 3104])?)?;
-            for (name, yaw) in [("ahead", 0.), ("behind", PI)] {
-                let view = crate::scene::tests::view(frame.then(eye(home, yaw, 0.)));
+        if let Some(big) = &mut big {
+            for (name, at, yaw) in [
+                ("ahead", home, 0.),
+                ("behind", home, PI),
+                ("jetty", [0.3, 1.05, 25.], PI),
+                ("room", [0.1, 1.1, 37.1], PI),
+                ("out", [0.2, 1.1, 42.2], 0.),
+            ] {
+                let view = crate::scene::tests::view(frame.then(eye(at, yaw, 0.)));
                 let mut start = std::time::Instant::now();
                 for i in 0..60 {
                     if i == 20 {
                         start = std::time::Instant::now()
                     }
-                    draw(&mut big, &view, &scene, 40., &[], &[])?;
+                    draw(big, &view, &scene, 40., &[], &[])?;
                     big.texture.wait()?;
                 }
                 eprintln!(

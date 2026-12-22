@@ -330,6 +330,11 @@ seconds later you are back in your seat, or beside it if someone has taken it.
 Others see you fall and then sitting there again. A plan whose `ground` has
 `water` works like that. The other rooms have none.
 
+From the back of the deck a jetty leads to a cabin on stilts, which can be
+walked into: a porch, and a room with a stove, a sofa, a bed and a kitchen
+(src/environment/world/cabin.rs). It stands no farther off than where others in
+a lobby can still be told of: src/lobby/wire.rs refuses places over 50 m away.
+
 Each physical world in src/environment/world.rs supplies a plan, a preview
 and a geometry builder. The plan (`Plan`) is its perimeter, its
 stage and every seat with its shape and where its eyes are, in meters, made
@@ -343,11 +348,11 @@ how much screen light reaches them. In ambient mode it supplies the halo.
 
 ### How the rooms are lit
 
-How light spreads in The Marquee and the penthouse is worked out beforehand, by
-src/environment/world/bake.rs, which only the tests build. It takes the mesh of
-world.rs, dresses it in what world/finish.rs says each material is, follows
-light through the room, and writes to `rooms/`, which is checked in and built
-into the binary:
+How light spreads in The Marquee, the penthouse and the cabin at Stillwater is
+worked out beforehand, by src/environment/world/bake.rs, which only the tests
+build. It takes the mesh of world.rs, dresses it in what world/finish.rs says
+each material is, follows light through the room, and writes to `rooms/`, which
+is checked in and built into the binary:
 
 - the mesh, with a place for each surface in the pictures of light
 - the light on everything, by kinds: day, dusk, night (in the cinema its guide
@@ -363,7 +368,7 @@ the material, the film's light and what is mirrored.
 After a change to a room's shapes, finishes or lamps run
 
     scripts/rooms.sh                # all of them, some minutes each
-    scripts/rooms.sh penthouse 0.1  # one, as a rough draft
+    scripts/rooms.sh penthouse 0.1  # one, or `cabin`, as a rough draft
     cd web && bun run rooms         # the browser's smaller pictures
 
 The test the_rooms_are_lit_as_they_are_built fails until that is done. How much
@@ -372,11 +377,14 @@ it. The materials' pictures come from scripts/materials.py: photographs by
 [Poly Haven](https://polyhaven.com), which are in the public domain (CC0), and
 some it draws.
 
-Stillwater has open sky for light and no rooms to spread it in, so nothing of
-it is baked: src/lake.glsl lights it as it is drawn, with the same pictures of
-materials. The deck lies over itself a lot, so its depth is drawn first and
-then only what shows is lit. Its land and stars are drawn by direction when it
-is first entered, a tile a frame (src/environment/valley.rs).
+The rest of Stillwater has open sky for light, so nothing of it is baked:
+src/lake.glsl lights it as it is drawn, with the same pictures of materials.
+The cabin is drawn first and hides what is behind it from whoever is inside. By
+day and by night it is as bright as the deck beside it, as `raised` in bake.rs
+keeps it, and its room a good deal brighter than it would be. The deck lies
+over itself a lot, so its depth is drawn first and then only what shows is lit.
+Its land and stars are drawn by direction when it is first entered, a tile a
+frame (src/environment/valley.rs).
 
 ### The panorama
 

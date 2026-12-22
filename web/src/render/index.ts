@@ -352,7 +352,10 @@ export function createRenderer(canvas: HTMLCanvasElement): VeronRenderer {
 
     // 1. The room itself.
     if (hasRoom) {
-      (room.world === "Lake" ? lake : halls).draw(sky, room, viewPose, fov, backdrop.filmRt.texture);
+      // The cabin first at the lake: it hides much of that from whoever is in it.
+      const film = backdrop.filmRt.texture;
+      if (halls.ready(room.world)) halls.draw(sky, room, viewPose, fov, film);
+      if (room.world === "Lake") lake.draw(sky, room, viewPose, fov, film);
     }
 
     // 2. Ambient sky (or transition fade over the room).
@@ -624,9 +627,8 @@ export function createRenderer(canvas: HTMLCanvasElement): VeronRenderer {
       disposeEyeTarget(gl, drainTarget);
       drainTarget = null;
     }
-    if (room?.world === "Lake") {
-      if (!lake.asked) lake.prepare().catch(console.error);
-    } else if (room) {
+    if (room?.world === "Lake" && !lake.asked) lake.prepare().catch(console.error);
+    if (room) {
       if (!halls.asked(room.world)) halls.prepare(room.world).catch(console.error);
       halls.update(frame.sky, nowMs, forceBackdrop);
     }
@@ -793,8 +795,8 @@ export function createRenderer(canvas: HTMLCanvasElement): VeronRenderer {
   return {
     gl,
     caps,
-    prepare(world: World): Promise<void> {
-      return world === "Lake" ? lake.prepare() : halls.prepare(world);
+    async prepare(world: World): Promise<void> {
+      await Promise.all([halls.prepare(world), world === "Lake" && lake.prepare()]);
     },
     render(frame: Frame, viewer: Matrix): void {
       if (xr.session) {

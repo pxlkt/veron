@@ -2,11 +2,11 @@
 // same sky and the same walls. How light spreads through a room was worked out
 // beforehand, for each kind of it by itself: see world/bake.rs.
 
-// The room, as World counts them.
-const int CINEMA=0,PENTHOUSE=1;
+// The room, as World counts them. The cabin is what Stillwater has of one.
+const int CINEMA=0,PENTHOUSE=1,CABIN=2;
 // Its parts that have a picture of their own all round, beside each other in
 // the one there is.
-int tiles(){return ROOM==CINEMA?1:3;}
+int tiles(){return ROOM==CINEMA?1:ROOM==PENTHOUSE?3:2;}
 // White in the pictures of light, as MOST in bake.rs.
 const float MOST=6.;
 const float PI=3.14159265;
@@ -14,10 +14,12 @@ const float PI=3.14159265;
 // How much there is of the light of day, dusk, night and the lamps, by the
 // time of day and the house lights. The cinema has its guide lights in place
 // of the night. In the penthouse all are kept brighter than they are, as eyes
-// see them that are used to the light of the place: `raised` in bake.rs.
+// see them that are used to the light of the place: `raised` in bake.rs. The
+// cabin's are as bright as those of the deck it is seen from.
 vec4 amounts(float time,float house){
     if(ROOM==CINEMA)return vec4(0.,0.,.7,.03+3.4*house*house);
     float day=max(0.,1.-time),night=max(0.,time-1.),dusk=1.-day-night;
+    if(ROOM==CABIN)return vec4(day/1.3,dusk/3.5,night/25.,1.3*(.25+1.1*house)*(1.-.8*day));
     float lamps=(.06+.80*house*house)*(.10*day+.62*dusk+.80*night);
     return vec4(day*.55,dusk*.6,night*.6,lamps*2.);
 }

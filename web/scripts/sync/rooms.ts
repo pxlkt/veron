@@ -16,6 +16,7 @@ const ROOM_SOURCES = [
   "src/environment/world/penthouse.rs",
   "src/environment/world/penthouse/interior.rs",
   "src/environment/world/lake.rs",
+  "src/environment/world/cabin.rs",
   "src/environment/world/walk.rs",
   "src/environment/world/export.rs",
   "src/environment/world/bake.rs",

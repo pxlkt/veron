@@ -10,7 +10,8 @@ pub struct Hall {
     kind: Kind,
 }
 enum Kind {
-    Lake(Arc<Geometry>, Box<Valley>),
+    /// With the cabin at the end of its jetty, which comes a little later.
+    Lake(Arc<Geometry>, Box<Valley>, Box<Interior>),
     Room(Box<Interior>),
 }
 /// All there is to draw it with at one moment.
@@ -18,6 +19,8 @@ enum Kind {
 pub struct Standing {
     pub geometry: Arc<Geometry>,
     pub views: Vec<View>,
+    /// What stands in it that is lit as a room.
+    pub house: Option<Box<Standing>>,
 }
 impl Hall {
     pub fn new(g: &Arc<Gpu>, world: World) -> Result<Self> {
@@ -25,7 +28,9 @@ impl Hall {
     }
     fn made(g: &Arc<Gpu>, world: World, small: bool) -> Result<Self> {
         let kind = if world == World::Lake {
-            Kind::Lake(Arc::new(lakeside(g)?), Box::new(Valley::new(g, small)?))
+            let cabin = Interior::new(g, world, small)?;
+            let valley = Valley::new(g, small)?;
+            Kind::Lake(Arc::new(lakeside(g)?), Box::new(valley), Box::new(cabin))
         } else {
             Kind::Room(Box::new(Interior::new(g, world, small)?))
         };
@@ -34,15 +39,19 @@ impl Hall {
     /// Draw what is due of its light and its surroundings.
     pub fn update(&mut self, sky: &Sky, film: &Film, screen: Option<&Texture>) -> Result<()> {
         match &mut self.kind {
-            Kind::Lake(_, valley) => valley.update(sky, film, screen),
+            Kind::Lake(_, valley, cabin) => {
+                cabin.update(sky)?;
+                valley.update(sky, film, screen)
+            }
             Kind::Room(room) => room.update(sky),
         }
     }
     pub fn standing(&self) -> Option<Standing> {
         match &self.kind {
-            Kind::Lake(geometry, valley) => Some(Standing {
+            Kind::Lake(geometry, valley, cabin) => Some(Standing {
                 geometry: geometry.clone(),
                 views: valley.views()?.into(),
+                house: cabin.standing().map(Box::new),
             }),
             Kind::Room(room) => room.standing(),
         }
@@ -63,8 +72,14 @@ impl Hall {
         settled: bool,
     ) -> Result<Standing> {
         match &mut self.kind {
-            Kind::Lake(_, valley) if settled => valley.finish(sky, film, screen)?,
-            Kind::Lake(_, valley) => valley.whole(sky, film, screen)?,
+            Kind::Lake(_, valley, cabin) => {
+                cabin.whole(sky)?;
+                if settled {
+                    valley.finish(sky, film, screen)?
+                } else {
+                    valley.whole(sky, film, screen)?
+                }
+            }
             Kind::Room(room) => room.whole(sky)?,
         }
         Ok(self.standing().expect("all there"))

@@ -1,8 +1,8 @@
-//! The Marquee and the penthouse, drawn by veron's own shaders. How light
-//! spreads in them was worked out beforehand: src/environment/world/bake.rs
-//! wrote the meshes, and the pictures of the light by its kinds, of which
-//! assets/rooms has smaller ones. They are added up for the time of day and
-//! the house lights whenever those change.
+//! The Marquee, the penthouse and the cabin at Stillwater, drawn by veron's own
+//! shaders. How light spreads in them was worked out beforehand:
+//! src/environment/world/bake.rs wrote the meshes, and the pictures of the
+//! light by its kinds, of which assets/rooms has smaller ones. They are added
+//! up for the time of day and the house lights whenever those change.
 import type { Matrix, Room, Sky, World } from "../contract.ts";
 import { roomFrag, roomLightFrag, roomRoundFrag, roomVert, roomWayFrag } from "../../generated/shaders.ts";
 import {
@@ -19,14 +19,16 @@ import { type Fov, clipMatrix, within } from "./math.ts";
 import { meshFile, weaver } from "./meshes.ts";
 import { WORLDS } from "./worlds.ts";
 
-export type HallWorld = Exclude<World, "Lake">;
-
-/** As World counts them in src/environment/world.rs. */
-const ROOMS: Record<HallWorld, number> = { Cinema: 0, Penthouse: 1 };
+/** As World counts them in src/environment/world.rs. Of the lake it is the cabin,
+ *  round which lake.ts draws the rest. */
+const ROOMS: Record<World, number> = { Cinema: 0, Penthouse: 1, Lake: 2 };
+const FOLDERS: Record<World, string> = { Cinema: "cinema", Penthouse: "penthouse", Lake: "cabin" };
+/** Parts of it that have a picture all round, as `tiles` in src/room.glsl. */
+const TILES: Record<World, number> = { Cinema: 1, Penthouse: 3, Lake: 2 };
 /** Kinds of light: day, dusk, night and lamps, and then the film's from the
  *  screen of each part of the room. The cinema has no sky. */
 const KINDS = 4;
-const KINDS_OF = (world: HallWorld): number[] => (world === "Cinema" ? [2, 3] : [0, 1, 2, 3]);
+const KINDS_OF = (world: World): number[] => (world === "Cinema" ? [2, 3] : [0, 1, 2, 3]);
 /** Pixels across the light, where it comes from, and each part of the room all
  *  round. */
 const LIGHT = 1024;
@@ -227,8 +229,8 @@ export class Pace {
 }
 
 export class HallRenderer {
-  private readonly loading = new Map<HallWorld, Promise<void>>();
-  private readonly halls = new Map<HallWorld, Hall>();
+  private readonly loading = new Map<World, Promise<void>>();
+  private readonly halls = new Map<World, Hall>();
   private heavens: RenderTarget2D | null = null;
   private depth: { program: WebGLProgram; clip: WebGLUniformLocation | null } | null = null;
   private sums: Record<"light" | "way" | "round", Sum> | null = null;
@@ -250,7 +252,7 @@ export class HallRenderer {
   }
 
   /** Whether it can be drawn, if perhaps without its materials yet. */
-  ready(world: HallWorld): boolean {
+  ready(world: World): boolean {
     return this.halls.get(world)?.last != null;
   }
 
@@ -259,12 +261,12 @@ export class HallRenderer {
     return this.pace.light ? LIGHT_SCALE : 1;
   }
 
-  asked(world: HallWorld): boolean {
+  asked(world: World): boolean {
     return this.loading.has(world);
   }
 
   /** Done once all of the room is there. */
-  prepare(world: HallWorld): Promise<void> {
+  prepare(world: World): Promise<void> {
     let loading = this.loading.get(world);
     if (!loading) {
       loading = this.load(world);
@@ -275,8 +277,8 @@ export class HallRenderer {
     return loading;
   }
 
-  private async load(world: HallWorld): Promise<void> {
-    const room = world.toLowerCase();
+  private async load(world: World): Promise<void> {
+    const room = FOLDERS[world];
     const kinds = KINDS_OF(world);
     const films = WORLDS[world].plan.parts.map((_, i) => KINDS + i);
     const every = (name: string, of: number[]) =>
@@ -289,7 +291,7 @@ export class HallRenderer {
     const pictures = Promise.all([every("light", [...kinds, ...films]), every("way", kinds), every("around", kinds)]);
     // While they are on their way: this takes a while as well.
     const near = this.look(world, "NEAR");
-    const far = WORLDS[world].hasDaylight ? this.look(world, "FAR") : null;
+    const far = world === "Penthouse" ? this.look(world, "FAR") : null;
     this.helpers();
     const [light, way, round] = await pictures;
     if (this.disposed) return;
@@ -299,7 +301,7 @@ export class HallRenderer {
     hall.dressed = true;
   }
 
-  private look(world: HallWorld, part: Part): Look {
+  private look(world: World, part: Part): Look {
     const { gl } = this;
     const defines = `#define ROOM ${ROOMS[world]}\n#define ${part}\n${part === "LIGHT" ? "#define NEAR\n" : ""}`;
     const frag = roomFrag.replace("#version 300 es\n", `#version 300 es\n${defines}`);
@@ -350,7 +352,7 @@ export class HallRenderer {
   }
 
   private build(
-    world: HallWorld,
+    world: World,
     mesh: HallMesh,
     looks: Pick<Hall, "near" | "far">,
     pictures: Record<"light" | "way" | "round", ImageBitmap[]>,
@@ -394,8 +396,8 @@ export class HallRenderer {
     // They are on the GPU now.
     mesh = { ...mesh, streams: [], indices: new Uint32Array() };
 
-    if (WORLDS[world].hasDaylight) this.heavens ??= drawHeavens(gl, this.emptyVao, WEST);
-    const round = createRenderTarget2D(gl, ROUND * WORLDS[world].plan.parts.length, ROUND);
+    if (world === "Penthouse") this.heavens ??= drawHeavens(gl, this.emptyVao, WEST);
+    const round = createRenderTarget2D(gl, ROUND * TILES[world], ROUND);
     gl.bindTexture(gl.TEXTURE_2D, round.texture);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
     return {
@@ -407,7 +409,7 @@ export class HallRenderer {
       light: byKind(pictures.light),
       way: byKind(pictures.way),
       round: byKind(pictures.round),
-      heavens: WORLDS[world].hasDaylight ? this.heavens!.texture : this.none,
+      heavens: world === "Penthouse" ? this.heavens!.texture : this.none,
       now: { light: createRenderTarget2D(gl, LIGHT, LIGHT), way: createRenderTarget2D(gl, WAY, WAY), round },
       last: null,
       dressed: false,
@@ -422,11 +424,12 @@ export class HallRenderer {
   /** Add up the light, if it is another than it was. */
   update(sky: Sky, nowMs: number, force: boolean): void {
     const { gl, sums } = this;
-    const world = sky.room!.world as HallWorld;
+    const { world } = sky.room!;
     const hall = this.halls.get(world);
     if (!hall || !sums) return;
     if (hall.dressed && !force) {
-      this.pace.tick(nowMs);
+      // At the lake it is the water that takes long.
+      if (world !== "Lake") this.pace.tick(nowMs);
       if (this.pace.light) hall.small ??= this.look(world, "LIGHT");
     }
     const { time, part } = sky.room!;
@@ -466,7 +469,7 @@ export class HallRenderer {
 
   draw(sky: Sky, room: Room, viewPose: Matrix, fov: Fov, film: WebGLTexture): void {
     const { gl, clip, seen } = this;
-    const hall = this.halls.get(room.world as HallWorld);
+    const hall = this.halls.get(room.world);
     if (!hall) return;
     clipMatrix(viewPose, fov, room.frame, this.reversedZ, clip, seen);
     within(viewPose, room.frame, seen);

@@ -11,6 +11,7 @@ use std::{
 };
 #[cfg(test)]
 mod bake;
+mod cabin;
 mod cinema;
 #[cfg(test)]
 mod export;
@@ -24,6 +25,8 @@ mod light;
 mod penthouse;
 #[cfg(test)]
 mod penthouse_tests;
+#[cfg(test)]
+mod props;
 pub mod walk;
 use crate::geom::{Matrix, Pose};
 use walk::{Area, Floor, Ground};
@@ -96,8 +99,8 @@ impl World {
             Self::Lake => include_bytes!("../../thumbnails/Stillwater.png"),
         }
     }
-    /// Everything that is built in it. Only Stillwater is as it is drawn: the
-    /// rooms are read from the files that this was made into.
+    /// Everything that is built in it. Only Stillwater's own is as it is drawn:
+    /// the rooms are read from the files that this was made into.
     #[cfg(test)]
     fn mesh(self) -> Builder {
         let mut mesh = Builder::default();
@@ -106,6 +109,16 @@ impl World {
             Self::Cinema => cinema::build(&mut mesh, self.plan()),
             Self::Lake => lake::build(&mut mesh, self.plan()),
         }
+        mesh
+    }
+    /// What of it is lit beforehand: all of a room, and the cabin at Stillwater.
+    #[cfg(test)]
+    fn baked(self) -> Builder {
+        if self != Self::Lake {
+            return self.mesh();
+        }
+        let mut mesh = Builder::default();
+        cabin::build(&mut mesh);
         mesh
     }
 }
@@ -263,7 +276,6 @@ enum Material {
     Pillow,
     Water,
     Flame,
-    Pane,
     Soil,
     /// Wood along z, wood in boards laid across that, and wood bent round the
     /// deck of Stillwater.
