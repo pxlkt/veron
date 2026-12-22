@@ -1870,7 +1870,7 @@ fn a_reclining_viewer_can_use_the_panel_and_click_the_picture() -> Result<()> {
     ui::shell::click(r, Btn::Open(Panel::Theater));
     // Face me from a pillow. The screen, panel and seated viewpoint
     // must agree even when the viewer is almost looking straight up.
-    let head = eye([0.24, 0.83, -0.31], -0.62, 1.32);
+    let head = eye([0.24, 0.83, -0.31], -0.62, 1.3);
     r.desktop.shell.head = Some(head);
     let place = World::Penthouse;
     ui::shell::click(r, Btn::Scene(ui::shell::theater::Scene::Room(place)));

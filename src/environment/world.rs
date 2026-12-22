@@ -469,11 +469,17 @@ mod tests {
             for (seat, chair) in plan.seats.iter().zip(&mesh.chairs) {
                 let chair = &mesh.indices[chair.start as usize..chair.end as usize];
                 let points: Vec<_> = chair.iter().map(corner).collect();
-                // The chair stands where its seat is drawn, as large.
+                // The chair stands where its seat is drawn, as large. Pillows
+                // lie as they fell, a little over the edges of a place in bed.
+                let slack = if plan.parts[seat.part].level {
+                    0.1
+                } else {
+                    0.02
+                };
                 let built = bounds(points.iter().map(|p| [p[0], p[2]]));
                 let drawn = bounds(seat.shape.iter().copied());
                 for (a, b) in built.iter().flatten().zip(drawn.iter().flatten()) {
-                    assert!((a - b).abs() < 0.02, "{built:?} {drawn:?}")
+                    assert!((a - b).abs() < slack, "{built:?} {drawn:?}")
                 }
                 // Whoever sits in it has their eyes over it, in the room.
                 let top = points.iter().map(|p| p[1]).fold(f32::MIN, f32::max);

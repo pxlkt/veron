@@ -24,7 +24,12 @@ fn every_seat_leaves_room_for_a_head_and_sees_the_whole_picture() {
                 .map(|[x, y]| sub(Pose(screen.pose()).apply([x, y, 0.]), seat.eye));
             // Behind the head there is more: it goes back as they lean.
             let behind = Pose(room.seat_frame(i)).axis(2);
-            let slack = if room != World::Cinema { 0.33 } else { 0.16 };
+            // In a bed it is on the pillows already.
+            let slack = match room {
+                World::Cinema => 0.16,
+                _ if room.plan().parts[seat.part].level => 0.2,
+                _ => 0.33,
+            };
             let rays: Vec<_> = rays
                 .chain([
                     behind.map(|v| v * slack),

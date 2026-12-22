@@ -9,17 +9,18 @@ const SOFA: f32 = -3.35;
 const BAY: f32 = 7.15;
 /// The middle of the bed.
 const BED: f32 = 4.5;
-const EYE: Point = [BED, -0.06, 9.93];
+/// Whoever lies there is propped up on pillows, well over the duvet.
+const EYE: Point = [BED, 0.1, 9.93];
 /// The middle of the pillows, behind the eyes of whoever lies on them.
 const PILLOW: f32 = 10.08;
 /// The eyes on the sofa are this far before its middle, clear of the cushion
 /// at their back.
 const FORWARD: f32 = 0.48;
-const RISE: f32 = 2.1;
+const RISE: f32 = 1.94;
 const REACH: f32 = 0.606;
 fn canopy() -> Screen {
     Screen {
-        // A 16 degree pillow lift. The normal passes through the middle pillow.
+        // The normal passes through the middle pillow.
         center: [BED, EYE[1] + RISE, EYE[2] - REACH],
         angles: [0., RISE.atan2(REACH), 0.],
         half: [1.37, 1.37 * 9. / 16.],
@@ -90,12 +91,12 @@ pub(super) fn seats() -> impl Iterator<Item = Seat> {
             number: i + 1,
             eye: [x, EYE[1], EYE[2]],
             rest: Rest {
-                // They lie flat, on the pillow and the duvet.
-                cushion: 0.2,
+                // They sit on the duvet, and lean far back into the pillows.
+                cushion: 0.36,
                 back: -0.5,
-                lean: 1.48,
+                lean: 1.12,
                 front: 2.,
-                feet: 0.2,
+                feet: 0.36,
                 lying: true,
                 arms: None,
             },
@@ -270,13 +271,37 @@ fn suite(b: &mut Builder, plan: &Plan) {
     for y in [0.85, 0.92] {
         b.block(Bronze, [BED, y, 10.68], [2.78, 0.02, 0.058]);
     }
-    // Each place has a pillow to lie on, and one that leans on the headboard.
+    // Each place has two pillows to lie on, one on the other, and one that
+    // leans on the headboard. Nobody has put them down quite straight.
     for seat in plan.seats.iter().filter(|s| s.part == super::BED) {
         let start = b.indices.len() as u32;
         let x = seat.eye[0];
-        pillow(b, [x, -0.345, 9.965], [0.70, 0.51], [0.1, 0.045], 0.);
-        pillow(b, [x, -0.165, 10.345], [0.68, 0.45], [0.085, 0.05], 1.26);
+        let off = [0.05, -0.07, 0.04][seat.number as usize - 1];
+        let mut put = |at, size, swell, turned| pillow(b, Pillow, at, size, swell, turned);
+        put(
+            [x + off * 0.3, -0.255, 9.93],
+            [0.74, 0.56],
+            [0.135, 0.09],
+            [0.2, off],
+        );
+        put(
+            [x - off * 0.4, -0.075, 10.14],
+            [0.71, 0.52],
+            [0.13, 0.09],
+            [0.55, -off * 1.4],
+        );
+        put(
+            [x + off * 0.3, 0.13, 10.41],
+            [0.7, 0.48],
+            [0.11, 0.07],
+            [1.22, off * 0.8],
+        );
         b.chairs.push(start..b.indices.len() as u32)
+    }
+    // Small ones between them.
+    for (side, m, turn) in [(-1., Jade, 0.16), (1., Clay, -0.12)] {
+        let at = [BED + side * 0.37, 0.13, 10.26];
+        pillow(b, m, at, [0.4, 0.38], [0.075, 0.06], [1.02, turn]);
     }
     duvet(b);
     for side in [-1., 1.] {
@@ -337,12 +362,20 @@ fn books(b: &mut Builder, x: f32, y: f32, z: f32) {
     }
 }
 /// One pillow, its middle and its size, how far it swells to either side of
-/// its seam, and how far it is turned up from lying flat.
+/// its seam, and how far it is turned up from lying flat, then round.
 #[cfg(test)]
-fn pillow(b: &mut Builder, [x, y, z]: Point, [w, d]: [f32; 2], swell: [f32; 2], up: f32) {
+fn pillow(
+    b: &mut Builder,
+    m: Material,
+    [x, y, z]: Point,
+    [w, d]: [f32; 2],
+    swell: [f32; 2],
+    [up, round]: [f32; 2],
+) {
     let (s, c) = up.sin_cos();
+    let (sr, cr) = round.sin_cos();
     for (side, swell) in [1., -1.].into_iter().zip(swell) {
-        b.surface(Pillow, [16, 12], false, |i, j| {
+        b.surface(m, [16, 12], false, |i, j| {
             // Finer toward the seam, where it curves most.
             let near = |k: usize, n: f32| ((k as f32 / n - 0.5) * PI).sin();
             let (u, v) = (near(i, 16.), side * near(j, 12.));
@@ -352,7 +385,13 @@ fn pillow(b: &mut Builder, [x, y, z]: Point, [w, d]: [f32; 2], swell: [f32; 2], 
             let full = ((1. - u.powi(4)) * (1. - v.powi(4))).max(0.).sqrt();
             let crease = 0.004 * (9. * u + 4. * v + 40. * x).sin() * (7. * v - 3. * u).cos();
             let h = side * full * (swell + crease);
-            ([x + a, y + h * c + e * s, z + e * c - h * s], 1.)
+            let back = e * c - h * s;
+            let at = [
+                x + a * cr + back * sr,
+                y + h * c + e * s,
+                z + back * cr - a * sr,
+            ];
+            (at, 1.)
         })
     }
 }
@@ -375,7 +414,7 @@ fn puff(x: f32, z: f32) -> f32 {
     let edge = edge.clamp(0., 1.);
     let folds = (5.3 * x + 2.1 * z).sin() * (3.7 * z - 1.9 * x).cos()
         + 0.5 * (9.1 * z + 3.3 * x + 1.).sin() * (6.7 * x).cos();
-    edge * edge * (3. - 2. * edge) * (0.017 + 0.011 * folds)
+    edge * edge * (3. - 2. * edge) * (0.03 + 0.016 * folds)
 }
 /// How far out a fold stands where it hangs, `q` meters along its edge.
 #[cfg(test)]

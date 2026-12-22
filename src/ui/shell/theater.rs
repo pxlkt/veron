@@ -1610,7 +1610,7 @@ mod tests {
             assert!(near(room.axis(2), Pose(ahead).axis(2)));
             let screen = room.then(plan.parts[t.film[0]].screen.pose());
             let [x, y, z] = Pose(Pose(screen).within(ahead)).origin();
-            assert!(x.abs() < 1e-3 && y > 2. && (-1. ..0.).contains(&z));
+            assert!(x.abs() < 1e-3 && y > 1.8 && (-1. ..0.).contains(&z));
         }
         // Another room leans back with who lies in it.
         t.click(5., Btn::Scene(Scene::Room(World::Cinema)), [0.; 3]);
