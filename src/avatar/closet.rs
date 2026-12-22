@@ -1,12 +1,14 @@
 //! The avatars there are to wear and what each has on. They are the folders
 //! in `~/.local/share/veron/avatars`, and before them the Tworpian that Veron
-//! comes with.
-use super::{Avatar, Look};
+//! comes with. After them come those a lobby's host has sent, for as long as
+//! the lobby lasts: they are somebody else's, and are not kept.
+use super::{Avatar, Fetch, Look};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
     sync::{Arc, mpsc},
+    time::{Duration, SystemTime},
 };
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -17,18 +19,35 @@ struct Kept {
     /// What each avatar has on, once they have chosen it.
     worn: BTreeMap<String, Vec<String>>,
 }
-type Found = (Vec<Arc<Avatar>>, Vec<String>);
+/// What is in the folders, by its path: how large it is and how old.
+type Marks = BTreeMap<PathBuf, (u64, Option<SystemTime>)>;
+type Found = (Vec<Arc<Avatar>>, Vec<String>, Marks);
+/// Folders that have changed are read once they have not for this long, as
+/// something may still be on its way into them.
+const SETTLES: Duration = Duration::from_millis(600);
+/// How many avatars a host can send, and what their keys begin with, which no
+/// folder's name does.
+const LENT: usize = 8;
+const FROM: &str = "lent/";
+type Lent = (Arc<Avatar>, Vec<String>, String);
 pub struct Closet {
-    /// The Tworpian, then the user's own by their names.
+    /// The Tworpian, the user's own by their names, and those they were sent.
     pub avatars: Vec<Arc<Avatar>>,
     /// Which folders are no avatars, and why.
     pub troubles: Vec<String>,
     kept: Kept,
+    /// The one they were sent that they wear, and what those have on.
+    lent: Option<String>,
+    tried: BTreeMap<String, Vec<String>>,
+    sent: Vec<mpsc::Receiver<Lent>>,
     path: Option<PathBuf>,
     dir: Option<PathBuf>,
+    marks: Marks,
     coming: Option<mpsc::Receiver<Found>>,
     /// The expression they have now. It is not kept.
     pub expression: Option<String>,
+    /// Who has just sent them which avatar, until they look.
+    pub news: Option<String>,
 }
 impl Default for Closet {
     fn default() -> Self {
@@ -36,12 +55,39 @@ impl Default for Closet {
             avatars: vec![Avatar::tworpian()],
             troubles: vec![],
             kept: Kept::default(),
+            lent: None,
+            tried: BTreeMap::new(),
+            sent: vec![],
             path: None,
             dir: None,
+            marks: Marks::new(),
             coming: None,
             expression: None,
+            news: None,
         }
     }
+}
+fn is_lent(avatar: &Avatar) -> bool {
+    avatar.key.starts_with(FROM)
+}
+/// Whether there is a body in it that can be moved, with this on.
+fn sound(avatar: &Avatar, worn: &[String]) -> anyhow::Result<()> {
+    super::rig::Rig::new(&avatar.folder, &avatar.models(worn)?, worn)?;
+    Ok(())
+}
+fn marks(dir: &Path) -> Marks {
+    let within = |dir: &Path| std::fs::read_dir(dir).into_iter().flatten().flatten();
+    let folders = within(dir).map(|e| e.path()).filter(|p| p.is_dir());
+    folders
+        .flat_map(|folder| {
+            let files: Vec<_> = within(&folder).map(|e| e.path()).collect();
+            files.into_iter().chain([folder])
+        })
+        .filter_map(|path| {
+            let about = std::fs::metadata(&path).ok()?;
+            Some((path, (about.len(), about.modified().ok())))
+        })
+        .collect()
 }
 impl Closet {
     /// What they chose is kept at `path`, and their avatars are in `dir`.
@@ -58,16 +104,51 @@ impl Closet {
         };
         let (tell, coming) = mpsc::channel();
         self.coming = Some(coming);
-        std::thread::spawn(move || drop(tell.send(find(&dir))));
+        let known = self.marks.clone();
+        std::thread::spawn(move || {
+            let marks = marks(&dir);
+            if marks == known {
+                return;
+            }
+            if !known.is_empty() {
+                std::thread::sleep(SETTLES);
+                if self::marks(&dir) != marks {
+                    return;
+                }
+            }
+            let (avatars, troubles) = find(&dir);
+            let _ = tell.send((avatars, troubles, marks));
+        });
+    }
+    /// The user's folder for avatars, which is there from now on.
+    pub fn dir(&self) -> Option<&Path> {
+        let dir = self.dir.as_deref()?;
+        std::fs::create_dir_all(dir).ok()?;
+        Some(dir)
     }
     pub fn update(&mut self) {
+        let mut arrived = vec![];
+        self.sent.retain(|coming| match coming.try_recv() {
+            Ok(lent) => {
+                arrived.push(lent);
+                false
+            }
+            Err(e) => e == mpsc::TryRecvError::Empty,
+        });
+        for lent in arrived {
+            self.take(lent)
+        }
         match self.coming.as_ref().map(|c| c.try_recv()) {
-            Some(Ok((found, troubles))) => {
+            Some(Ok((found, troubles, marks))) => {
                 self.coming = None;
-                self.troubles = troubles;
+                (self.troubles, self.marks) = (troubles, marks);
                 // One that is as it was stays the same.
                 let known = std::mem::take(&mut self.avatars);
-                self.avatars = [Avatar::tworpian()].into_iter().chain(found).collect();
+                let lent = known.iter().filter(|a| is_lent(a)).cloned();
+                self.avatars = ([Avatar::tworpian()].into_iter())
+                    .chain(found)
+                    .chain(lent)
+                    .collect();
                 for a in &mut self.avatars {
                     if let Some(same) = known.iter().find(|k| k.key == a.key && k.id == a.id) {
                         *a = same.clone()
@@ -78,38 +159,94 @@ impl Closet {
             _ => {}
         }
     }
+    /// Someone called `from` has sent them this one, whose files come from
+    /// `fetch`.
+    pub fn lend(&mut self, look: Look, fetch: Fetch, from: &str) {
+        let lent = self.avatars.iter().filter(|a| is_lent(a)).count();
+        if !look.sound() || look.parts.is_empty() || lent + self.sent.len() >= LENT {
+            return;
+        }
+        let (tell, coming) = mpsc::channel();
+        self.sent.push(coming);
+        let from = from.to_string();
+        std::thread::spawn(move || {
+            let open = || -> anyhow::Result<Avatar> {
+                let mut avatar = Avatar::of(&look.parts, fetch)?;
+                avatar.key = format!("{FROM}{}", avatar.id);
+                sound(&avatar, &look.worn)?;
+                Ok(avatar)
+            };
+            match open() {
+                Ok(avatar) => drop(tell.send((Arc::new(avatar), look.worn, from))),
+                Err(e) => eprintln!("the avatar that was sent: {e:#}"),
+            }
+        });
+    }
+    /// Who has chosen none has it on at once.
+    fn take(&mut self, (avatar, worn, from): Lent) {
+        self.news = Some(format!("{from} sent you {}", avatar.folder.name));
+        if self.avatars.iter().any(|a| a.key == avatar.key) {
+            return;
+        }
+        self.tried.insert(avatar.key.clone(), worn);
+        if self.avatar().key.is_empty() {
+            self.lent = Some(avatar.key.clone())
+        }
+        self.avatars.push(avatar)
+    }
+    /// The lobby is over, and with it what its host has sent.
+    pub fn give_back(&mut self) {
+        self.sent.clear();
+        self.tried.clear();
+        self.news = None;
+        if self.lent.take().is_some() {
+            self.expression = None
+        }
+        self.avatars.retain(|a| !is_lent(a))
+    }
     /// The one they wear.
     pub fn avatar(&self) -> &Arc<Avatar> {
-        let kept = self.avatars.iter().find(|a| a.key == self.kept.avatar);
-        kept.unwrap_or(&self.avatars[0])
+        let key = self.lent.as_ref().unwrap_or(&self.kept.avatar);
+        let chosen = self.avatars.iter().find(|a| a.key == *key);
+        chosen.unwrap_or(&self.avatars[0])
     }
     /// What it has on.
     pub fn worn(&self) -> Vec<String> {
-        let avatar = self.avatar();
-        match self.kept.worn.get(&avatar.key) {
+        self.on(self.avatar())
+    }
+    fn on(&self, avatar: &Avatar) -> Vec<String> {
+        let chosen = self.tried.get(&avatar.key);
+        match chosen.or_else(|| self.kept.worn.get(&avatar.key)) {
             Some(worn) => avatar.folder.settle(worn.clone()),
             None => avatar.folder.outfit(),
         }
     }
     /// The same, as others are told.
     pub fn shown(&self) -> Look {
-        let avatar = self.avatar();
+        Look {
+            expression: self.expression.clone(),
+            ..self.look_of(self.avatar())
+        }
+    }
+    /// One of theirs, with what it has on.
+    pub fn look_of(&self, avatar: &Avatar) -> Look {
         if avatar.parts.is_empty() {
-            return Look {
-                expression: self.expression.clone(),
-                ..Look::default()
-            };
+            return Look::default();
         }
         Look {
             parts: avatar.parts.clone(),
-            worn: self.worn(),
-            expression: self.expression.clone(),
+            worn: self.on(avatar),
+            expression: None,
         }
     }
     pub fn choose(&mut self, i: usize) {
-        if let Some(avatar) = self.avatars.get(i) {
+        let Some(avatar) = self.avatars.get(i).cloned() else {
+            return;
+        };
+        self.expression = None;
+        self.lent = is_lent(&avatar).then(|| avatar.key.clone());
+        if self.lent.is_none() {
             self.kept.avatar = avatar.key.clone();
-            self.expression = None;
             self.save()
         }
     }
@@ -117,8 +254,29 @@ impl Closet {
     pub fn toggle(&mut self, item: usize) {
         let avatar = self.avatar().clone();
         if let Some(item) = avatar.folder.wardrobe.get(item) {
-            let worn = avatar.folder.toggle(&self.worn(), &item.id);
-            self.kept.worn.insert(avatar.key.clone(), worn);
+            self.wear(avatar.folder.toggle(&self.worn(), &item.id))
+        }
+    }
+    /// Have all clothes of the outfit with this place on and no others, or
+    /// take off those of it that are.
+    pub fn change(&mut self, outfit: usize, on: bool) {
+        let avatar = self.avatar().clone();
+        let folder = &avatar.folder;
+        if let Some(outfit) = folder.outfits().get(outfit) {
+            let worn = self.worn();
+            self.wear(if on {
+                folder.change(&worn, Some(outfit))
+            } else {
+                folder.without(&worn, outfit)
+            })
+        }
+    }
+    fn wear(&mut self, worn: Vec<String>) {
+        let key = self.avatar().key.clone();
+        if key.starts_with(FROM) {
+            self.tried.insert(key, worn);
+        } else {
+            self.kept.worn.insert(key, worn);
             self.save()
         }
     }
@@ -139,7 +297,7 @@ impl Closet {
         }
     }
 }
-fn find(dir: &Path) -> Found {
+fn find(dir: &Path) -> (Vec<Arc<Avatar>>, Vec<String>) {
     let (mut avatars, mut troubles) = (vec![], vec![]);
     for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
         let (at, key) = (
@@ -157,7 +315,7 @@ fn find(dir: &Path) -> Found {
                 .iter()
                 .map(|i| i.id.clone())
                 .collect::<Vec<_>>();
-            super::rig::Rig::new(&a.folder, &a.models(&worn)?, &worn)?;
+            sound(&a, &worn)?;
             Ok(a)
         });
         match read {
@@ -217,6 +375,33 @@ mod tests {
         let look = load().shown();
         assert_eq!(look.worn, ["tall"]);
         assert!(look.sound() && look.parts.len() == 2);
+        // One that was sent is there until it is given back, and what they
+        // had chosen is as it was.
+        let mut c = load();
+        c.toggle(0);
+        let files = c.avatar().clone();
+        let fetch: Fetch = Arc::new(move |sum| {
+            let (name, _) = files.parts.iter().find(|p| p.1 == sum).unwrap();
+            files.get(name)
+        });
+        c.choose(0);
+        c.lend(look.clone(), fetch, "Pxl");
+        for _ in 0..500 {
+            c.update();
+            if c.news.is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10))
+        }
+        assert_eq!(c.news.as_deref(), Some("Pxl sent you Fox"));
+        assert_eq!((c.avatars.len(), c.shown()), (3, look.clone()));
+        c.toggle(1);
+        assert_eq!(c.worn(), ["tall", "short"]);
+        assert_eq!(load().avatar().key, "");
+        c.give_back();
+        assert_eq!((c.avatars.len(), &*c.avatar().key), (2, ""));
+        c.choose(1);
+        assert!(c.worn().is_empty());
         std::fs::remove_dir_all(dir).unwrap()
     }
 }

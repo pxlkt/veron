@@ -4,7 +4,7 @@
 use super::*;
 use crate::{
     avatar::figure::Stance,
-    environment::{Room, World},
+    environment::{Room, Seat, World},
     layout::{Facing, Lean},
 };
 /// The screen hangs this far away and this far above the center point.
@@ -26,6 +26,11 @@ const WALK: f32 = 1.8;
 const EYES: f32 = 1.6;
 /// Standing up and going up steps take about this long.
 const STEPS: f32 = 0.15;
+/// The pill on a chair a hand points at, how far below the eyes of whoever
+/// sits there it is, and from how far away it is there.
+const SIT: [f32; 2] = [84., 36.];
+const CHEST: f32 = 0.3;
+const FARTHEST: f32 = 9.5;
 const CURVE_TIME: f32 = 0.8;
 const GLOW_TIME: f32 = 0.6;
 /// The other windows sink down and back as they fade.
@@ -131,6 +136,8 @@ pub struct Theater {
     aside: Tween,
     /// Where the left stick has them walk, right and down.
     push: [f32; 2],
+    /// Where their hands point.
+    points: [Option<Matrix>; 2],
     immersion: Tween,
     tab: Tab,
     pub side: Side,
@@ -196,6 +203,7 @@ impl Default for Theater {
             blink: Tween::at(1.),
             aside: Tween::at(1.),
             push: [0.; 2],
+            points: [None; 2],
             immersion: Tween::at(1.),
             tab: Tab::Rooms,
             side: Side::Scenes,
@@ -455,12 +463,14 @@ impl Theater {
         }
     }
 }
-/// Take the left stick for walking, where there is a room to walk in. The
+/// Take where their hands point, for the chairs, and the left stick for
+/// walking, where there is a room to walk in. The
 /// other one scrolls and turns then. A hand that holds something pushes it.
 pub fn legs(d: &mut Desktop, mut sample: Sample) -> Sample {
     let busy = sample.grips[0] || d.shell.radial.engaged;
     let t = &mut d.shell.theater;
     t.push = [0.; 2];
+    t.points = sample.poses;
     if t.walks(d.now) && !busy {
         t.push = sample.sticks[0];
         sample.scroll = sample.sticks[1];
@@ -1006,6 +1016,90 @@ pub fn extras(r: &Registry, out: &mut Vec<Spec>) {
             out.push(pill)
         }
     }
+    chairs(r, out)
+}
+/// The chairs that hands point at can be sat in, once they have stood up or
+/// the taskbar is out: while they watch, nothing comes up over the picture, and
+/// a panel has the pointer to itself. What stands in front of the room is what
+/// is meant, though a chair may be nearer.
+fn chairs(r: &Registry, out: &mut Vec<Spec>) {
+    let d = &r.desktop;
+    let (t, m) = (&d.shell.theater, &d.shell.lobby);
+    let free = !d.shell.holds() && (t.stood() || !t.watching());
+    let Some(frame) = lobby::frame(d).filter(|_| free) else {
+        return;
+    };
+    let viewer = Pose(d.shell.head.unwrap_or_else(|| lobby::own(d))).origin();
+    let seats = &t.room.plan().seats;
+    let mut found = None;
+    for ray in t.points.into_iter().flatten() {
+        let Some((i, distance)) = met(seats, Pose(ray).within(frame)) else {
+            continue;
+        };
+        let mut beside = r
+            .windows
+            .iter()
+            .filter(|(id, _)| t.is_mini(**id) && r.reachable(**id));
+        let other =
+            touch(out, ray).is_some() || beside.any(|(_, w)| w.placement().hit(ray).is_some());
+        let mine = i == t.seat[0].seat && !t.stood();
+        if other || mine || found == Some(i) || distance > FARTHEST || m.taken(i) {
+            continue;
+        }
+        found = Some(i);
+        // It stands before the back of the chair, toward whoever looks.
+        let ([x, z], [wide, _]) = seats[i].middle();
+        let up = Pose(frame).axis(1);
+        let at = Pose(frame).apply([x, seats[i].eye[1] - CHEST, z]);
+        let to: [f32; 3] = std::array::from_fn(|i| viewer[i] - at[i]);
+        let away = crate::geom::dot(to, to).sqrt();
+        let near = (wide / 2.).min(away / 2.) / away;
+        let at = Pose::aimed(std::array::from_fn(|i| at[i] + to[i] * near), 0., 0.);
+        let pose = Pose(at).facing(viewer, up);
+        let [w, h] = SIT;
+        let mut c = Canvas::new(w, h);
+        c.fill([0., 0., w, h], h / 2., GLASS);
+        c.glyph(Glyph::Seat, [14., 0., 20., h], 20., Ink::Bright);
+        c.line([42., 0., w - 50., h], "Sit", 15., Ink::Bright);
+        // The first of them lights up. The second is wherever the laser
+        // meets the chair, which need not be on the pill.
+        c.hit([0., 0., w, h], h / 2., Btn::Seat(i));
+        let size = tags::size(away);
+        if let Some((_, at)) = Pose(ray).ray_plane(pose) {
+            let spot = [0, 1].map(|i| at[i] as f32 / (UNIT * size) + SIT[i] / 2.);
+            c.hit([spot[0] - h, spot[1] - h, 2. * h, 2. * h], h, Btn::Seat(i))
+        }
+        let mut pill = c.finish(&format!("chair.{i}"), pose, 1.);
+        pill.scale = size;
+        pill.solid = false;
+        pill.order = ZOrder::Raised;
+        out.push(pill)
+    }
+}
+/// The first chair that a ray in the room meets, from outside of it, and how
+/// far along it is.
+fn met(seats: &[Seat], ray: Matrix) -> Option<(usize, f32)> {
+    let (from, back) = (Pose(ray).origin(), Pose(ray).axis(2));
+    let along = |seat: &Seat| {
+        let (middle, size) = seat.middle();
+        let floor = seat.eye[1] - seat.rest.feet;
+        let reach = |at: f32, size: f32| [at - size / 2., at + size / 2.];
+        let sides = [
+            reach(middle[0], size[0]),
+            [floor, seat.eye[1]],
+            reach(middle[1], size[1]),
+        ];
+        let (mut enter, mut leave) = (0f32, f32::INFINITY);
+        for (i, side) in sides.into_iter().enumerate() {
+            let to = side.map(|v| (v - from[i]) / -back[i]);
+            enter = enter.max(to[0].min(to[1]));
+            leave = leave.min(to[0].max(to[1]))
+        }
+        (enter > 0. && enter < leave).then_some(enter)
+    };
+    let all = seats.iter().enumerate();
+    all.filter_map(|(i, seat)| Some((i, along(seat)?)))
+        .min_by(|a, b| a.1.total_cmp(&b.1))
 }
 /// Where the lobby's card begins, and where our own does.
 struct Columns {
@@ -1061,7 +1155,7 @@ pub fn draw(r: &Registry, a: f32) -> Spec {
             _ => picker(&mut c, t, m, d.now),
         }
     }
-    lobby::card(&mut c, m, columns.lobby);
+    lobby::card(&mut c, m, &s.dressing, columns.lobby);
     dressing::card(&mut c, &s.dressing, columns.own);
     c.finish(Panel::Theater.key(), pose, a)
 }
@@ -1226,8 +1320,7 @@ fn ticket(c: &mut Canvas, t: &Theater, m: &lobby::State) {
             let at = [area[0] - 16., y, 12., size[1]];
             c.label(at, seat.row.to_string(), 9.5, Ink::Dim)
         }
-        let own = m.link.own();
-        let taken = (m.link.members.iter()).any(|p| p.id != own && p.seat == i);
+        let taken = m.taken(i);
         let color = if t.seat[0].seat == i && !t.stood() {
             WHITE
         } else if taken {
@@ -1363,6 +1456,25 @@ mod tests {
             // Their own seat takes them back.
             t.click(20., Btn::Seat(home), [0.; 3]);
             assert!(!t.stood() && !t.walks(20.) && t.walks(22.));
+        }
+    }
+    #[test]
+    fn a_hand_points_at_the_first_chair_in_its_way() {
+        for world in World::ALL {
+            let plan = world.plan();
+            for (i, seat) in plan.seats.iter().enumerate() {
+                // From above, nothing is before it.
+                let ([x, z], _) = seat.middle();
+                let above = [x, seat.eye[1] + 1., z];
+                let down = Pose::aimed(above, 0., -std::f32::consts::FRAC_PI_2 + 0.001);
+                let (met, distance) = super::met(&plan.seats, down).unwrap();
+                assert_eq!(met, i, "{}", world.name());
+                assert!((distance - 1.).abs() < 0.01)
+            }
+            // Up at the ceiling there is none, and nobody meets their own.
+            let home = world.seat_frame(plan.home);
+            let up = Pose::aimed(Pose(home).origin(), 0., 1.4);
+            assert!(super::met(&plan.seats, up).is_none());
         }
     }
     #[test]

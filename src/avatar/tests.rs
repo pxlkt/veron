@@ -17,6 +17,17 @@ const LOUNGER: Rest = Rest {
     feet: 0.48,
     lying: true,
 };
+/// The Tworpian as an avatar of somebody's own.
+pub fn fox() -> Avatar {
+    let one = Avatar::tworpian();
+    let mut folder = one.folder.clone();
+    folder.name = "Fox".into();
+    let json = Bytes::from(serde_json::to_vec(&folder).unwrap());
+    let body = one.get(&folder.model).unwrap();
+    let got = HashMap::from([(FILE.to_string(), json), (folder.model.clone(), body)]);
+    let parts = got.iter().map(|(name, v)| (name.clone(), sum(v))).collect();
+    Avatar::new("fox", folder, Arc::new(parts), got)
+}
 fn now(stance: Stance) -> Now<'static> {
     Now {
         head: Pose::aimed([0.; 3], 0., 0.),
@@ -82,11 +93,41 @@ fn look_at_one() -> Result<()> {
         ("portrait", photo::Shot::Portrait(avatar.folder.outfit())),
         ("thumbnail", photo::Shot::Avatar),
     ] {
-        let pixels = photo::photograph(&gpu, &mut small, &avatar, &shot)?;
+        let pixels = photo::photograph(&gpu, &mut small, &avatar, &shot, &mut Default::default())?;
         crate::scene::tests::save(&dir.join(format!("{name}.png")), photo::SIZE, &pixels)?
     }
-    let mut dressed = Dressed::new(&gpu, &avatar, &avatar.folder.outfit(), 7)?;
-    for (name, now) in shows {
+    let folder = &avatar.folder;
+    let first = folder.outfit();
+    let mut looks: Vec<_> = shows
+        .iter()
+        .map(|(name, now)| (name.to_string(), *now, first.clone()))
+        .collect();
+    // Then each outfit, and each accessory on its own.
+    let mut others: Vec<_> = (folder.outfits().into_iter())
+        .map(|o| (o.to_string(), folder.change(&first, Some(o))))
+        .collect();
+    for i in folder
+        .wardrobe
+        .iter()
+        .filter(|i| i.kind == folder::Sort::Accessory)
+    {
+        others.push((
+            i.id.clone(),
+            folder.toggle(&folder.change(&[], None), &i.id),
+        ))
+    }
+    for (what, worn) in others {
+        for (name, now) in [&shows[0], &shows[2]] {
+            looks.push((format!("{what}-{name}"), *now, worn.clone()))
+        }
+    }
+    let mut dressed = Dressed::new(&gpu, &avatar, &first, 7, &Default::default())?;
+    let mut has = first;
+    for (name, now, worn) in looks {
+        if has != worn {
+            dressed = Dressed::new(&gpu, &avatar, &worn, 7, &dressed.skins)?;
+            has = worn
+        }
         for _ in 0..240 {
             dressed.figure.step(&now, 1. / 90.)
         }

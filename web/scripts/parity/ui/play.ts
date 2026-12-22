@@ -1,6 +1,8 @@
 //! Plays the steps of src/ui/shell/web.rs in the client.
 import { RELAXED } from "../../../src/avatar/figure.ts";
-import { PLAIN } from "../../../src/avatar/mod.ts";
+import tworpian from "../../../../assets/avatars/tworpian/avatar.json";
+import { read } from "../../../src/avatar/folder.ts";
+import { Avatar, PLAIN } from "../../../src/avatar/mod.ts";
 import type { Matrix, Pair } from "../../../src/ui/geom.ts";
 import { IDLE, Router, touch } from "../../../src/ui/mod.ts";
 import { Registry } from "../../../src/ui/registry.ts";
@@ -18,6 +20,8 @@ type Step =
   | { Head: Matrix }
   | { Turn: number }
   | { Walk: Pair }
+  | { Point: [Matrix | null, Matrix | null] }
+  | { Wardrobe: unknown }
   | { Stick: Pair }
   | { Open: [string, string, Pair] }
   | { Resize: [number, Pair] }
@@ -76,7 +80,14 @@ export function* play(
       shell.shortcuts(new Router(), r, { ...IDLE, scroll: [step.Turn, 0] });
       d.shell.view.latched = false;
     } else if ("Walk" in step) theater.legs(d, { ...IDLE, sticks: [step.Walk, [0, 0]] });
-    else if ("Stick" in step) {
+    else if ("Point" in step) theater.legs(d, { ...IDLE, poses: step.Point });
+    else if ("Wardrobe" in step) {
+      const { closet } = d.shell.dressing;
+      const wardrobe = step.Wardrobe;
+      const folder = read(JSON.stringify({ ...tworpian, name: "Fox", wardrobe }));
+      closet.avatars.push(Object.assign(Object.create(Avatar.tworpian), { key: "fox", folder }));
+      closet.choose(1);
+    } else if ("Stick" in step) {
       const [y, count] = step.Stick;
       for (let i = 1; i <= count; i++) d.shell.activity.stick(d.now + i * 0.02, y);
     } else if ("Open" in step) r.open(...step.Open);

@@ -104,13 +104,19 @@ def main():
     sounds = Sounds(Path(sys.argv[1]))
     steam = Steam(emit)
 
-    def launch(key):
-        # Launch only entries from our own GIO catalog. Pass the nested displays.
+    def nested():
         context = Gio.AppLaunchContext()
         for k in ("DISPLAY", "WAYLAND_DISPLAY"):
             if k in os.environ:
                 context.setenv(k, os.environ[k])
-        apps[key].launch([], context)
+        return context
+
+    def launch(key):
+        # Launch only entries from our own GIO catalog. Pass the nested displays.
+        apps[key].launch([], nested())
+
+    def folder(path):
+        Gio.AppInfo.launch_default_for_uri(Path(path).as_uri(), nested())
 
     def screen(arg):
         media.select(arg["pid"])
@@ -118,6 +124,7 @@ def main():
 
     handlers = {
         "launch": launch,
+        "folder": folder,
         "sound": lambda arg: sounds.play(arg["name"], arg["pan"]),
         "screen": screen,
         "media": media.action,

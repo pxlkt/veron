@@ -103,6 +103,8 @@ export interface Wear {
   model: Model;
   /** Its parts' own, in their order. */
   skins: Skin[];
+  /** By part, the indices of what is drawn of it, where some is left out. */
+  left: (Uint32Array<ArrayBuffer> | null)[];
   /** Three rows for each bone, from src/avatar/figure.ts. */
   bones: Float32Array;
   /** How much there is of each of the model's morphs. */

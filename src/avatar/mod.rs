@@ -36,7 +36,7 @@ pub struct Look {
     pub expression: Option<String>,
 }
 /// More files than this no avatar has.
-const FILES: usize = 64;
+const FILES: usize = 256;
 impl Look {
     /// Whether it could be one: this comes from strangers.
     pub fn sound(&self) -> bool {
@@ -133,6 +133,10 @@ impl Avatar {
             ..Self::new("", folder, parts.clone(), got)
         })
     }
+    /// Whether its files are the lobby's, and need not be brought there.
+    pub fn is_theirs(&self) -> bool {
+        self.fetch.is_some()
+    }
     pub fn get(&self, name: &str) -> Result<Bytes> {
         let got = || self.got.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(bytes) = got().get(name) {
@@ -146,7 +150,7 @@ impl Avatar {
     }
     /// The body's model and those that are worn.
     pub fn models(&self, worn: &[String]) -> Result<HashMap<String, Arc<Model>>> {
-        let items = self.folder.wardrobe.iter().filter(|i| worn.contains(&i.id));
+        let items = self.folder.seen(worn).into_iter();
         let names = [&self.folder.model]
             .into_iter()
             .chain(items.filter_map(|i| i.model.as_ref()));
@@ -159,4 +163,4 @@ impl Avatar {
     }
 }
 #[cfg(test)]
-mod tests;
+pub mod tests;

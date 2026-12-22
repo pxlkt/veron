@@ -1,9 +1,10 @@
 //! src/ui/shell/dressing.rs: who we are in a lobby: a card in theater's panel
-//! with our avatar as it is now, and the Dressing Room behind its button.
+//! with our avatar as it is now, and the Dressing Room behind its button. An
+//! outfit has a list of its own there, with all that belongs to it.
 import type { Mirror, Placement } from "../../contract.ts";
 import { Closet } from "../../avatar/closet.ts";
 import { Dressing } from "../../avatar/dressed.ts";
-import type { Sort } from "../../avatar/folder.ts";
+import { type Sort, change, count, outfits } from "../../avatar/folder.ts";
 import type { Avatar } from "../../avatar/mod.ts";
 import { Album, HERE, shown } from "../../avatar/photo.ts";
 import { Tween } from "../anim.ts";
@@ -37,6 +38,10 @@ const NAME = 22;
 const BETWEEN = 10;
 const TROUBLE = 18;
 const RADIUS = 14;
+/** How many clothes of an outfit are on, in its corner. */
+const COUNT = 24;
+/** What there is to do with a whole outfit, beside its first title. */
+const WHOLE: Pair = [78, 24];
 /** How far along it is scrolled, on the right. */
 const THUMB: Pair = [4, 48];
 /** The stick turns us this fast, in radians a second. */
@@ -44,12 +49,25 @@ const TURNS = 2.6;
 const REST = 0.2;
 const TILT = 10;
 
-/** Each by its place among all of its kind. */
-export type Act = { Avatar: number } | { Item: number } | { Expression: number };
+export type Act =
+  /** Each by its place among all of its kind. */
+  | { Avatar: number }
+  | { Item: number }
+  | { Expression: number }
+  /** Bring another avatar. */
+  | "Add"
+  /** Go into this outfit, and out of it. */
+  | { Outfit: number }
+  | "Back"
+  /** All clothes of the outfit that is open. */
+  | "Wear"
+  | "Strip";
 interface Tile {
   act: Act;
   name: string;
   on: boolean;
+  /** How many clothes of an outfit are on. */
+  count: number;
   picture: string | null;
 }
 /** A category of the list. */
@@ -71,57 +89,92 @@ export class State {
   /** We ourselves, as we are shown. */
   private own = new Dressing();
   turned = 0;
+  /** Another avatar can be brought: a headset has no files to choose from. */
+  adds = true;
+  /** The outfit that is open, by its name, and how far down the list it was. */
+  outfit: string | null = null;
+  left = 0;
   scroll = Tween.at();
   private glide = new Glide();
   private last = 0;
+  /** The outfit that is open, by its place among them. */
+  inside(): number | null {
+    const at = this.outfit === null ? -1 : outfits(this.closet.avatar.folder).indexOf(this.outfit);
+    return at < 0 ? null : at;
+  }
   shelves(): Shelf[] {
     const { closet, album } = this;
     const { avatar: chosen } = closet;
+    const { folder } = chosen;
     const worn = closet.worn();
-    const all: Shelf[] = [
-      {
-        name: "Avatars",
-        tiles: closet.avatars.map((a, i) => ({
-          act: { Avatar: i },
-          name: a.folder.name,
-          on: a === chosen,
-          picture: album.of(a, "Avatar"),
-        })),
-      },
-    ];
-    for (const [name, kind] of KINDS)
+    const names = outfits(folder);
+    const at = this.inside();
+    const inside = at === null ? null : names[at]!;
+    const all: Shelf[] = [];
+    if (inside === null) {
+      const tiles = closet.avatars.map((a, i): Tile => ({
+        act: { Avatar: i },
+        name: a.folder.name,
+        on: a === chosen,
+        count: 0,
+        picture: album.of(a, "Avatar"),
+      }));
+      if (this.adds) tiles.push({ act: "Add", name: "Add", on: false, count: 0, picture: null });
+      all.push({ name: "Avatars", tiles });
+    }
+    for (const [name, kind] of KINDS) {
+      if (inside === null && kind === "clothes")
+        all.push({
+          name: "Outfits",
+          tiles: names.map((name, i) => {
+            const on = count(folder, worn, name);
+            const picture = album.of(chosen, { Outfit: i });
+            return { act: { Outfit: i }, name, on: on > 0, count: on, picture };
+          }),
+        });
+      const tiles: Tile[] = [];
+      // What belongs to an outfit is only found in it.
+      for (const [i, item] of folder.wardrobe.entries()) {
+        if (item.kind !== kind || (item.outfit ?? null) !== inside) continue;
+        const picture = album.of(chosen, { Item: i });
+        tiles.push({ act: { Item: i }, name: item.name, on: worn.includes(item.id), count: 0, picture });
+      }
+      all.push({ name, tiles });
+    }
+    if (inside === null)
       all.push({
-        name,
-        tiles: chosen.folder.wardrobe.flatMap((item, i): Tile[] =>
-          item.kind === kind
-            ? [
-                {
-                  act: { Item: i },
-                  name: item.name,
-                  on: worn.includes(item.id),
-                  picture: album.of(chosen, { Item: i }),
-                },
-              ]
-            : [],
-        ),
+        name: "Expressions",
+        tiles: folder.face.expressions.map((e, i) => ({
+          act: { Expression: i },
+          name: e.name,
+          on: closet.expression === e.id,
+          count: 0,
+          picture: album.of(chosen, { Expression: i }),
+        })),
       });
-    all.push({
-      name: "Expressions",
-      tiles: chosen.folder.face.expressions.map((e, i) => ({
-        act: { Expression: i },
-        name: e.name,
-        on: closet.expression === e.id,
-        picture: album.of(chosen, { Expression: i }),
-      })),
-    });
     return all.filter((shelf) => shelf.tiles.length);
+  }
+  /** What there is to do with the whole outfit that is open. */
+  all(): [string, Act][] {
+    const at = this.inside();
+    if (at === null) return [];
+    const { folder } = this.closet.avatar;
+    const worn = this.closet.worn();
+    const outfit = outfits(folder)[at]!;
+    const out: [string, Act][] = [];
+    if (`${change(folder, worn, outfit)}` !== `${worn}`) out.push(["Wear all", "Wear"]);
+    if (count(folder, worn, outfit)) out.push(["Take off", "Strip"]);
+    return out;
   }
   most(): number {
     const all = this.shelves().reduce((sum, shelf) => sum + heightOf(shelf), 0);
-    return Math.max(all + this.closet.troubles.length * TROUBLE - BETWEEN - VIEW[3], 0);
+    const troubles = this.inside() === null ? this.closet.troubles.length * TROUBLE : 0;
+    return Math.max(all + troubles - BETWEEN - VIEW[3], 0);
   }
   /** The Dressing Room opens. */
   enter(): void {
+    this.closet.news = null;
+    this.outfit = null;
     this.scroll.snap(0);
   }
   /** Down the list by this many pixels of it. */
@@ -164,9 +217,23 @@ export class State {
 }
 export function click(d: Desktop, act: Act): void {
   const s = d.shell.dressing;
-  if ("Avatar" in act) {
+  if (act === "Add") {
+    d.shell.send({ avatar: "add" });
+    return;
+  }
+  if (act === "Back") {
+    s.outfit = null;
+    s.scroll.snap(s.left);
+  } else if (act === "Wear" || act === "Strip") {
+    const at = s.inside();
+    if (at !== null) s.closet.change(at, act === "Wear");
+  } else if ("Avatar" in act) {
     s.closet.choose(act.Avatar);
     s.turned = 0;
+  } else if ("Outfit" in act) {
+    s.outfit = outfits(s.closet.avatar.folder)[act.Outfit] ?? null;
+    s.left = s.scroll.value(d.now);
+    s.scroll.snap(0);
   } else if ("Item" in act) s.closet.toggle(act.Item);
   else s.closet.express(act.Expression);
   // There may be less to scroll through now.
@@ -203,7 +270,8 @@ export function mirror(d: Desktop): Mirror | null {
 export function card(c: Canvas, s: State, x: number): void {
   const [w, h] = CARD;
   c.fill([x, 0, w, h], 22, GLASS);
-  c.line([x + 14, 11, w - 28, 16], s.closet.avatar.folder.name, 11.5, "Dim");
+  const { news, avatar } = s.closet;
+  c.line([x + 14, 11, w - 28, 16], news ?? avatar.folder.name, 11.5, news ? "Bright" : "Dim");
   const [left, y, wide, high] = BUTTON;
   c.button([x + left, y, wide, high], { Text: "Dressing Room" }, { Open: "Dressing" });
 }
@@ -219,8 +287,9 @@ export function draw(d: Desktop, a: number): Spec {
   c.fill([0, 0, w, h], 22, GLASS);
   const back: Rect = [12, 12, 30, 30];
   c.glyph("Left", back, 24, "Bright");
-  c.hit(back, 10, { Open: "Theater" });
-  c.line([48, 12, 200, 30], "Dressing Room", 16, "Bright");
+  const inside = s.inside() === null ? null : s.outfit;
+  c.hit(back, 10, inside === null ? { Open: "Theater" } : { Dress: "Back" });
+  c.line([48, 12, 200, 30], inside ?? "Dressing Room", 16, "Bright");
   const scrolled = s.scroll.value(d.now);
   // The ring round what is on is a little wider than its tile.
   const [x, y, wide, high] = VIEW;
@@ -228,7 +297,18 @@ export function draw(d: Desktop, a: number): Spec {
   let top = y - scrolled;
   for (const [k, shelf] of s.shelves().entries()) {
     c.line([x, top, wide, TITLE - 6], shelf.name, 13, "Bright");
-    for (const [i, { act, name, on, picture }] of shelf.tiles.entries()) {
+    if (k === 0) {
+      const [w, h] = WHOLE;
+      for (const [i, [label, act]] of s.all().reverse().entries()) {
+        const r: Rect = [x + wide - w - i * (w + 8), top - 1, w, h];
+        const shown = seen(r);
+        if (!shown) continue;
+        c.fill(r, 8, HI);
+        c.text(r, label, 11.5);
+        c.hit(shown, 8, { Dress: act });
+      }
+    }
+    for (const [i, { act, name, on, count, picture }] of shelf.tiles.entries()) {
       const r: Rect = [
         x + (i % ACROSS) * (TILE + GAP),
         top + TITLE + Math.floor(i / ACROSS) * (TILE + NAME),
@@ -239,12 +319,18 @@ export function draw(d: Desktop, a: number): Spec {
       if (!shown) continue;
       c.fill(r, RADIUS, on ? ON : HI);
       if (picture) c.art(r, RADIUS, picture, 1);
+      if (act === "Add") c.glyph("Plus", r, 32, "Bright");
       if (on) c.outline(r, RADIUS, 2, WHITE);
+      if (count > 0) {
+        const [x, y] = [r[0], r[1]].map((v) => v + TILE - COUNT - 6) as Pair;
+        c.fill([x, y, COUNT, COUNT], COUNT / 2, WHITE);
+        c.label([x, y, COUNT, COUNT], `${count}`, 13, "Dark");
+      }
       c.label([r[0], r[1] + TILE, TILE, NAME - 4], name, 11, on ? "Bright" : "Dim");
       c.hit(shown, RADIUS, { Dress: act });
     }
     top += heightOf(shelf);
-    if (k > 0) continue;
+    if (k > 0 || inside !== null) continue;
     for (const why of s.closet.troubles) {
       c.line([x, top - BETWEEN, wide, TROUBLE], why, 11, "Dim");
       top += TROUBLE;

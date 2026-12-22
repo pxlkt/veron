@@ -23,7 +23,9 @@ export type ToGuest =
   | { welcome: number }
   | { refused: "password" | "full" }
   | { lobby: { room: Hosted; members: Member[] } }
-  | { caption: Caption };
+  | { caption: Caption }
+  /** The host has sent us an avatar, with this on. */
+  | { gift: Look };
 export type FromGuest =
   | { join: { name: string; password: string } }
   | { seat: number }

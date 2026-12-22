@@ -47,7 +47,6 @@ const menu = find<HTMLButtonElement>("#menu");
 const said = find<HTMLOutputElement>("output");
 const enter = find<HTMLButtonElement>("#enter");
 const folder = find<HTMLInputElement>("#folder");
-const own = find<HTMLButtonElement>("#avatar");
 
 const renderer = createRenderer(canvas);
 export const r = new Registry((r) => {
@@ -82,6 +81,7 @@ s.dressing.album = new Album((...shot) => renderer.photograph(...shot));
 s.told({ event: "cinema", unavailable: "" });
 s.services = (request) => {
   if ("media" in request && film) act(film, request.media.action);
+  if ("avatar" in request) choose();
   if (!("lobby" in request)) return;
   if (request.lobby === "leave") lobby?.leave();
   else if (request.lobby === "join") void toCode();
@@ -109,6 +109,12 @@ function play(next: Film): void {
   const id = show(next);
   next.playing = true;
   fullscreen(id);
+}
+/** Have them choose an avatar's folder. A finger counts as a press only once it
+ *  is let go. */
+function choose(): void {
+  if (navigator.userActivation?.isActive !== false) folder.click();
+  else window.addEventListener("pointerup", () => folder.click(), { once: true });
 }
 /** Go where one says which lobby to join. */
 async function toCode(): Promise<void> {
@@ -218,7 +224,7 @@ function step(time: number, { head, sample, curls }: Hands): void {
   start.hidden = about !== null || on || s.theater.prompt !== null;
   join.hidden = about === null || lobby !== null;
   menu.hidden = !on || headset !== null;
-  own.hidden = lobby === null || headset !== null;
+  s.dressing.adds = headset === null;
   page.still = s.pressed;
   canvas.style.cursor = d.highlights.hover ? "pointer" : "";
 }
@@ -298,7 +304,6 @@ file.addEventListener("change", async () => {
     said.value = `${chosen.name} does not play here`;
   }
 });
-own.addEventListener("click", () => folder.click());
 folder.addEventListener("change", async () => {
   const files = [...(folder.files ?? [])];
   folder.value = "";
@@ -312,7 +317,6 @@ folder.addEventListener("change", async () => {
     console.error(error);
     said.value = `Not an avatar: ${(error as Error).message}`;
   }
-  own.blur();
 });
 menu.addEventListener("click", () => {
   page.tap("KeyX");

@@ -219,6 +219,10 @@ pub fn ring(c: &mut Canvas, [x, y]: [f32; 2], size: f32) {
     let r = [x - 2.5, y - 2.5, size + 5., size + 5.];
     c.outline(r, size / 2. + 2.5, 2., voice::HEARD)
 }
+/// How large something is made that is read from this far away.
+pub fn size(away: f32) -> f32 {
+    (away / NEAR).powf(0.85).clamp(*SIZES.start(), *SIZES.end())
+}
 fn tag(p: &Person, picture: Option<&str>, now: f32) -> Canvas {
     let k = p.speaks.value(now);
     let full = k.clamp(0., 1.);
@@ -278,7 +282,7 @@ pub fn draw(d: &Desktop, out: &mut Vec<Spec>) {
         let middle = Pose(head).origin();
         let away: [f32; 3] = std::array::from_fn(|i| middle[i] - viewer[i]);
         let away = crate::geom::dot(away, away).sqrt();
-        let size = (away / NEAR).powf(0.85).clamp(*SIZES.start(), *SIZES.end());
+        let size = size(away);
         let mut hang = |c: Canvas, key: String, high: f32, alpha: f32| {
             let by = p.top() + OVER + high * UNIT * size;
             let at: [f32; 3] = std::array::from_fn(|i| middle[i] + up[i] * by);

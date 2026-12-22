@@ -4,7 +4,8 @@
 use super::{
     Avatar, Fetch,
     figure::{Figure, Now, Stance},
-    folder::Look,
+    folder::{Item, Look},
+    model::Model,
     photo::Frame,
     rig::Rig,
 };
@@ -23,42 +24,61 @@ const PICTURE: i32 = 2048;
 const AGAIN: Duration = Duration::from_millis(700);
 const TRIES: u32 = 9;
 
+/// Pictures on the graphics card, by what is in them. Those that stay on
+/// through a change are not read again, which is most of what one takes.
+pub type Skins = HashMap<String, Arc<Skin>>;
 pub struct Dressed {
     pub figure: Figure,
     wears: Vec<Wear>,
+    /// All that this has on.
+    pub skins: Skins,
 }
 impl Dressed {
-    /// Reads and uploads all that is worn.
-    pub fn new(gpu: &Arc<Gpu>, avatar: &Avatar, worn: &[String], seed: u32) -> Result<Self> {
+    /// Reads and uploads all that is worn, except for the pictures of
+    /// `before`.
+    pub fn new(
+        gpu: &Arc<Gpu>,
+        avatar: &Avatar,
+        worn: &[String],
+        seed: u32,
+        before: &Skins,
+    ) -> Result<Self> {
         let rig = Rig::new(&avatar.folder, &avatar.models(worn)?, worn)?;
-        let mut skins = HashMap::new();
+        let mut skins = Skins::new();
         let mut skin = |look: &Look| -> Result<(Arc<Skin>, Look)> {
-            let made = match skins.get(&look.picture) {
-                Some(made) => Arc::clone(made),
-                None => {
-                    let made = match &look.picture {
-                        Some(name) => picture(&avatar.get(name)?)
-                            .and_then(|(rgba, size)| Skin::new(gpu, rgba, size))
-                            .with_context(|| name.clone())?,
-                        None => Skin::plain(gpu)?,
-                    };
-                    skins.insert(look.picture.clone(), made.clone());
-                    made
-                }
+            // Where there is no picture, it is a plain one.
+            let sum = match &look.picture {
+                Some(name) => avatar.parts.get(name).with_context(|| name.clone())?,
+                None => "",
             };
+            let made = match skins.get(sum).or_else(|| before.get(sum)) {
+                Some(made) => made.clone(),
+                None => match &look.picture {
+                    Some(name) => picture(&avatar.get(name)?)
+                        .and_then(|(rgba, size)| Skin::new(gpu, rgba, size))
+                        .with_context(|| name.clone())?,
+                    None => Skin::plain(gpu)?,
+                },
+            };
+            skins.insert(sum.into(), made.clone());
             Ok((made, look.clone()))
         };
-        let wears = rig.models.iter().map(|m| {
+        let items = avatar.folder.seen(worn);
+        let wears = rig.models.iter().enumerate().map(|(i, m)| {
             let looks = m.looks.iter().map(&mut skin).collect::<Result<_>>()?;
-            Ok(Wear::new(
-                m.model.clone(),
-                Shape::new(gpu, &m.model)?,
-                looks,
-            ))
+            // Clothes hide what they cover of the body, and of nothing else.
+            let left = if i == 0 {
+                left(avatar, &m.model, &items)?
+            } else {
+                m.model.parts.iter().map(|_| None).collect()
+            };
+            let shape = Shape::new(gpu, &m.model, &left)?;
+            Ok(Wear::new(m.model.clone(), shape, looks))
         });
         Ok(Self {
             wears: wears.collect::<Result<_>>()?,
             figure: Figure::new(rig, seed),
+            skins,
         })
     }
     /// As they are after the figure's last step.
@@ -68,6 +88,30 @@ impl Dressed {
             .map(|(i, w)| w.frame(&f.bones(i), &f.morphs[i]))
             .collect()
     }
+}
+/// By the body's parts, the indices of the triangles these items leave of it,
+/// where they hide any. A triangle goes if its middle is on black.
+fn left(avatar: &Avatar, body: &Model, items: &[&Item]) -> Result<Vec<Option<Vec<u32>>>> {
+    let mut left: Vec<Option<Vec<u32>>> = body.parts.iter().map(|_| None).collect();
+    for (material, file) in items.iter().flat_map(|i| &i.hides) {
+        let (rgba, [w, h]) = picture(&avatar.get(file)?).with_context(|| file.clone())?;
+        let dark = |uv: [f32; 2]| {
+            let at = |v: f32, n: u32| ((v * n as f32).max(0.) as usize).min(n as usize - 1);
+            rgba[(at(uv[1], h) * w as usize + at(uv[0], w)) * 4] < 128
+        };
+        for (part, left) in body.parts.iter().zip(&mut left) {
+            if part.material != *material {
+                continue;
+            }
+            let all = left.as_ref().unwrap_or(&part.indices);
+            let stays = all.as_chunks::<3>().0.iter().filter(|corners| {
+                let uv = corners.map(|i| part.rest[i as usize].uv);
+                !dark([0, 1].map(|k| (uv[0][k] + uv[1][k] + uv[2][k]) / 3.))
+            });
+            *left = Some(stays.flatten().copied().collect())
+        }
+    }
+    Ok(left)
 }
 /// What to put on.
 #[derive(Clone)]
@@ -141,10 +185,11 @@ impl Dressing {
         self.coming = Some(coming);
         let bare = self.dressed.is_none();
         let (worn, patience) = (worn.to_vec(), Arc::downgrade(&self.patience));
+        let before = (self.dressed.as_ref()).map_or_else(Skins::new, |d| d.skins.clone());
         std::thread::spawn(move || {
             let put_on = |avatar: &Arc<Avatar>, worn: &[String]| {
                 let worn = avatar.folder.settle(worn.to_vec());
-                let dressed = Dressed::new(&gpu, avatar, &worn, seed)?;
+                let dressed = Dressed::new(&gpu, avatar, &worn, seed, &before)?;
                 Ok::<_, anyhow::Error>(Coming::Dressed(avatar.clone(), Box::new(dressed)))
             };
             // Nobody is invisible while their avatar is on its way.

@@ -286,7 +286,7 @@ impl Shell {
         if p != Some(Panel::Launcher) {
             self.launcher.search = false
         }
-        self.lobby.field = None
+        (self.lobby.field, self.lobby.who) = (None, None)
     }
     /// Whether a panel is there to be used. The keyboard is there beside one
     /// that asks for something to be typed, unless another is out.
@@ -294,6 +294,12 @@ impl Shell {
         let types =
             p == Panel::Keyboard && self.lobby.field.is_some() && !self.keyboard.apart.open();
         self.open == Some(p) || types
+    }
+    /// Whether a panel has the pointer to itself: while it is open, the apps
+    /// and the room behind it do not feel the lasers, wherever they are. The
+    /// keyboard types into what is behind it, so it leaves them the pointer.
+    pub fn holds(&self) -> bool {
+        self.open.is_some_and(|p| p != Panel::Keyboard)
     }
     fn motion(&self, p: Panel) -> &Tween {
         &self.panels[p as usize]
@@ -922,6 +928,7 @@ pub fn route(
     let down = sample.buttons[0] && !router.buttons[0];
     d.highlights.hover = hit.map(|h| h.0).filter(|b| b.lights()).map(Lit::Shell);
     let Some((b, (pose, length), handle)) = hit else {
+        // A press beside a panel closes it, and does no more.
         if down && s.open.is_some() {
             s.show(now, None);
             s.pressed = true;
@@ -1439,6 +1446,20 @@ mod tests {
         frames(&mut r, &mut router, &sample, &mut time, 1);
         assert_eq!(r.desktop.shell.elsewhere.watching(), ["22.desktop"]);
         assert_eq!(r.desktop.shell.open, None);
+    }
+    #[test]
+    fn an_open_panel_has_the_pointer_to_itself() {
+        let mut s = Shell::default();
+        assert!(!s.holds());
+        for p in Panel::ALL {
+            s.show(0., Some(p));
+            assert_eq!(s.holds(), p != Panel::Keyboard, "{}", p.key())
+        }
+        s.show(0., None);
+        // In theater an app is used with the taskbar there.
+        s.theater.begin(0., 1);
+        s.theater.menu = true;
+        assert!(!s.holds())
     }
     #[test]
     fn rearm_turn_and_separate_face_buttons() {

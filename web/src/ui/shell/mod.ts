@@ -142,7 +142,13 @@ export class Shell {
     if (p === "Dressing" && this.open !== p) this.dressing.enter();
     if (p === "Theater" && this.open !== p) this.theater.side = "Scenes";
     this.open = p;
+    this.lobby.who = null;
     for (const panel of PANELS) this.panels[panel].toggle(now, p === panel, PANEL, "Out");
+  }
+  /** Whether a panel has the pointer to itself: while it is open, the room
+   *  behind it does not feel the lasers, wherever they are. */
+  holds(): boolean {
+    return this.open !== null;
   }
   progress(now: number, p: Panel): number {
     return this.panels[p].value(now);
@@ -342,10 +348,13 @@ export function click(r: Registry, b: Btn): void {
       r.command({ Focus: ids[0]! });
     } else for (const id of ids) r.minimize(id, true);
   } else if ("Answer" in b) theater.answer(r, ...b.Answer);
-  else if ("Lobby" in b)
-    s.send({
-      lobby: typeof b.Lobby === "object" ? "join" : b.Lobby === "Leave" ? "leave" : "mic",
-    });
+  else if ("Lobby" in b) {
+    const act = b.Lobby;
+    if (act === "Leave") s.send({ lobby: "leave" });
+    else if (act === "Mic") s.send({ lobby: "mic" });
+    else if (typeof act === "object" && "Type" in act) s.send({ lobby: "join" });
+    else s.lobby.click(act);
+  }
   else if ("Dress" in b) dressing.click(r.desktop, b.Dress);
   // The host has the seats, and says whether this one is free.
   // Back into their own, the host need not be asked.
@@ -478,6 +487,7 @@ export function route(
   const met = touch(d.frame, ray);
   const down = sample.clicks[hand] && !router.last.clicks[hand];
   if (!met || met.distance >= clients[hand]!) {
+    // A press beside a panel closes it, and does no more.
     if (down && s.open !== null) {
       s.show(now, null);
       s.pressed = true;

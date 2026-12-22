@@ -163,6 +163,23 @@ pub struct Seat {
     /// The chair from above, in x and z.
     pub shape: Vec<[f32; 2]>,
 }
+impl Seat {
+    /// The middle of the chair and its size, in x and z.
+    pub fn middle(&self) -> ([f32; 2], [f32; 2]) {
+        let end = |i: usize, pick: fn(f32, f32) -> f32| {
+            let all = self.shape.iter().map(|p| p[i]);
+            all.reduce(pick).unwrap_or_default()
+        };
+        let (low, high) = (
+            [0, 1].map(|i| end(i, f32::min)),
+            [0, 1].map(|i| end(i, f32::max)),
+        );
+        (
+            [0, 1].map(|i| (low[i] + high[i]) / 2.),
+            [0, 1].map(|i| high[i] - low[i]),
+        )
+    }
+}
 /// A world's geometry on the GPU.
 pub struct Hall {
     geometry: Arc<Geometry>,

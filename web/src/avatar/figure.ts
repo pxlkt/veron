@@ -272,7 +272,7 @@ export class Figure {
         hand = [add(eyes, sub(wrist, here), small), then(palm, back(arm.palm))];
       }
       reach(rig, arm, side, hand, hips, line, seated, chest, goal, set);
-      this.curl(arm, now.curls[i]!, goal, set);
+      this.curl(arm, rig.grips[i] ?? now.curls[i]!, goal, set);
     }
     this.stand(rest, floor, hips, since, goal, set);
     if (seated) this.tuck(goal, set);

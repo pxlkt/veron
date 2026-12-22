@@ -1,6 +1,7 @@
 //! Who we are in a lobby: a card in theater's panel with our avatar as it is
 //! now, and the Dressing Room behind its button, where all there is to choose
-//! stands in one list as the games do. What is pressed is worn at once.
+//! stands in one list as the games do. What is pressed is worn at once. An
+//! outfit has a list of its own, with all that belongs to it.
 use super::*;
 use crate::{
     avatar::{
@@ -36,6 +37,12 @@ const NAME: f32 = 22.;
 const BETWEEN: f32 = 10.;
 const TROUBLE: f32 = 18.;
 const RADIUS: f32 = 14.;
+/// How many clothes of an outfit are on, in its corner.
+const COUNT: f32 = 24.;
+/// What there is to do with a whole outfit, beside its first title.
+const WHOLE: [f32; 2] = [78., 24.];
+/// The folders are looked through this often while they are shown.
+const LOOKS: f32 = 2.;
 /// How far along it is scrolled, on the right.
 const THUMB: [f32; 2] = [4., 48.];
 /// The stick turns us this fast, in radians a second.
@@ -50,6 +57,14 @@ pub enum Act {
     Avatar(usize),
     Item(usize),
     Expression(usize),
+    /// Bring another avatar.
+    Add,
+    /// Go into this outfit, and out of it.
+    Outfit(usize),
+    Back,
+    /// All clothes of the outfit that is open.
+    Wear,
+    Strip,
 }
 #[derive(Default)]
 pub struct State {
@@ -58,6 +73,10 @@ pub struct State {
     /// We ourselves, as we are shown.
     own: Dressing,
     turned: f32,
+    /// The outfit that is open, by its name, and how far down the list it was.
+    outfit: Option<String>,
+    left: f32,
+    looked: f32,
     scroll: Tween,
     glide: crate::input::Glide,
     last: f32,
@@ -65,8 +84,15 @@ pub struct State {
 /// A category of the list.
 struct Shelf {
     name: &'static str,
-    /// What is pressed, what it is called, whether it is on, and its picture.
-    tiles: Vec<(Act, String, bool, Option<String>)>,
+    tiles: Vec<Tile>,
+}
+struct Tile {
+    act: Act,
+    name: String,
+    on: bool,
+    /// How many clothes of an outfit are on.
+    count: usize,
+    picture: Option<String>,
 }
 impl Shelf {
     fn height(&self) -> f32 {
@@ -75,57 +101,108 @@ impl Shelf {
     }
 }
 impl State {
+    /// The outfit that is open, by its place among them.
+    fn inside(&self) -> Option<usize> {
+        let name = self.outfit.as_deref()?;
+        let outfits = self.closet.avatar().folder.outfits();
+        outfits.iter().position(|o| *o == name)
+    }
     fn shelves(&self) -> Vec<Shelf> {
         let closet = &self.closet;
         let (chosen, worn) = (closet.avatar(), closet.worn());
-        let avatars = closet.avatars.iter().enumerate().map(|(i, a)| {
-            let picture = self.album.of(a, &Shot::Avatar);
-            (
-                Act::Avatar(i),
-                a.folder.name.clone(),
-                Arc::ptr_eq(a, chosen),
-                picture,
-            )
-        });
-        let mut all = vec![Shelf {
-            name: "Avatars",
-            tiles: avatars.collect(),
-        }];
+        let folder = &chosen.folder;
+        let outfits = folder.outfits();
+        let inside = self.inside().map(|i| outfits[i]);
+        let mut all = vec![];
+        if inside.is_none() {
+            let avatars = closet.avatars.iter().enumerate().map(|(i, a)| Tile {
+                act: Act::Avatar(i),
+                name: a.folder.name.clone(),
+                on: Arc::ptr_eq(a, chosen),
+                count: 0,
+                picture: self.album.of(a, &Shot::Avatar),
+            });
+            let add = Tile {
+                act: Act::Add,
+                name: "Add".into(),
+                on: false,
+                count: 0,
+                picture: None,
+            };
+            all.push(Shelf {
+                name: "Avatars",
+                tiles: avatars.chain([add]).collect(),
+            })
+        }
         for (name, kind) in [
             ("Hair", Sort::Hair),
             ("Clothes", Sort::Clothes),
             ("Accessories", Sort::Accessory),
             ("Toggles", Sort::Toggle),
         ] {
-            let items = chosen.folder.wardrobe.iter().enumerate();
-            let tiles = items
-                .filter(|(_, item)| item.kind == kind)
-                .map(|(i, item)| {
-                    let picture = self.album.of(chosen, &Shot::Item(i));
-                    (
-                        Act::Item(i),
-                        item.name.clone(),
-                        worn.contains(&item.id),
-                        picture,
-                    )
+            if inside.is_none() && kind == Sort::Clothes {
+                let tiles = outfits.iter().enumerate().map(|(i, name)| {
+                    let count = folder.count(&worn, name);
+                    Tile {
+                        act: Act::Outfit(i),
+                        name: name.to_string(),
+                        on: count > 0,
+                        count,
+                        picture: self.album.of(chosen, &Shot::Outfit(i)),
+                    }
                 });
+                all.push(Shelf {
+                    name: "Outfits",
+                    tiles: tiles.collect(),
+                })
+            }
+            // What belongs to an outfit is only found in it.
+            let items = folder.wardrobe.iter().enumerate();
+            let items = items.filter(|(_, i)| i.kind == kind && i.outfit.as_deref() == inside);
+            let tiles = items.map(|(i, item)| Tile {
+                act: Act::Item(i),
+                name: item.name.clone(),
+                on: worn.contains(&item.id),
+                count: 0,
+                picture: self.album.of(chosen, &Shot::Item(i)),
+            });
             all.push(Shelf {
                 name,
                 tiles: tiles.collect(),
             })
         }
-        let faces = chosen.folder.face.expressions.iter().enumerate();
-        let tiles = faces.map(|(i, e)| {
-            let on = closet.expression.as_ref() == Some(&e.id);
-            let picture = self.album.of(chosen, &Shot::Expression(i));
-            (Act::Expression(i), e.name.clone(), on, picture)
-        });
-        all.push(Shelf {
-            name: "Expressions",
-            tiles: tiles.collect(),
-        });
+        if inside.is_none() {
+            let faces = folder.face.expressions.iter().enumerate();
+            let tiles = faces.map(|(i, e)| Tile {
+                act: Act::Expression(i),
+                name: e.name.clone(),
+                on: closet.expression.as_ref() == Some(&e.id),
+                count: 0,
+                picture: self.album.of(chosen, &Shot::Expression(i)),
+            });
+            all.push(Shelf {
+                name: "Expressions",
+                tiles: tiles.collect(),
+            })
+        }
         all.retain(|shelf| !shelf.tiles.is_empty());
         all
+    }
+    /// What there is to do with the whole outfit that is open.
+    fn whole(&self) -> Vec<(&'static str, Act)> {
+        let Some(i) = self.inside() else {
+            return vec![];
+        };
+        let (folder, worn) = (&self.closet.avatar().folder, self.closet.worn());
+        let outfit = folder.outfits()[i];
+        let mut out = vec![];
+        if folder.change(&worn, Some(outfit)) != worn {
+            out.push(("Wear all", Act::Wear))
+        }
+        if folder.count(&worn, outfit) > 0 {
+            out.push(("Take off", Act::Strip))
+        }
+        out
     }
     /// What the list says under the avatars: which folders are none.
     fn troubles(&self) -> f32 {
@@ -133,11 +210,18 @@ impl State {
     }
     fn most(&self) -> f32 {
         let all: f32 = self.shelves().iter().map(Shelf::height).sum();
-        (all + self.troubles() - BETWEEN - VIEW[3]).max(0.)
+        let troubles = if self.inside().is_none() {
+            self.troubles()
+        } else {
+            0.
+        };
+        (all + troubles - BETWEEN - VIEW[3]).max(0.)
     }
     /// The Dressing Room opens, and finds what has been put there since.
     pub fn enter(&mut self) {
         self.closet.look();
+        self.closet.news = None;
+        self.outfit = None;
         self.scroll.snap(0.)
     }
     /// The stick: up and down scrolls, left and right turns us round.
@@ -160,6 +244,34 @@ pub fn click(d: &mut Desktop, act: Act) {
             s.closet.choose(i);
             s.turned = 0.
         }
+        Act::Add => {
+            if let Some(dir) = s.closet.dir() {
+                let folder = dir.to_string_lossy().into_owned();
+                d.shell.send(Request::Folder(folder));
+                d.shell.show(d.now, None)
+            }
+            return;
+        }
+        Act::Outfit(i) => {
+            let name = s
+                .closet
+                .avatar()
+                .folder
+                .outfits()
+                .get(i)
+                .map(|o| o.to_string());
+            (s.outfit, s.left) = (name, s.scroll.value(d.now));
+            s.scroll.snap(0.)
+        }
+        Act::Back => {
+            s.outfit = None;
+            s.scroll.snap(s.left)
+        }
+        Act::Wear | Act::Strip => {
+            if let Some(i) = s.inside() {
+                s.closet.change(i, act == Act::Wear)
+            }
+        }
         Act::Item(i) => s.closet.toggle(i),
         Act::Expression(i) => s.closet.express(i),
     }
@@ -173,6 +285,10 @@ pub fn update(d: &mut Desktop, since: f32) {
     let gpu = d.shell.gpu.clone();
     let s = &mut d.shell.dressing;
     s.closet.update();
+    if room && (d.now - s.looked).abs() > LOOKS {
+        s.looked = d.now;
+        s.closet.look()
+    }
     if !room && !card {
         s.turned = 0.;
         return;
@@ -223,8 +339,11 @@ pub fn subject(d: &Desktop) -> Option<(View, Person)> {
 pub fn card(c: &mut Canvas, s: &State, x: f32) {
     let [w, h] = CARD;
     c.fill([x, 0., w, h], 22., GLASS);
-    let name = &*s.closet.avatar().folder.name;
-    c.line([x + 14., 11., w - 28., 16.], name, 11.5, Ink::Dim);
+    let (line, ink) = match &s.closet.news {
+        Some(news) => (news, Ink::Bright),
+        None => (&s.closet.avatar().folder.name, Ink::Dim),
+    };
+    c.line([x + 14., 11., w - 28., 16.], &**line, 11.5, ink);
     let [left, y, w, h] = BUTTON;
     c.button(
         [x + left, y, w, h],
@@ -244,8 +363,13 @@ pub fn draw(d: &Desktop, a: f32) -> Spec {
     c.fill([0., 0., w, h], 22., GLASS);
     let back = [12., 12., 30., 30.];
     c.glyph(Glyph::Left, back, 24., Ink::Bright);
-    c.hit(back, 10., Btn::Open(Panel::Theater));
-    c.line([48., 12., 200., 30.], "Dressing Room", 16., Ink::Bright);
+    let inside = s.outfit.as_deref().filter(|_| s.inside().is_some());
+    let (title, to) = match inside {
+        Some(name) => (name, Btn::Dress(Act::Back)),
+        None => ("Dressing Room", Btn::Open(Panel::Theater)),
+    };
+    c.hit(back, 10., to);
+    c.line([48., 12., 200., 30.], title, 16., Ink::Bright);
     let scrolled = s.scroll.value(d.now);
     // The ring round what is on is a little wider than its tile.
     let [x, y, wide, high] = VIEW;
@@ -253,7 +377,19 @@ pub fn draw(d: &Desktop, a: f32) -> Spec {
     let mut top = y - scrolled;
     for (k, shelf) in s.shelves().iter().enumerate() {
         c.line([x, top, wide, TITLE - 6.], shelf.name, 13., Ink::Bright);
-        for (i, (act, name, on, picture)) in shelf.tiles.iter().enumerate() {
+        if k == 0 {
+            let [w, h] = WHOLE;
+            for (i, (label, act)) in s.whole().into_iter().rev().enumerate() {
+                let r = [x + wide - w - i as f32 * (w + 8.), top - 1., w, h];
+                if let Some(shown) = seen(r) {
+                    c.fill(r, 8., HI);
+                    c.text(r, label, 11.5);
+                    c.hit(shown, 8., Btn::Dress(act))
+                }
+            }
+        }
+        for (i, tile) in shelf.tiles.iter().enumerate() {
+            let on = tile.on;
             let r = [
                 x + (i % ACROSS) as f32 * (TILE + GAP),
                 top + TITLE + (i / ACROSS) as f32 * (TILE + NAME),
@@ -263,19 +399,28 @@ pub fn draw(d: &Desktop, a: f32) -> Spec {
             let Some(shown) = seen([r[0], r[1], TILE, TILE + NAME]) else {
                 continue;
             };
-            c.fill(r, RADIUS, if *on { ON } else { HI });
-            if let Some(picture) = picture {
+            c.fill(r, RADIUS, if on { ON } else { HI });
+            if let Some(picture) = &tile.picture {
                 c.art(r, RADIUS, picture, 1.);
             }
-            if *on {
+            if tile.act == Act::Add {
+                c.glyph(Glyph::Plus, r, 32., Ink::Bright)
+            }
+            if on {
                 c.outline(r, RADIUS, 2., WHITE)
             }
-            let ink = if *on { Ink::Bright } else { Ink::Dim };
-            c.label([r[0], r[1] + TILE, TILE, NAME - 4.], &**name, 11., ink);
-            c.hit(shown, RADIUS, Btn::Dress(*act))
+            if tile.count > 0 {
+                let [x, y] = [r[0], r[1]].map(|v| v + TILE - COUNT - 6.);
+                let r = [x, y, COUNT, COUNT];
+                c.fill(r, COUNT / 2., WHITE);
+                c.label(r, tile.count.to_string(), 13., Ink::Dark)
+            }
+            let ink = if on { Ink::Bright } else { Ink::Dim };
+            c.label([r[0], r[1] + TILE, TILE, NAME - 4.], &*tile.name, 11., ink);
+            c.hit(shown, RADIUS, Btn::Dress(tile.act))
         }
         top += shelf.height();
-        if k == 0 {
+        if k == 0 && inside.is_none() {
             for why in &s.closet.troubles {
                 c.line([x, top - BETWEEN, wide, TROUBLE], &**why, 11., Ink::Dim);
                 top += TROUBLE

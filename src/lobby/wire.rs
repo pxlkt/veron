@@ -69,6 +69,9 @@ pub enum ToGuest {
         members: Vec<Member>,
     },
     Caption(Caption),
+    /// The host has sent them an avatar, with this on. It is theirs to wear
+    /// for as long as the lobby lasts.
+    Gift(Look),
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]

@@ -6,7 +6,7 @@ use crate::{
     environment::World,
 };
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     sync::{
         Arc, Mutex, MutexGuard, PoisonError,
         atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -52,15 +52,18 @@ struct State {
     /// are encoded, and those since the last that stands on its own.
     config: Option<Media>,
     recent: Vec<Media>,
-    /// The files of avatars that are worn, by their sums.
+    /// The files of avatars that are worn or were sent, by their sums.
     wardrobe: HashMap<String, bytes::Bytes>,
+    /// Those the host has sent, which stay, and who has yet to be told.
+    lent: HashSet<String>,
+    gifts: Vec<(u16, Look)>,
 }
 /// The most that everyone's avatars take, all in all.
 const HOLDS: usize = 512 << 20;
 pub struct Hall {
     state: Mutex<State>,
     password: String,
-    /// Told whenever `room` or `members` is another.
+    /// Told whenever `room`, `members` or `gifts` is another.
     changed: watch::Sender<()>,
     media: broadcast::Sender<Media>,
     talk: broadcast::Sender<Talk>,
@@ -78,10 +81,18 @@ impl State {
     fn worn(&self, sum: &str) -> bool {
         (self.members.iter()).any(|p| p.look.parts.values().any(|s| s == sum))
     }
-    /// What nobody wears any more is gone.
+    /// Have all files of an avatar that is here.
+    fn keep(&mut self, avatar: &Avatar) {
+        for (name, sum) in &*avatar.parts {
+            if let (false, Ok(bytes)) = (self.wardrobe.contains_key(sum), avatar.get(name)) {
+                self.wardrobe.insert(sum.clone(), bytes);
+            }
+        }
+    }
+    /// What nobody wears any more is gone, unless it was sent to someone.
     fn tidy(&mut self) {
         let mut wardrobe = std::mem::take(&mut self.wardrobe);
-        wardrobe.retain(|sum, _| self.worn(sum));
+        wardrobe.retain(|sum, _| self.lent.contains(sum) || self.worn(sum));
         self.wardrobe = wardrobe
     }
 }
@@ -124,6 +135,8 @@ impl Hall {
                 config: None,
                 recent: vec![],
                 wardrobe: HashMap::new(),
+                lent: HashSet::new(),
+                gifts: vec![],
             }),
             password: password.into(),
             changed: watch::channel(()).0,
@@ -232,6 +245,7 @@ impl Hall {
         let mut state = self.state();
         state.members.retain(|p| p.id != id);
         state.bodies.retain(|b| b.0 != id);
+        state.gifts.retain(|g| g.0 != id);
         state.tidy();
         self.guests.fetch_sub(1, Ordering::Relaxed);
         drop(state);
@@ -280,12 +294,29 @@ impl Hall {
     /// The host's own avatar, whose files are here already.
     pub fn show_off(&self, avatar: &Avatar, look: Look) {
         self.dress(HOST, look);
+        self.state().keep(avatar)
+    }
+    /// The host sends one of theirs to a guest.
+    pub fn give(&self, id: u16, avatar: &Avatar, look: Look) {
         let mut state = self.state();
-        for (name, sum) in &*avatar.parts {
-            if let (false, Ok(bytes)) = (state.wardrobe.contains_key(sum), avatar.get(name)) {
-                state.wardrobe.insert(sum.clone(), bytes);
-            }
+        if !state.members.iter().any(|p| p.id == id) {
+            return;
         }
+        state.lent.extend(avatar.parts.values().cloned());
+        state.keep(avatar);
+        state.gifts.push((id, look));
+        drop(state);
+        self.changed.send_replace(());
+    }
+    /// What they have been sent since they were last told.
+    pub fn gifts(&self, id: u16) -> Vec<Look> {
+        let mut state = self.state();
+        let (theirs, others) = std::mem::take(&mut state.gifts)
+            .into_iter()
+            .partition(|g| g.0 == id);
+        state.gifts = others;
+        let theirs: Vec<(u16, Look)> = theirs;
+        theirs.into_iter().map(|g| g.1).collect()
     }
     /// Whether a file with this sum is worn by anyone and yet to come.
     pub fn wants(&self, sum: &str) -> Wants {
@@ -524,6 +555,28 @@ pub mod tests {
         );
         hall.leave(id);
         assert_eq!(hall.worn(&sum), None)
+    }
+    #[test]
+    fn what_the_host_sends_reaches_who_it_is_for_and_stays() {
+        let hall = Hall::new("Pxl", "", room(None), 0);
+        let ids = [(); 2].map(|_| hall.join("a", "").unwrap());
+        let avatar = avatar::tests::fox();
+        let look = Look {
+            parts: avatar.parts.clone(),
+            ..Look::default()
+        };
+        let mut changes = hall.changes();
+        changes.mark_unchanged();
+        hall.give(99, &avatar, look.clone());
+        assert!(!changes.has_changed().unwrap());
+        hall.give(ids[0], &avatar, look.clone());
+        assert!(changes.has_changed().unwrap());
+        assert!(hall.gifts(ids[1]).is_empty());
+        assert_eq!(hall.gifts(ids[0]), [look]);
+        assert!(hall.gifts(ids[0]).is_empty());
+        // Nobody wears it yet, and it is there for whoever comes to.
+        hall.leave(ids[1]);
+        assert!(avatar.parts.values().all(|sum| hall.worn(sum).is_some()))
     }
     #[test]
     fn who_comes_late_starts_at_a_whole_picture() {

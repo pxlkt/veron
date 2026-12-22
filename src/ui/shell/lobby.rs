@@ -1,9 +1,12 @@
 //! Watching together. Its card stands in theater's panel, or on its own when
 //! it is opened from the control panel: to open a lobby or join one, then who
-//! is there, with the host's settings beside them if it is ours. A code, a
-//! name or a password is typed with the keyboard, on a card of its own.
+//! is there, with the host's settings beside them if it is ours. Everyone else
+//! has a page there, with how loud they are to us. A code, a name or a
+//! password is typed with the keyboard, on a card of its own.
 use super::*;
 use crate::avatar::{
+    Avatar,
+    closet::Closet,
     figure::{RELAXED, Stance},
     photo::Shot,
 };
@@ -40,6 +43,15 @@ const LINE: usize = 18;
 const ROWS: usize = 6;
 const ROW: f32 = 33.;
 const PICTURE: f32 = 25.;
+/// On their own page: how large someone's picture is, and how tall what is
+/// beside it.
+const PORTRAIT: f32 = 88.;
+const BESIDE_IT: f32 = 40.;
+/// So many avatars to send at a time.
+const ACROSS: usize = 4;
+/// Voices are set in steps of a tenth, up to twice as loud.
+const PLAIN: i32 = 10;
+const LOUDEST: i32 = 20;
 /// The question before leaving theater.
 const ASK: [f32; 2] = [330., 126.];
 /// Without a room, everyone stands this far beside the next, with a floor this
@@ -78,9 +90,42 @@ pub enum Act {
     Captions,
     /// Turn our microphone on or off.
     Mic,
+    /// Go to the page of whoever has this id, and back to all of them.
+    Who(u16),
+    Everyone,
+    /// Have them louder or quieter here, or not at all.
+    Volume(i32),
+    Quiet,
+    /// Send them the avatar with this place in the Dressing Room, or show
+    /// more of those.
+    Give(usize),
+    More(i32),
     /// Leave theater and the lobby after all, or neither.
     Exit,
     Stay,
+}
+/// How someone is heard here.
+#[derive(Clone, Copy)]
+struct Volume {
+    steps: i32,
+    quiet: bool,
+}
+impl Default for Volume {
+    fn default() -> Self {
+        Self {
+            steps: PLAIN,
+            quiet: false,
+        }
+    }
+}
+impl Volume {
+    fn gain(self) -> f32 {
+        if self.quiet {
+            0.
+        } else {
+            self.steps as f32 / PLAIN as f32
+        }
+    }
 }
 #[derive(Default)]
 pub struct State {
@@ -104,6 +149,18 @@ pub struct State {
     /// Pictures of everyone, by who they are, and the last frame's code.
     portraits: HashMap<u16, String>,
     hosted: bool,
+    /// Whose page is open.
+    pub who: Option<u16>,
+    volumes: HashMap<u16, Volume>,
+    /// Which of the host's avatars are shown first, and what they have sent
+    /// to whom, by its key.
+    first: usize,
+    given: Vec<(u16, String)>,
+}
+/// Those of our avatars that can be sent: everyone has the Tworpian.
+fn gifts(closet: &Closet) -> impl Iterator<Item = (usize, &Arc<Avatar>)> {
+    let all = closet.avatars.iter().enumerate();
+    all.filter(|(_, a)| !a.parts.is_empty())
 }
 impl State {
     fn edit(&mut self, field: Field) {
@@ -207,6 +264,11 @@ impl State {
             lobby::Status::Watching(_) => "In a lobby",
         }
     }
+    /// Whether somebody else sits there.
+    pub fn taken(&self, seat: usize) -> bool {
+        let own = self.link.own();
+        (self.link.members.iter()).any(|p| p.id != own && p.seat == seat)
+    }
     /// With others, or about to be.
     pub fn together(&self) -> bool {
         use lobby::Status::*;
@@ -218,6 +280,13 @@ impl State {
             lobby::Status::Hosting(code) => Some(code),
             _ => None,
         }
+    }
+    /// How loud those are who are not as they were.
+    fn volumes(&self) -> Vec<(u16, f32)> {
+        let mut all: Vec<_> = self.volumes.iter().map(|(id, v)| (*id, v.gain())).collect();
+        all.retain(|v| v.1 != 1.);
+        all.sort_by_key(|v| v.0);
+        all
     }
     pub fn portrait(&self, id: u16) -> Option<&str> {
         self.portraits.get(&id).map(String::as_str)
@@ -275,6 +344,36 @@ pub fn click(r: &mut Registry, act: Act) {
             let muted = m.link.settings.muted;
             m.link.mute(!muted)
         }
+        Act::Who(id) => (m.who, m.first) = (Some(id), 0),
+        Act::Everyone => m.who = None,
+        Act::Volume(by) => {
+            if let Some(id) = m.who {
+                let volume = m.volumes.entry(id).or_default();
+                volume.steps = (volume.steps + by).clamp(0, LOUDEST);
+                volume.quiet = false
+            }
+        }
+        Act::Quiet => {
+            if let Some(id) = m.who {
+                let volume = m.volumes.entry(id).or_default();
+                volume.quiet = !volume.quiet
+            }
+        }
+        Act::Give(i) => {
+            let closet = &s.dressing.closet;
+            if let (Some(id), Some(avatar)) = (m.who, closet.avatars.get(i)) {
+                let gift = (id, avatar.key.clone());
+                if !m.given.contains(&gift) {
+                    m.link.give(id, avatar, closet.look_of(avatar));
+                    m.given.push(gift)
+                }
+            }
+        }
+        Act::More(by) => {
+            let last = gifts(&s.dressing.closet).count().saturating_sub(1) / ACROSS;
+            let page = (m.first / ACROSS) as i32 + by;
+            m.first = page.clamp(0, last as i32) as usize * ACROSS
+        }
         Act::Stay => s.show(now, None),
         Act::Exit => {
             m.link.leave();
@@ -303,7 +402,7 @@ pub fn own(d: &Desktop) -> Matrix {
     stand(frame(d), d, d.shell.theater.seat(), 0.)
 }
 /// The room's place, while there is one.
-fn frame(d: &Desktop) -> Option<Matrix> {
+pub fn frame(d: &Desktop) -> Option<Matrix> {
     let room = d.shell.theater.world(d.now, d.layout.stands())?;
     (room.amount > 0.5).then_some(room.frame)
 }
@@ -369,6 +468,20 @@ pub fn update(r: &mut Registry, since: f32) {
     listen(d);
     let s = &mut d.shell;
     let m = &mut s.lobby;
+    if m.link.watching() {
+        let from = m.link.members.first().map_or("", |p| &p.name);
+        for look in std::mem::take(&mut m.link.gifts) {
+            s.dressing.closet.lend(look, m.link.fetch(), from)
+        }
+    } else {
+        s.dressing.closet.give_back()
+    }
+    if !m.together() {
+        m.volumes.clear();
+        m.given.clear()
+    }
+    let members = &m.link.members;
+    m.who = m.who.filter(|id| members.iter().any(|p| p.id == *id));
     portray(m, &mut s.dressing, s.gpu.as_ref());
     let (room, seat) = (s.theater.room(), s.theater.seat());
     let guest = m.link.guest();
@@ -422,6 +535,11 @@ fn portray(m: &mut State, dressing: &mut dressing::State, gpu: Option<&Arc<Gpu>>
     });
     let members = &m.link.members;
     (m.portraits).retain(|id, _| members.iter().any(|p| p.id == *id));
+    if m.who.is_some() && m.hosted {
+        for (_, avatar) in gifts(closet) {
+            dressing.album.want(gpu, avatar, &Shot::Avatar)
+        }
+    }
     for (id, (avatar, worn)) in others.chain([own]) {
         if avatar.parts.is_empty() {
             m.portraits.remove(&id);
@@ -440,6 +558,7 @@ fn listen(d: &mut Desktop) {
     let scene = Scene {
         listener: Some(d.shell.head.unwrap_or_else(|| own(d))),
         speakers: heads(d),
+        volumes: d.shell.lobby.volumes(),
         ..Scene::in_room(Some(&d.shell.theater.room()))
     };
     d.shell.lobby.link.listen(scene)
@@ -487,7 +606,7 @@ pub fn draw(d: &Desktop, a: f32) -> Spec {
             heading(&mut c, EDGE, "Host Settings");
             host(&mut c, m, [EDGE, 48.], SETTINGS - 2. * EDGE, d.now)
         }
-        card(&mut c, m, left);
+        card(&mut c, m, &d.shell.dressing, left);
         c
     };
     let pose = d.shell.above(d, Panel::Lobby, c.size[1], TILT);
@@ -518,9 +637,12 @@ pub fn ask(d: &Desktop, a: f32) -> Spec {
     )
 }
 /// The card, `x` from the left.
-pub fn card(c: &mut Canvas, m: &State, x: f32) {
+pub fn card(c: &mut Canvas, m: &State, dressing: &dressing::State, x: f32) {
     c.fill([x, 0., CARD, HEIGHT], 22., GLASS);
     let left = x + EDGE;
+    if let Some(member) = m.link.members.iter().find(|p| Some(p.id) == m.who) {
+        return person(c, m, member, dressing, left);
+    }
     let title = match m.link.status {
         lobby::Status::Hosting(_) | lobby::Status::Watching(_) => "People here",
         _ => "Watch together",
@@ -673,16 +795,101 @@ fn members(c: &mut Canvas, m: &State, left: f32) {
         row(c, m, member, i == 0 && columns == 1, [x, y, each, ROW])
     }
 }
+/// Someone's own page: how loud they are here, and for the host, what to send
+/// them.
+fn person(c: &mut Canvas, m: &State, who: &Member, dressing: &dressing::State, left: f32) {
+    let back = [left - 4., 10., 30., 30.];
+    c.glyph(Glyph::Left, back, 24., Ink::Bright);
+    c.hit(back, 10., Btn::Lobby(Act::Everyone));
+    c.line(
+        [left + 32., 10., INNER - 32., 30.],
+        &*who.name,
+        16.,
+        Ink::Bright,
+    );
+    let top = 52.;
+    tags::face(c, [left, top], PORTRAIT, m.portrait(who.id));
+    if m.link.level(who.id).is_some() {
+        tags::ring(c, [left, top], PORTRAIT)
+    }
+    let volume = m.volumes.get(&who.id).copied().unwrap_or_default();
+    let x = left + PORTRAIT + 14.;
+    let wide = left + INNER - x;
+    let r = [x, top, wide, BESIDE_IT];
+    c.fill(r, BUTTON_RADIUS, HI);
+    c.line([x + 14., top, 70., BESIDE_IT], "Volume", 13.5, Ink::Bright);
+    let end = x + wide;
+    let value = format!("{} %", volume.steps * 100 / PLAIN);
+    let ink = if volume.quiet { Ink::Dim } else { Ink::Bright };
+    c.label([end - 82., top, 56., BESIDE_IT], value, 12.5, ink);
+    for (at, glyph, by) in [(end - 108., Glyph::Left, -1), (end - 26., Glyph::Right, 1)] {
+        let r = [at, top, 26., BESIDE_IT];
+        c.glyph(glyph, r, 20., Ink::Bright);
+        c.hit(r, BUTTON_RADIUS, Btn::Lobby(Act::Volume(by)))
+    }
+    let y = top + PORTRAIT - BESIDE_IT;
+    let r = [x, y, wide, BESIDE_IT];
+    c.fill(r, BUTTON_RADIUS, HI);
+    c.line([x + 14., y, 100., BESIDE_IT], "Mute", 13.5, Ink::Bright);
+    let on = if volume.quiet { 1. } else { 0. };
+    c.switch(end - 44., y + 11., on);
+    c.hit(r, BUTTON_RADIUS, Btn::Lobby(Act::Quiet));
+    let closet = &dressing.closet;
+    let count = gifts(closet).count();
+    if m.hosting().is_none() || count == 0 {
+        return;
+    }
+    let y = 154.;
+    c.line([left + 2., y, 200., 22.], "Send an avatar", 13., Ink::Dim);
+    if count > ACROSS {
+        let end = left + INNER;
+        for (x, glyph, by) in [(end - 60., Glyph::Left, -1), (end - 28., Glyph::Right, 1)] {
+            let r = [x, y - 2., 28., 26.];
+            c.glyph(glyph, r, 20., Ink::Bright);
+            c.hit(r, 8., Btn::Lobby(Act::More(by)))
+        }
+    }
+    const GAP: f32 = 10.;
+    let size = (INNER - (ACROSS - 1) as f32 * GAP) / ACROSS as f32;
+    let shown = gifts(closet).skip(m.first).take(ACROSS);
+    for (k, (i, avatar)) in shown.enumerate() {
+        let r = [left + k as f32 * (size + GAP), y + 28., size, size];
+        c.fill(r, 12., HI);
+        if let Some(picture) = dressing.album.of(avatar, &Shot::Avatar) {
+            c.art(r, 12., &picture, 1.);
+        }
+        let given = m.given.iter().any(|g| g.0 == who.id && g.1 == avatar.key);
+        let (label, ink) = if given {
+            ("Sent", Ink::Bright)
+        } else {
+            (&*avatar.folder.name, Ink::Dim)
+        };
+        c.label([r[0], r[1] + size + 2., size, 18.], label, 11., ink);
+        c.hit(
+            [r[0], r[1], size, size + 20.],
+            12.,
+            Btn::Lobby(Act::Give(i)),
+        )
+    }
+}
 /// Someone's picture and name, a ring round it while they speak, and a mark
-/// if their microphone is off.
+/// if their microphone is off or they are not heard here. All but we have a
+/// page.
 fn row(c: &mut Canvas, m: &State, member: &Member, host: bool, [x, y, w, h]: Rect) {
     let picture = [x + 3., y + (h - PICTURE) / 2.];
     tags::face(c, picture, PICTURE, m.portrait(member.id));
     if m.link.level(member.id).is_some() {
         tags::ring(c, picture, PICTURE)
     }
+    if member.id != m.link.own() {
+        c.hit([x, y, w, h], 10., Btn::Lobby(Act::Who(member.id)))
+    }
     let from = PICTURE + 14.;
     let mut end = w - 2.;
+    if m.volumes.get(&member.id).is_some_and(|v| v.gain() == 0.) {
+        end -= 20.;
+        c.glyph(Glyph::Silent, [x + end, y, 18., h], 17., Ink::Dim)
+    }
     if member.muted {
         end -= 20.;
         c.glyph(Glyph::MicOff, [x + end, y, 18., h], 17., Ink::Dim)

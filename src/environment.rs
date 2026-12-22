@@ -1,7 +1,7 @@
 mod world;
 use crate::vulkan::{Kernel, Texture};
 use anyhow::Result;
-pub use world::{Hall, World};
+pub use world::{Hall, Seat, World};
 impl Texture {
     pub fn environment(
         &mut self,

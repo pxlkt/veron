@@ -557,7 +557,7 @@ impl Pointer {
                 self.grip_hits[hand] = hits[hand].clone()
             }
         }
-        let consumed = self.router.deliver(
+        let routed = self.router.deliver(
             &mut s.registry,
             &sample,
             time,
@@ -568,9 +568,16 @@ impl Pointer {
                 })
             }),
         );
-        let tapped = self.router.tapped.take();
+        // An open panel keeps the pointer, its scrolling and its clicks from
+        // the apps behind, also where a laser misses it.
+        let held = s.registry.desktop.shell.holds();
+        let consumed = routed || held;
+        let tapped = self.router.tapped.take().filter(|_| !held);
         if consumed {
             hits = [None, None]
+        }
+        if held {
+            self.press = None
         }
         let click = Action::Click as usize;
         let hand = self.router.hand();

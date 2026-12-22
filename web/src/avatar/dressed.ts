@@ -3,9 +3,9 @@
 //! stays until then.
 import type { Skin, Wear } from "../contract.ts";
 import { Figure, type Now } from "./figure.ts";
-import { type Look as Style, settle } from "./folder.ts";
+import { type Item, type Look as Style, seen, settle } from "./folder.ts";
 import { Avatar, type Fetch, type Look, type Parts, sameParts } from "./mod.ts";
-import { BONES } from "./model.ts";
+import { BONES, type Model, REST } from "./model.ts";
 import { Frame } from "./photo.ts";
 import { rigOf } from "./rig.ts";
 
@@ -28,9 +28,12 @@ export class Dressed {
       look,
       picture: look.picture == null ? null : await avatar.picture(look.picture),
     });
-    const wears = rig.models.map(async ({ model, looks, morphs }): Promise<Wear> => ({
+    const items = seen(avatar.folder, worn);
+    const wears = rig.models.map(async ({ model, looks, morphs }, i): Promise<Wear> => ({
       model,
       skins: await Promise.all(looks.map(skin)),
+      // Clothes hide what they cover of the body, and of nothing else.
+      left: i === 0 ? await leftOf(avatar, model, items) : model.parts.map(() => null),
       bones: new Float32Array(BONES * 12),
       morphs,
     }));
@@ -43,6 +46,34 @@ export class Dressed {
       wear.morphs = this.figure.morphs[i]!;
     }
   }
+}
+/** By the body's parts, the indices of the triangles these items leave of it,
+ *  where they hide any. A triangle goes if its middle is on black. */
+async function leftOf(avatar: Avatar, body: Model, items: Item[]): Promise<Wear["left"]> {
+  const left: Wear["left"] = body.parts.map(() => null);
+  for (const [material, file] of items.flatMap((i) => Object.entries(i.hides))) {
+    const image = await avatar.picture(file);
+    const { width: w, height: h } = image;
+    const context = new OffscreenCanvas(w, h).getContext("2d", { willReadFrequently: true })!;
+    context.drawImage(image, 0, 0);
+    const { data } = context.getImageData(0, 0, w, h);
+    const at = (v: number, n: number) => Math.min(Math.max(Math.trunc(v * n), 0), n - 1);
+    for (const [i, part] of body.parts.entries()) {
+      if (part.material !== material) continue;
+      const rest = new DataView(part.rest.buffer, part.rest.byteOffset);
+      const all = left[i] ?? part.indices;
+      const stays: number[] = [];
+      for (let k = 0; k < all.length; k += 3) {
+        const corners = [all[k]!, all[k + 1]!, all[k + 2]!];
+        const [u, v] = [0, 4].map(
+          (to) => corners.reduce((sum, c) => sum + rest.getFloat32(c * REST + to, true), 0) / 3,
+        );
+        if (data[(at(v!, h) * w + at(u!, w)) * 4]! >= 128) stays.push(...corners);
+      }
+      left[i] = new Uint32Array(stays);
+    }
+  }
+  return left;
 }
 /** Someone who has something on, or is about to. */
 export class Dressing {

@@ -3,7 +3,7 @@
 //! taken here once, of the avatar with that on, and kept as a file.
 use super::{
     Avatar,
-    dressed::Dressed,
+    dressed::{Dressed, Skins},
     figure::{Figure, Now, RELAXED, Stance},
     folder::Sort,
 };
@@ -118,12 +118,14 @@ pub enum Shot {
     Portrait(Vec<String>),
     /// By its place in the wardrobe.
     Item(usize),
+    /// All clothes of one, by its place among them.
+    Outfit(usize),
     Expression(usize),
 }
 /// Large enough for the headset, in the shape the Dressing Room has them.
 pub const SIZE: [u32; 2] = [280, 280];
 /// Another number takes all of them again.
-const TAKE: u32 = 2;
+const TAKE: u32 = 3;
 /// Long enough for hair to hang, and before they blink.
 const POSE: [f32; 2] = [1.4, 1. / 60.];
 /// Hair is seen from behind and a little to the side: most of it is there.
@@ -149,6 +151,7 @@ impl Album {
                 format!("portrait-{}", &worn[..16])
             }
             Shot::Item(i) => format!("item-{i}"),
+            Shot::Outfit(i) => format!("outfit-{i}"),
             Shot::Expression(i) => format!("expression-{i}"),
         };
         let name = format!("{}-{what}-{TAKE}.png", &avatar.id[..16]);
@@ -162,7 +165,8 @@ impl Album {
     /// can have on.
     pub fn stock(&mut self, gpu: Option<&Arc<Gpu>>, avatars: &[Arc<Avatar>], chosen: &Arc<Avatar>) {
         let folder = &chosen.folder;
-        let own = (0..folder.wardrobe.len()).map(Shot::Item);
+        let own = (0..folder.outfits().len()).map(Shot::Outfit);
+        let own = own.chain((0..folder.wardrobe.len()).map(Shot::Item));
         let own = own.chain((0..folder.face.expressions.len()).map(Shot::Expression));
         let all = avatars.iter().map(|a| (a, Shot::Avatar));
         for (avatar, shot) in all.chain(own.map(|s| (chosen, s))) {
@@ -195,13 +199,14 @@ fn open(gpu: Arc<Gpu>) -> (mpsc::Sender<Order>, mpsc::Receiver<String>) {
     std::thread::spawn(move || {
         // Made for the first of them, and gone with the last.
         let mut viewport = None;
+        let mut skins = Skins::new();
         for (avatar, shot, path) in orders {
             let mut take = || -> Result<()> {
                 let viewport = match &mut viewport {
                     Some(viewport) => viewport,
                     None => viewport.insert(Viewport::new(&Raster::new(&gpu, SIZE)?)?),
                 };
-                let rgba = photograph(&gpu, viewport, &avatar, &shot)?;
+                let rgba = photograph(&gpu, viewport, &avatar, &shot, &mut skins)?;
                 keep(&path, SIZE, &rgba)
             };
             match take() {
@@ -213,12 +218,14 @@ fn open(gpu: Arc<Gpu>) -> (mpsc::Sender<Order>, mpsc::Receiver<String>) {
     });
     (order, done)
 }
-/// Take one, as RGBA.
+/// Take one, as RGBA. `skins` are those of the picture before, and then of
+/// this one.
 pub fn photograph(
     gpu: &Arc<Gpu>,
     viewport: &mut Viewport,
     avatar: &Avatar,
     shot: &Shot,
+    skins: &mut Skins,
 ) -> Result<Vec<u8>> {
     let folder = &avatar.folder;
     let mut worn = folder.outfit();
@@ -227,16 +234,24 @@ pub fn photograph(
         Shot::Avatar => {}
         Shot::Portrait(on) => worn = folder.settle(on.clone()),
         Shot::Item(i) => {
-            let id = &folder.wardrobe.get(*i).context("it is not there")?.id;
-            worn.retain(|w| w != id);
-            worn = folder.toggle(&worn, id)
+            let item = folder.wardrobe.get(*i).context("it is not there")?;
+            // Clothes are seen alone, and what changes an outfit on that.
+            let whole = (item.kind == Sort::Toggle).then_some(item.outfit.as_deref());
+            worn = folder.change(&worn, whole.flatten());
+            worn.retain(|w| *w != item.id);
+            worn = folder.toggle(&worn, &item.id)
+        }
+        Shot::Outfit(i) => {
+            let outfit = *folder.outfits().get(*i).context("it is not there")?;
+            worn = folder.change(&worn, Some(outfit))
         }
         Shot::Expression(i) => {
             let found = folder.face.expressions.get(*i).context("it is not there")?;
             expression = Some(&*found.id)
         }
     }
-    let mut someone = Dressed::new(gpu, avatar, &worn, 1)?;
+    let mut someone = Dressed::new(gpu, avatar, &worn, 1, skins)?;
+    *skins = someone.skins.clone();
     let [long, step] = POSE;
     for _ in 0..(long / step) as usize {
         someone.figure.step(&shown(expression), step)
@@ -248,9 +263,10 @@ pub fn photograph(
         // Its model comes right after the body's, and those of what is worn
         // and earlier in the wardrobe.
         Shot::Item(i) if folder.wardrobe[*i].model.is_some() => {
-            let model = |i: &super::folder::Item| i.model.is_some() && worn.contains(&i.id);
-            let at = folder.wardrobe[..*i].iter().filter(|i| model(i)).count() + 1;
-            Frame::item(f, at)
+            let seen = folder.seen(&worn).into_iter();
+            let mut models = seen.filter(|i| i.model.is_some());
+            let at = models.position(|o| o.id == folder.wardrobe[*i].id);
+            Frame::item(f, at.context("something covers it")? + 1)
         }
         _ => Frame::whole(f),
     };

@@ -1,7 +1,16 @@
 //! src/avatar/rig.rs: an avatar as it is dressed now, the bones of its body
 //! and of all that is worn as one skeleton.
 import { type Point, cross, toRadians } from "../ui/geom.ts";
-import { type Change, FINGERS, type Folder, type Limbs, type Look, type Spring } from "./folder.ts";
+import {
+  type Capsule,
+  type Change,
+  FINGERS,
+  type Folder,
+  type Limbs,
+  type Look,
+  type Spring,
+  seen,
+} from "./folder.ts";
 import { BONES, type Bone, CORNER, type Model } from "./model.ts";
 import {
   ACROSS,
@@ -39,6 +48,8 @@ export interface Rig {
   face: Face;
   /** How thick they are to sit on. */
   seat: number;
+  /** How the fingers of each hand hold something they have on. */
+  grips: [number[] | null, number[] | null];
 }
 export interface Worn {
   model: Model;
@@ -83,6 +94,8 @@ export interface Round {
   from: Point;
   to: Point;
   radius: number;
+  /** It pushes away what is in it at rest too. */
+  firm: boolean;
 }
 export interface Shift {
   /** By model and morph. */
@@ -101,7 +114,7 @@ const SEAT = 0.09;
 
 /** `models` has the body's and that of each thing worn. */
 export function rigOf(folder: Folder, models: Map<string, Model>, worn: string[]): Rig {
-  const items = folder.wardrobe.filter((i) => worn.includes(i.id));
+  const items = seen(folder, worn);
   const bones: Bone[] = [];
   const names = new Map<string, number>();
   const bodies: Worn[] = [];
@@ -153,7 +166,13 @@ export function rigOf(folder: Folder, models: Map<string, Model>, worn: string[]
   const trunk = [hips, ...s.spine.map(get), own].filter((b) => b !== null);
   const chest = own ?? trunk.at(-1) ?? head;
   if (neck !== null) trunk.push(neck);
-  const capsules = folder.shape.map((c): Round => ({ ...c, bone: get(c.bone) }));
+  // The body's are only near to what it is. Those of what is worn are there to
+  // be firm.
+  const round = (firm: boolean) => (c: Capsule) => ({ ...c, bone: get(c.bone), firm });
+  const capsules: Round[] = [
+    ...folder.shape.map(round(false)),
+    ...items.flatMap((i) => i.shape).map(round(true)),
+  ];
   const under = capsules.find((c) => c.bone === hips);
   const seat = under
     ? bones[under.bone]!.at[1] - (Math.min(under.from[1], under.to[1]) - under.radius)
@@ -195,6 +214,10 @@ export function rigOf(folder: Folder, models: Map<string, Model>, worn: string[]
       ),
     },
     seat,
+    grips: [
+      items.findLast((i) => i.grip.left)?.grip.left ?? null,
+      items.findLast((i) => i.grip.right)?.grip.right ?? null,
+    ],
   };
 }
 /** From one bone to another, at rest. */
@@ -258,7 +281,7 @@ function chainOf(
     const end = add(at, reach, 1);
     const clear = capsules.map((c) => {
       const apart = length(sub(end, nearest(end, c.from, c.to)));
-      return Math.min(c.radius + thick, apart * 0.98);
+      return c.firm ? c.radius + thick : Math.min(c.radius + thick, apart * 0.98);
     });
     return { bone, reach, clear };
   });

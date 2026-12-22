@@ -6,7 +6,7 @@ import type { Picture } from "../ui/icons.ts";
 import { type Matrix, PI, type Pair, type Point, Pose, aimed, clamp } from "../ui/geom.ts";
 import { Dressed } from "./dressed.ts";
 import { type Figure, type Now, RELAXED } from "./figure.ts";
-import { outfit, settle, toggle } from "./folder.ts";
+import { change, outfit, outfits, seen, settle, toggle } from "./folder.ts";
 import type { Avatar } from "./mod.ts";
 
 /** The tangent of half of what the camera sees from top to bottom, room round
@@ -84,8 +84,13 @@ export const shown = (expression: string | null): Now => ({
   expression,
 });
 /** What there is a small picture of: an avatar, who that is to others with these
- *  things on, or one of its items or expressions by its place. */
-export type Shot = "Avatar" | { Portrait: string[] } | { Item: number } | { Expression: number };
+ *  things on, or one of its items, outfits or expressions by its place. */
+export type Shot =
+  | "Avatar"
+  | { Portrait: string[] }
+  | { Item: number }
+  | { Outfit: number }
+  | { Expression: number };
 export const SIZE = 280;
 /** Long enough for hair to hang, and before they blink. So many steps of it
  *  are done in one frame. */
@@ -123,6 +128,7 @@ export class Album {
   stock(avatars: Avatar[], chosen: Avatar): void {
     const { wardrobe, face } = chosen.folder;
     const own: Shot[] = [
+      ...outfits(chosen.folder).map((_, Outfit) => ({ Outfit })),
       ...wardrobe.map((_, Item) => ({ Item })),
       ...face.expressions.map((_, Expression) => ({ Expression })),
     ];
@@ -163,8 +169,12 @@ export class Album {
     const face = typeof shot === "object" && "Expression" in shot ? shot.Expression : null;
     const portrait = typeof shot === "object" && "Portrait" in shot;
     if (portrait) worn = settle(folder, shot.Portrait);
+    if (typeof shot === "object" && "Outfit" in shot)
+      worn = change(folder, worn, outfits(folder)[shot.Outfit]!);
     if (item !== null) {
-      const { id } = wardrobe[item]!;
+      const { id, kind, outfit } = wardrobe[item]!;
+      // Clothes are seen alone, and what changes an outfit on that.
+      worn = change(folder, worn, (kind === "toggle" && outfit) || null);
       worn = toggle(folder, worn.filter((w) => w !== id), id);
     }
     const expression = face === null ? null : folder.face.expressions[face]!.id;
@@ -179,9 +189,10 @@ export class Album {
     else if (item !== null && wardrobe[item]!.model != null) {
       // Its model comes right after the body's, and those of what is worn and
       // earlier in the wardrobe.
-      const before = wardrobe.slice(0, item);
-      const at = before.filter((i) => i.model != null && worn.includes(i.id)).length + 1;
-      frame = Frame.item(f, at);
+      const models = seen(folder, worn).filter((i) => i.model != null);
+      const at = models.findIndex((i) => i.id === wardrobe[item]!.id);
+      if (at < 0) throw new Error("something covers it");
+      frame = Frame.item(f, at + 1);
     }
     const hair = item !== null && wardrobe[item]!.kind === "hair";
     const turned = portrait ? ASIDE : hair ? BEHIND : 0;

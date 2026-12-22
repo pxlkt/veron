@@ -1,7 +1,12 @@
 //! src/avatar/closet.rs: the avatars there are to wear and what each has on:
-//! the Tworpian, and those a guest has opened, for as long as the page is.
-import { outfit, settle, toggle } from "./folder.ts";
-import { Avatar, type Look, PLAIN } from "./mod.ts";
+//! the Tworpian, those a guest has opened, for as long as the page is, and
+//! those the lobby's host has sent, for as long as the lobby is.
+import { change, outfit, outfits, settle, toggle, without } from "./folder.ts";
+import { Avatar, type Fetch, type Look, PLAIN } from "./mod.ts";
+
+/** How many avatars a host can send, and what their keys begin with. */
+const LENT = 8;
+const FROM = "lent/";
 
 export class Closet {
   avatars = [Avatar.tworpian];
@@ -12,12 +17,48 @@ export class Closet {
   expression: string | null = null;
   /** What each avatar has on, once they have chosen it. */
   private kept = new Map<string, string[]>();
+  /** Who has just sent them which avatar, until they look. */
+  news: string | null = null;
+  /** The one of their own they last wore. */
+  private own = Avatar.tworpian;
+  /** How many are on their way, of this lobby's. */
+  private sent = 0;
+  private lobby = {};
   /** Wear one that has come. */
   add(avatar: Avatar): void {
     this.troubles = [];
-    const known = this.avatars.findIndex((a) => a.key === avatar.key);
-    if (known < 0) this.avatars.push(avatar);
-    this.choose(known < 0 ? this.avatars.length - 1 : known);
+    const { avatars } = this;
+    if (!avatars.some((a) => a.key === avatar.key)) {
+      const lent = avatars.findIndex((a) => a.theirs);
+      avatars.splice(lent < 0 ? avatars.length : lent, 0, avatar);
+    }
+    this.choose(avatars.findIndex((a) => a.key === avatar.key));
+  }
+  /** Someone called `from` has sent them this one. Who has chosen none has it on
+   *  at once. */
+  async lend({ parts, worn }: Look, fetch: Fetch, from: string): Promise<void> {
+    const { lobby } = this;
+    if (this.avatars.filter((a) => a.theirs).length + this.sent >= LENT) return;
+    this.sent++;
+    try {
+      const avatar = await Avatar.of(parts, fetch, FROM + Object.entries(parts).sort().join());
+      await avatar.models(worn);
+      if (this.lobby !== lobby) return;
+      this.news = `${from} sent you ${avatar.folder.name}`;
+      if (this.avatars.some((a) => a.key === avatar.key)) return;
+      this.kept.set(avatar.key, worn);
+      this.avatars.push(avatar);
+      if (this.avatar === Avatar.tworpian) this.choose(this.avatars.length - 1);
+    } finally {
+      if (this.lobby === lobby) this.sent--;
+    }
+  }
+  /** The lobby is over, and with it what its host has sent. */
+  giveBack(): void {
+    [this.lobby, this.sent, this.news] = [{}, 0, null];
+    for (const { key, theirs } of this.avatars) if (theirs) this.kept.delete(key);
+    this.avatars = this.avatars.filter((a) => !a.theirs);
+    if (this.avatar.theirs) [this.avatar, this.expression] = [this.own, null];
   }
   /** What it has on. */
   worn(): string[] {
@@ -34,7 +75,16 @@ export class Closet {
   }
   choose(i: number): void {
     const avatar = this.avatars[i];
-    if (avatar) [this.avatar, this.expression] = [avatar, null];
+    if (!avatar) return;
+    [this.avatar, this.expression] = [avatar, null];
+    if (!avatar.theirs) this.own = avatar;
+  }
+  /** Have all clothes of the outfit with this place on and no others, or take
+   *  off those of it that are. */
+  change(outfit: number, on: boolean): void {
+    const { folder, key } = this.avatar;
+    const name = outfits(folder)[outfit];
+    if (name !== undefined) this.kept.set(key, (on ? change : without)(folder, this.worn(), name));
   }
   /** Put the item with this place in the wardrobe on, or take it off. */
   toggle(item: number): void {

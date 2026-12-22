@@ -178,6 +178,8 @@ export function face(c: Canvas, [x, y]: Pair, size: number, picture?: string): v
 export function ring(c: Canvas, [x, y]: Pair, size: number): void {
   c.outline([x - 2.5, y - 2.5, size + 5, size + 5], size / 2 + 2.5, 2, HEARD);
 }
+/** How large something is made that is read from this far away. */
+export const sizeAt = (away: number): number => clamp((away / NEAR) ** 0.85, ...SIZES);
 function tag(p: Person, picture: string | undefined, now: number): Canvas {
   const k = p.speaks.value(now);
   const full = clamp(k, 0, 1);
@@ -223,7 +225,7 @@ export function draw(d: Desktop, out: Spec[]): void {
   for (const [p, head] of lobby.heads(d)) {
     const middle = Pose(head).origin();
     const away = middle.map((v, i) => v - viewer[i]!) as Point;
-    const size = clamp((Math.sqrt(dot(away, away)) / NEAR) ** 0.85, ...SIZES);
+    const size = sizeAt(Math.sqrt(dot(away, away)));
     const hang = (c: Canvas, key: string, high: number, alpha: number) => {
       const by = p.top() + OVER + high * UNIT * size;
       const at = middle.map((v, i) => v + up[i]! * by) as Point;

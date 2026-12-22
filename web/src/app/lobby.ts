@@ -88,6 +88,10 @@ export class Lobby {
       this.voice.keep(new Set(lobby.members.map((p) => p.id)));
     } else if ("caption" in message) {
       lobby.said.push(message.caption);
+    } else if ("gift" in message) {
+      const { closet } = this.d.shell.dressing;
+      const from = lobby.members[0]?.name ?? "";
+      if (lobby.fetch) closet.lend(message.gift, lobby.fetch, from).catch(console.error);
     } else this.end(message.refused === "full" ? "The lobby is full" : "The password is another");
   }
   private end(why: string): void {
@@ -132,8 +136,8 @@ export class Lobby {
     // They have what was brought to them until we wear another.
     if (this.shown && !sameParts(this.shown.parts, look.parts)) this.brought.clear();
     this.shown = look;
-    if (!Object.keys(look.parts).length) return;
     const { avatar } = closet;
+    if (!Object.keys(look.parts).length || avatar.theirs) return;
     for (const name of needs(avatar.folder, look.worn)) {
       if (this.brought.has(name)) continue;
       this.brought.add(name);
@@ -167,6 +171,7 @@ export class Lobby {
       new Map(heads(this.d).map(([person, head]) => [person.id, head])),
       // The real world has a sound of its own already.
       room === "Passthrough" ? null : room,
+      (id) => lobby.gain(id),
     );
     lobby.levels = this.voice.levels(lobby.own);
   }

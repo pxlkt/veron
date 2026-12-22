@@ -48,6 +48,8 @@ const SOUND: f32 = 343.;
 pub struct Scene {
     pub listener: Option<Matrix>,
     pub speakers: Vec<(u16, Matrix)>,
+    /// How loud some are to be, where that is not as they are.
+    pub volumes: Vec<(u16, f32)>,
     pub place: Option<&'static str>,
 }
 impl Scene {

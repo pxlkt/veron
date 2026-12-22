@@ -36,7 +36,7 @@ const PATIENCE: Duration = Duration::from_secs(15);
 /// A wrong password is answered only after this.
 const WRONG: Duration = Duration::from_secs(1);
 /// Guests have only short things to say. The longest is what they look like.
-const LONGEST: usize = 16 << 10;
+const LONGEST: usize = 48 << 10;
 /// How many packets of a voice may come at once, and how many a second: no
 /// more than there are when someone speaks, and what waited before it.
 const SPOKEN: [f32; 2] = [60., 55.];
@@ -289,10 +289,18 @@ async fn enter(socket: &mut WebSocket, hall: &Hall) -> Option<u16> {
         }
     }
 }
+/// How things are now, and what the host has sent them.
+async fn news(socket: &mut WebSocket, hall: &Hall, id: u16) -> Option<()> {
+    tell(socket, &hall.lobby()).await?;
+    for look in hall.gifts(id) {
+        tell(socket, &ToGuest::Gift(look)).await?
+    }
+    Some(())
+}
 /// Pass everything on to a guest, and take what they say, until they go.
 async fn attend(socket: &mut WebSocket, hall: &Hall, id: u16) -> Option<()> {
     let mut changes = hall.changes();
-    tell(socket, &hall.lobby()).await?;
+    news(socket, hall, id).await?;
     let (seen, mut media) = hall.watch();
     for Media { bytes, .. } in seen {
         say(socket, Message::Binary(bytes)).await?
@@ -347,7 +355,7 @@ async fn attend(socket: &mut WebSocket, hall: &Hall, id: u16) -> Option<()> {
                 if hall.closed() {
                     return say(socket, Message::Close(None)).await;
                 }
-                tell(socket, &hall.lobby()).await?
+                news(socket, hall, id).await?
             }
             next = media.recv() => match next {
                 Ok(Media { fresh, picture, bytes }) => {

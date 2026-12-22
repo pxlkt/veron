@@ -349,7 +349,7 @@ impl Figure {
                     (wrist, then(palm, back(arm.palm)))
                 });
                 reach(rig, arm, side, hand, [hips, line], seated, chest, goal, set);
-                self.curl(arm, now.curls[i], goal, set)
+                self.curl(arm, rig.grips[i].unwrap_or(now.curls[i]), goal, set)
             }
         }
         self.stand(now.stance, hips, since, goal, set);

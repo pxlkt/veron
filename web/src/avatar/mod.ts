@@ -3,7 +3,7 @@
 //! makes one. `closet` has the ones there are, `rig` is one as it is dressed,
 //! and `figure` moves it.
 import tworpian from "../../../assets/avatars/tworpian/avatar.json";
-import { FILE, type Folder, LARGEST, isFile, needs, read } from "./folder.ts";
+import { FILE, type Folder, LARGEST, isFile, needs, read, seen } from "./folder.ts";
 import type { Model } from "./model.ts";
 
 /** The files of an avatar, by name, each with the SHA-256 of what is in it. */
@@ -17,7 +17,7 @@ export interface Look {
 }
 export const PLAIN: Look = { parts: {}, worn: [], expression: null };
 /** More files than this no avatar has. */
-const FILES = 64;
+const FILES = 256;
 export type Bytes = Uint8Array<ArrayBuffer>;
 /** Gets the file with this sum from wherever it is. */
 export type Fetch = (sum: string) => Promise<Bytes>;
@@ -83,6 +83,8 @@ export class Avatar {
     readonly folder: Folder,
     readonly parts: Parts,
     private fetch: (name: string) => Promise<Bytes>,
+    /** Its files are the lobby's, and need not be brought there. */
+    readonly theirs = false,
   ) {
     const all = Object.entries(parts).map((part) => part.join(" "));
     this.id = all.sort().join();
@@ -112,21 +114,21 @@ export class Avatar {
     return new Avatar(parts[FILE]!, folder, parts, get);
   }
   /** Someone else's, whose files come as they are needed. */
-  static async of(parts: Parts, fetch: Fetch): Promise<Avatar> {
+  static async of(parts: Parts, fetch: Fetch, key = ""): Promise<Avatar> {
     const get = async (name: string) => {
       const sum = parts[name];
       if (!isFile(name) || !sum) throw new Error(`${name} is not there`);
       return fetch(sum);
     };
     const folder = read(new TextDecoder().decode(await get(FILE)));
-    return new Avatar("", folder, parts, get);
+    return new Avatar(key, folder, parts, get, true);
   }
   get(name: string): Promise<Bytes> {
     return once(this.got, name, () => this.fetch(name));
   }
   /** The body's model and those that are worn. */
   async models(worn: string[]): Promise<Map<string, Model>> {
-    const items = this.folder.wardrobe.filter((i) => worn.includes(i.id));
+    const items = seen(this.folder, worn);
     const names = [this.folder.model, ...items.flatMap((i) => i.model ?? [])];
     const all = names.map(async (name): Promise<[string, Model]> => {
       const model = once(this.read, name, async () =>

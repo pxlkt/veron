@@ -126,14 +126,22 @@ struct Mesh {
     count: u32,
 }
 impl Shape {
-    pub fn new(g: &Arc<Gpu>, model: &Model) -> Result<Arc<Self>> {
+    /// `left` has a part's indices where some of it is left out.
+    pub fn new(g: &Arc<Gpu>, model: &Model, left: &[Option<Vec<u32>>]) -> Result<Arc<Self>> {
         let vertices = vk::BufferUsageFlags::VERTEX_BUFFER;
-        let parts = model.parts.iter().map(|p| {
+        let parts = model.parts.iter().zip(left).map(|(p, left)| {
+            let indices = left.as_ref().unwrap_or(&p.indices);
+            // A buffer holds something, even when nothing is drawn of it.
+            let held = if indices.is_empty() {
+                &[0; 3][..]
+            } else {
+                indices
+            };
             Ok(Mesh {
                 corners: Arc::new(stored(g, bytes(&p.corners), vertices)?),
                 rest: stored(g, bytes(&p.rest), vertices)?,
-                indices: stored(g, bytes(&p.indices), vk::BufferUsageFlags::INDEX_BUFFER)?,
-                count: p.indices.len() as u32,
+                indices: stored(g, bytes(held), vk::BufferUsageFlags::INDEX_BUFFER)?,
+                count: indices.len() as u32,
             })
         });
         let parts = parts.collect::<Result<_>>()?;
@@ -247,7 +255,7 @@ impl Painter<'_> {
                 for ((mesh, corners), (skin, look)) in
                     w.shape.parts.iter().zip(&w.corners).zip(&w.skins)
                 {
-                    if (look.solid < 1.) != (clear == 1) || look.solid <= 0. {
+                    if (look.solid < 1.) != (clear == 1) || look.solid <= 0. || mesh.count == 0 {
                         continue;
                     }
                     let mut words = f.clip.as_flattened().to_vec();

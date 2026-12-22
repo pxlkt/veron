@@ -48,6 +48,10 @@ enum Step {
     Turn(f32),
     /// The left stick, held right and up this far from here on.
     Walk([f32; 2]),
+    /// Where the hands point.
+    Point([Option<Matrix>; 2]),
+    /// We wear an avatar with this wardrobe.
+    Wardrobe(Value),
     /// The stick, held up or down for this many steps of 20 ms.
     Stick(f32, u32),
     /// An app opens a window, whose ID is the next number.
@@ -459,6 +463,20 @@ fn play(export: &mut Export, name: &str, steps: Vec<Step>) -> Result<Value> {
                 };
                 theater::legs(&mut app.server.registry.desktop, sample);
             }
+            Point(poses) => {
+                let sample = Sample {
+                    poses,
+                    ..Default::default()
+                };
+                theater::legs(&mut app.server.registry.desktop, sample);
+            }
+            Wardrobe(items) => {
+                let closet = &mut app.server.registry.desktop.shell.dressing.closet;
+                let mut fox = crate::avatar::tests::fox();
+                fox.folder.wardrobe = serde_json::from_value(items)?;
+                closet.avatars.push(Arc::new(fox));
+                closet.choose(1)
+            }
             Stick(y, count) => {
                 for i in 1..=count {
                     let shell = &mut app.server.registry.desktop.shell;
@@ -795,6 +813,43 @@ fn cases() -> Vec<(&'static str, Vec<Step>)> {
         time += 1000
     }
     cases.push(("walks", steps));
+    // Chairs that hands point at, seated with the menu out and stood up.
+    let mut steps = theater();
+    let mut time = 6000;
+    for (world, name) in [
+        (World::Cinema, "chairs"),
+        (World::Deck, "deck-chairs"),
+        (World::Living, "living-chairs"),
+        (World::Bedroom, "bedroom-chairs"),
+    ] {
+        steps.extend([
+            Press(Btn::Scene(Scene::Room(world))),
+            At(time + 10),
+            At(time + 1000),
+        ]);
+        time += 1000;
+        for walks in [false, true] {
+            if walks {
+                steps.push(Walk([0., -1.]));
+                for _ in 0..40 {
+                    time += 20;
+                    steps.push(At(time))
+                }
+            }
+            for i in 0..10 {
+                let turn = i as f32 * std::f32::consts::TAU / 10.;
+                let hand = |x: f32, turn, down| Some(Pose::aimed([x, 1.1, 0.], turn, down));
+                time += 20;
+                steps.extend([
+                    Point([hand(-0.2, turn + 0.4, -0.5), hand(0.25, turn, -0.25)]),
+                    At(time),
+                    Look((i == 5 && !walks).then_some(name)),
+                ])
+            }
+        }
+        steps.push(Point([None; 2]))
+    }
+    cases.push(("chairs", steps));
     // Turning, being faced, and leaving.
     let (s, c) = 60f32.to_radians().sin_cos();
     let mut steps = theater();
@@ -1179,6 +1234,21 @@ fn cases() -> Vec<(&'static str, Vec<Step>)> {
         At(8750),
         At(8900),
         Look(Some("lobby-muted")),
+        Press(Btn::Lobby(lobby::Act::Who(2))),
+        Hover(Some(Btn::Lobby(lobby::Act::Volume(-1)))),
+        At(8902),
+        Look(Some("lobby-person")),
+        Hover(None),
+        Press(Btn::Lobby(lobby::Act::Volume(1))),
+        Press(Btn::Lobby(lobby::Act::Volume(1))),
+        At(8904),
+        Look(None),
+        Press(Btn::Lobby(lobby::Act::Quiet)),
+        At(8906),
+        Look(Some("lobby-quiet")),
+        Press(Btn::Lobby(lobby::Act::Everyone)),
+        At(8908),
+        Look(Some("lobby-unheard")),
         Press(Btn::Scene(Scene::Ambient(Environment::Black))),
         At(8910),
         At(10400),
@@ -1210,6 +1280,32 @@ fn cases() -> Vec<(&'static str, Vec<Step>)> {
         At(7300),
         Look(Some("dressing-room-lit")),
         Hover(None),
+        Wardrobe(json!([
+            { "id": "hat", "name": "Hat", "kind": "accessory" },
+            { "id": "shirt", "name": "Shirt", "kind": "clothes", "outfit": "Suit", "on": true },
+            { "id": "tie", "name": "Tie", "kind": "clothes", "outfit": "Suit" },
+            { "id": "sleeves", "name": "Rolled sleeves", "kind": "toggle", "outfit": "Suit" },
+            { "id": "coat", "name": "Coat", "kind": "clothes", "outfit": "Rain" },
+            { "id": "scarf", "name": "Scarf", "kind": "clothes" },
+        ])),
+        At(7305),
+        Look(Some("dressing-room-outfits")),
+        dress(dressing::Act::Outfit(0)),
+        At(7306),
+        Look(Some("dressing-room-outfit")),
+        dress(dressing::Act::Wear),
+        dress(dressing::Act::Item(3)),
+        Hover(Some(Btn::Dress(dressing::Act::Strip))),
+        At(7307),
+        Look(Some("dressing-room-worn")),
+        Hover(None),
+        dress(dressing::Act::Strip),
+        At(7308),
+        Look(None),
+        dress(dressing::Act::Item(2)),
+        dress(dressing::Act::Back),
+        At(7309),
+        Look(None),
         Press(Btn::Open(Panel::Theater)),
         At(7310),
         At(7500),

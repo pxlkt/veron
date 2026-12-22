@@ -237,6 +237,8 @@ pub struct Item {
     pub id: String,
     pub name: String,
     pub kind: Sort,
+    /// The outfit it belongs to, by its name. It has a list of its own.
+    pub outfit: Option<String>,
     /// Worn until they choose otherwise.
     #[serde(default)]
     pub on: bool,
@@ -250,6 +252,25 @@ pub struct Item {
     pub morphs: BTreeMap<String, f32>,
     #[serde(default)]
     pub springs: Vec<Spring>,
+    /// What hair bumps into besides the body.
+    #[serde(default)]
+    pub shape: Vec<Capsule>,
+    /// By the body's materials, pictures that are black where it hides them.
+    #[serde(default)]
+    pub hides: BTreeMap<String, String>,
+    /// Items that are not seen while it is on, as a watch under a sleeve.
+    #[serde(default)]
+    pub covers: Vec<String>,
+    #[serde(default)]
+    pub grip: Grip,
+}
+/// How far fingers are curled round something, whatever theirs do: from the
+/// thumb on, each from 0 to 1.
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Grip {
+    pub left: Option<[f32; 5]>,
+    pub right: Option<[f32; 5]>,
 }
 impl Item {
     /// Items that share this take each other's place.
@@ -258,6 +279,10 @@ impl Item {
             Sort::Hair => Some("hair"),
             _ => self.slot.as_deref(),
         }
+    }
+    /// Whether it is clothing of this outfit.
+    pub fn of(&self, outfit: &str) -> bool {
+        self.kind == Sort::Clothes && self.outfit.as_deref() == Some(outfit)
     }
 }
 /// A file right inside the folder: nothing else is an avatar's to name.
@@ -294,7 +319,11 @@ impl Folder {
             self.face.expressions.len() <= THINGS,
             "too many expressions"
         );
-        for c in &self.shape {
+        for c in self
+            .shape
+            .iter()
+            .chain(self.wardrobe.iter().flat_map(|i| &i.shape))
+        {
             let sound = finite(&c.from, 10.) && finite(&c.to, 10.) && c.radius > 0.;
             ensure!(sound && finite(&[c.radius], 2.), "shape round {:?}", c.bone)
         }
@@ -304,6 +333,17 @@ impl Folder {
             ensure!(
                 ids.insert(&i.id),
                 "two things in the wardrobe are {:?}",
+                i.id
+            );
+            let mut curls = i.grip.left.iter().chain(&i.grip.right).flatten();
+            ensure!(
+                curls.all(|v| (0. ..=1.).contains(v)),
+                "the grip of {:?} goes from 0 to 1",
+                i.id
+            );
+            ensure!(
+                i.outfit.as_ref().is_none_or(|o| !o.trim().is_empty()),
+                "the outfit of {:?} has no name",
                 i.id
             )
         }
@@ -339,15 +379,16 @@ impl Folder {
     }
     /// Every file it names, each once.
     pub fn files(&self) -> Vec<&str> {
-        let items = &self.wardrobe;
-        let looks = self
-            .looks
-            .values()
-            .chain(items.iter().flat_map(|i| i.looks.values()));
+        self.named(&self.wardrobe.iter().collect::<Vec<_>>())
+    }
+    /// The body's files and those of these items.
+    fn named<'a>(&'a self, items: &[&'a Item]) -> Vec<&'a str> {
+        let looks = items.iter().flat_map(|i| i.looks.values());
         let mut files: Vec<_> = [&self.model]
             .into_iter()
             .chain(items.iter().filter_map(|i| i.model.as_ref()))
-            .chain(looks.filter_map(|l| l.picture.as_ref()))
+            .chain(items.iter().flat_map(|i| i.hides.values()))
+            .chain((self.looks.values().chain(looks)).filter_map(|l| l.picture.as_ref()))
             .map(|v| &**v)
             .collect();
         files.sort();
@@ -357,19 +398,53 @@ impl Folder {
     /// The files that someone who has this on needs.
     pub fn needs(&self, worn: &[String]) -> Vec<&str> {
         let on = |i: &&Item| worn.contains(&i.id);
-        let items: Vec<_> = self.wardrobe.iter().filter(on).collect();
-        let looks = self
-            .looks
-            .values()
-            .chain(items.iter().flat_map(|i| i.looks.values()));
-        let mut files: Vec<_> = [FILE, &self.model]
-            .into_iter()
-            .chain(items.iter().filter_map(|i| i.model.as_deref()))
-            .chain(looks.filter_map(|l| l.picture.as_deref()))
-            .collect();
-        files.sort();
-        files.dedup();
+        let mut files = self.named(&self.wardrobe.iter().filter(on).collect::<Vec<_>>());
+        files.push(FILE);
         files
+    }
+    /// The items of `worn` that are to be seen, as nothing covers them.
+    pub fn seen(&self, worn: &[String]) -> Vec<&Item> {
+        let on = |i: &&Item| worn.contains(&i.id);
+        let items: Vec<_> = self.wardrobe.iter().filter(on).collect();
+        let covered = |i: &&Item| items.iter().any(|o| o.covers.contains(&i.id));
+        items.iter().copied().filter(|i| !covered(i)).collect()
+    }
+    /// Its outfits, in the order they are first named.
+    pub fn outfits(&self) -> Vec<&str> {
+        let mut names: Vec<&str> = vec![];
+        for name in self.wardrobe.iter().filter_map(|i| i.outfit.as_deref()) {
+            if !names.contains(&name) {
+                names.push(name)
+            }
+        }
+        names
+    }
+    /// How many clothes of this outfit are on.
+    pub fn count(&self, worn: &[String], outfit: &str) -> usize {
+        let on = |i: &&Item| i.of(outfit) && worn.contains(&i.id);
+        self.wardrobe.iter().filter(on).count()
+    }
+    /// Take all clothes off, then put on those of this outfit, if any. The
+    /// rest stays as it is.
+    pub fn change(&self, worn: &[String], outfit: Option<&str>) -> Vec<String> {
+        let is = |id: &String, f: &dyn Fn(&Item) -> bool| {
+            self.wardrobe.iter().any(|i| i.id == *id && f(i))
+        };
+        let mut out: Vec<_> = (worn.iter())
+            .filter(|id| !is(id, &|i| i.kind == Sort::Clothes))
+            .cloned()
+            .collect();
+        let wanted = self
+            .wardrobe
+            .iter()
+            .filter(|i| outfit.is_some_and(|o| i.of(o)));
+        out.extend(wanted.map(|i| i.id.clone()));
+        self.settle(out)
+    }
+    /// Take the clothes of this outfit off.
+    pub fn without(&self, worn: &[String], outfit: &str) -> Vec<String> {
+        let of = |id: &String| self.wardrobe.iter().any(|i| i.id == *id && i.of(outfit));
+        self.settle(worn.iter().filter(|id| !of(id)).cloned().collect())
     }
     /// What is on at first.
     pub fn outfit(&self) -> Vec<String> {

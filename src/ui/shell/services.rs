@@ -111,6 +111,8 @@ pub enum CallAction {
 #[serde(rename_all = "snake_case")]
 pub enum Request {
     Launch(String),
+    /// Show this folder, in whatever they have for that.
+    Folder(String),
     Sound {
         name: &'static str,
         pan: Option<f32>,
@@ -514,6 +516,8 @@ mod tests {
             r#"{"media":{"id":3,"action":"back"}}"#
         );
         assert_eq!(line(Request::Call(CallAction::Mute)), r#"{"call":"mute"}"#);
+        let folder = Request::Folder("/a b".into());
+        assert_eq!(line(folder), r#"{"folder":"/a b"}"#);
         assert_eq!(line(Request::Threads {}), r#"{"threads":{}}"#);
         assert_eq!(line(Request::Quit {}), r#"{"quit":{}}"#);
         assert_eq!(line(Request::Dictating(true)), r#"{"dictating":true}"#);

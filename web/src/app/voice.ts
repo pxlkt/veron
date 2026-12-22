@@ -145,6 +145,8 @@ class Speaker {
   private muffle: BiquadFilterNode;
   private panner: PannerNode;
   private room: GainNode;
+  /** How loud they are to be here. */
+  private volume: GainNode;
   constructor(
     private context: AudioContext,
     walls: AudioNode,
@@ -160,6 +162,9 @@ class Speaker {
       coneOuterGain: 0.7,
     });
     this.room = context.createGain();
+    this.volume = context.createGain();
+    this.volume.connect(this.muffle);
+    this.volume.connect(this.room);
     this.muffle.connect(this.panner).connect(context.destination);
     this.room.connect(walls);
   }
@@ -197,11 +202,13 @@ class Speaker {
   /** Play this after what came before it. */
   private follow(buffer: AudioBuffer): void {
     const source = new AudioBufferSourceNode(this.context, { buffer });
-    source.connect(this.muffle);
-    source.connect(this.room);
+    source.connect(this.volume);
     source.start(this.next);
     this.parts.push([this.next, shown(loud(buffer.getChannelData(0)))]);
     this.next += buffer.duration;
+  }
+  turn(volume: number): void {
+    this.volume.gain.setTargetAtTime(volume, this.context.currentTime, 0.03);
   }
   /** They are at `head`, and we at `ears`. */
   stand(head: Matrix, ears: Matrix): void {
@@ -296,8 +303,14 @@ export class Voice {
     if (!speaker) this.speakers.set(id, (speaker = new Speaker(this.context, this.walls)));
     speaker.hear(opus);
   }
-  /** We are at `ears` in `place`, and everyone else here. */
-  stand(ears: Matrix, heads: Map<number, Matrix>, place: string | null): void {
+  /** We are at `ears` in `place`, and everyone else here, as loud as `gain`
+   *  says. */
+  stand(
+    ears: Matrix,
+    heads: Map<number, Matrix>,
+    place: string | null,
+    gain: (id: number) => number,
+  ): void {
     const { listener, currentTime: now } = this.context;
     const at = Pose(ears);
     const [o, back, up] = [at.origin(), at.axis(2), at.axis(1)];
@@ -318,6 +331,7 @@ export class Voice {
       listener.setOrientation(-back[0], -back[1], -back[2], ...up);
     }
     for (const [id, speaker] of this.speakers) {
+      speaker.turn(gain(id));
       const head = heads.get(id);
       if (head) speaker.stand(head, ears);
     }

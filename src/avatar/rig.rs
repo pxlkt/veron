@@ -33,6 +33,8 @@ pub struct Rig {
     pub face: Face,
     /// How thick they are to sit on.
     pub seat: f32,
+    /// How the fingers of each hand hold something they have on.
+    pub grips: [Option<[f32; 5]>; 2],
 }
 pub struct Worn {
     pub model: Arc<Model>,
@@ -70,7 +72,8 @@ pub struct Link {
     /// From the bone to the next, at rest.
     pub reach: Point,
     /// How near to each capsule its end comes: no nearer than it is at rest,
-    /// so that nothing is pushed away from where it was made to be.
+    /// so that nothing is pushed away from where it was made to be, unless the
+    /// capsule is firm.
     pub clear: Vec<f32>,
 }
 pub struct Round {
@@ -78,6 +81,8 @@ pub struct Round {
     pub from: Point,
     pub to: Point,
     pub radius: f32,
+    /// It pushes away what is in it at rest too.
+    pub firm: bool,
 }
 #[derive(Clone, Default)]
 pub struct Shift {
@@ -120,8 +125,7 @@ impl Rig {
             let model = models.get(name).cloned();
             model.with_context(|| format!("{name} is not there"))
         };
-        let on = |i: &&Item| worn.contains(&i.id);
-        let items: Vec<_> = folder.wardrobe.iter().filter(on).collect();
+        let items: Vec<&Item> = folder.seen(worn);
         let mut rig: Vec<Bone> = vec![];
         let mut names = Names(HashMap::new());
         let mut bodies = vec![];
@@ -181,13 +185,18 @@ impl Rig {
         trunk.extend(chest);
         let chest = chest.or(trunk.last().copied()).unwrap_or(head);
         trunk.extend(names.maybe(&s.neck)?);
-        let capsules: Vec<_> = (folder.shape.iter())
-            .map(|c| {
+        // The body's are only near to what it is. Those of what is worn are
+        // there to be firm.
+        let own = folder.shape.iter().map(|c| (c, false));
+        let others = items.iter().flat_map(|i| &i.shape).map(|c| (c, true));
+        let capsules: Vec<_> = (own.chain(others))
+            .map(|(c, firm)| {
                 Ok(Round {
                     bone: names.get(&c.bone)?,
                     from: c.from,
                     to: c.to,
                     radius: c.radius,
+                    firm,
                 })
             })
             .collect::<Result<_>>()
@@ -248,6 +257,10 @@ impl Rig {
             capsules,
             face,
             seat,
+            grips: [
+                items.iter().rev().find_map(|i| i.grip.left),
+                items.iter().rev().find_map(|i| i.grip.right),
+            ],
         })
     }
     pub fn at(&self, bone: usize) -> Point {
@@ -355,7 +368,12 @@ fn chain(s: &Spring, rig: &[Bone], names: &Names, capsules: &[Round]) -> Result<
         let tip = add(rig[bones[i]].at, reach(i), 1.);
         let clear = capsules.iter().map(|c| {
             let apart = length(sub(tip, nearest(tip, c.from, c.to)));
-            (c.radius + thick(i)).min(apart * 0.98)
+            let whole = c.radius + thick(i);
+            if c.firm {
+                whole
+            } else {
+                whole.min(apart * 0.98)
+            }
         });
         ensure!(length(reach(i)) > 1e-4, "two of its bones are in one place");
         Ok(Link {

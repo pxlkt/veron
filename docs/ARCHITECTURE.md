@@ -249,7 +249,10 @@ theater's screen (`ZOrder::Room`) stands in the room.
   their layer (`ZOrder`).
 - A laser stops at the first thing it meets: a shell surface anywhere on
   it (`ui::touch`), a window's controls or a window. What is behind is
-  neither lit nor pressed. The render thread re-aims each laser from where
+  neither lit nor pressed. An open panel has the pointer to itself, also where
+  a laser misses it (`Shell::holds`): the apps and chairs behind feel nothing,
+  and a press beside it only closes it. The keyboard is the exception, as it
+  types into what is behind it. The render thread re-aims each laser from where
   its hand is now, so it stays on the controller between the compositor's
   frames.
 
@@ -272,7 +275,8 @@ was when you sat down, however low you sit, and from every seat the whole
 picture clears the chairs in front. The left stick stands you up and walks,
 1.8 m a second, the way you look: eyes 1.6 m over the floor, which knows the
 rows' steps, through furniture but not through walls or the stage
-(`Plan::open`). Press a seat to sit down again. Ambient restores the sky choices and the adjustable
+(`Plan::open`). Press a seat to sit down again, or point at a chair in the room
+and press **Sit**: while standing, or while the taskbar is out with no panel. Ambient restores the sky choices and the adjustable
 size and curve. The room
 fits the film to its flat screen and stays fixed when the desktop moves.
 
@@ -636,6 +640,9 @@ reachable. The code friends type is the tunnel's name without its
   voice. Whoever has chosen none is a grey Tworpian (assets/avatars/tworpian,
   made by web/scripts/tworpian.ts). The card on the right of the panel shows
   yours and leads to the Dressing Room (src/ui/shell/dressing.rs).
+- **People here** leads to a page for each of the others: how loud they are for
+  you, up to twice as loud, or muted for you alone. That is forgotten with the
+  lobby. The host can send them an avatar from there.
 
 Name, password, quality, microphone and captions are in `~/.config/veron/lobby.json`.
 Password, quality and captions are under **Host Settings**, beside Change Seat,

@@ -22,6 +22,7 @@ import {
   screen as screenOf,
   screenPose,
   seatFrame,
+  type Seat,
 } from "../environment.ts";
 import {
   M,
@@ -32,7 +33,10 @@ import {
   type Point,
   Pose,
   TAU,
+  aimed,
   clamp,
+  dot,
+  hit,
   single,
   sum,
   tenths,
@@ -40,8 +44,8 @@ import {
 import type { Glyph } from "../glyph.ts";
 import { SCROLL_REST } from "../input.ts";
 import { type Facing, gaze } from "../layout.ts";
-import type { Desktop, Sample, Spec } from "../mod.ts";
-import type { Registry } from "../registry.ts";
+import { type Desktop, type Sample, type Spec, touch } from "../mod.ts";
+import { type Registry, placement } from "../registry.ts";
 import {
   BUTTON_RADIUS,
   Canvas,
@@ -50,6 +54,7 @@ import {
   HI,
   type Rect,
   type Seg,
+  UNIT,
   WHITE,
 } from "./canvas.ts";
 import * as control from "./control.ts";
@@ -57,6 +62,7 @@ import * as dressing from "./dressing.ts";
 import * as lobby from "./lobby.ts";
 import { type Btn, aside, stance } from "./mod.ts";
 import type { Cinema } from "./services.ts";
+import * as tags from "./tags.ts";
 import * as taskbar from "./taskbar.ts";
 
 /** The screen hangs this far away and this far above the center point. */
@@ -78,6 +84,11 @@ const WALK = 1.8;
 const EYES = 1.6;
 /** Standing up and going up steps take about this long. */
 const STEPS = 0.15;
+/** The pill on a chair a hand points at, how far below the eyes of whoever sits
+ *  there it is, and from how far away it is there. */
+const SIT: Pair = [84, 36];
+const CHEST = 0.3;
+const FARTHEST = 9.5;
 const CURVE_TIME = 0.8;
 const GLOW_TIME = 0.6;
 /** The other windows sink down and back as they fade. */
@@ -180,6 +191,8 @@ export class Theater {
   aside = Tween.at(1);
   /** Where the left stick has them walk, right and up. */
   push: Pair = [0, 0];
+  /** Where their hands point. */
+  points: Sample["poses"] = [null, null];
   immersion = Tween.at(1);
   tab: Tab = "Rooms";
   side: Side = "Scenes";
@@ -207,7 +220,6 @@ export class Theater {
   active(): boolean {
     return this.transition.target() > 0;
   }
-  /** Only watching: in theater with the taskbar away. */
   /** How whoever has this seat holds themselves with their head at `head` from
    *  its eyes, or null without a room. They stand if `stands`. */
   stance(seat: number, head: Matrix | null, stands: boolean): Stance | null {
@@ -217,6 +229,7 @@ export class Theater {
     const [x, , z] = Pose(seatFrame(this.room, seat)).apply(Pose(head).origin());
     return { Standing: { floor: taken.eye[1] - floorAt(this.room, [x, z]) } };
   }
+  /** Only watching: in theater with the taskbar away. */
   watching(): boolean {
     return this.active() && !this.menu;
   }
@@ -372,11 +385,12 @@ export class Theater {
     }
   }
 }
-/** Take the left stick for walking, where there is a room to walk in. The other
+/** Take where their hands point, for the chairs, and the left stick for walking, where there is a room to walk in. The other
  *  one scrolls and turns then. */
 export function legs(d: Desktop, sample: Sample): Sample {
   const t = d.shell.theater;
   const [left, right] = sample.sticks;
+  t.points = sample.poses;
   if (!t.walks(d.now)) {
     t.push = [0, 0];
     return sample;
@@ -699,6 +713,87 @@ export function extras(r: Registry, out: Spec[]): void {
     pill.owner = id;
     out.push(pill);
   }
+  chairs(r, out);
+}
+/** The chairs that hands point at can be sat in, once they have stood up or the
+ *  taskbar is out: while they watch, nothing comes up over the picture, and a
+ *  panel has the pointer to itself. What stands in front of the room is what is
+ *  meant, though a chair may be nearer. */
+function chairs(r: Registry, out: Spec[]): void {
+  const d = r.desktop;
+  const { theater: t, lobby: m } = d.shell;
+  const place = lobby.place(d);
+  if (!place || d.shell.holds() || !(t.stood() || !t.watching())) return;
+  const [world, frame] = place;
+  const viewer = Pose(d.shell.head ?? lobby.own(d)).origin();
+  const { seats } = planOf(world);
+  let found: number | null = null;
+  for (const ray of t.points) {
+    const first = ray && met(seats, Pose(ray).within(frame));
+    if (!first) continue;
+    const [i, distance] = first;
+    const beside = t.mini.flatMap(({ id }) => (r.reachable(id) ? (r.windows.get(id) ?? []) : []));
+    const other = touch(out, ray) || beside.some((w) => hit(placement(w), ray));
+    const mine = i === t.seat[0].seat && !t.stood();
+    if (other || mine || found === i || distance > FARTHEST || m.taken(i)) continue;
+    found = i;
+    // It stands before the back of the chair, toward whoever looks.
+    const seat = seats[i]!;
+    const [[x, z], [wide]] = middle(seat);
+    const up = Pose(frame).axis(1);
+    const at = Pose(frame).apply([x, seat.eye[1] - CHEST, z]);
+    const to = viewer.map((v, i) => v - at[i]!) as Point;
+    const away = Math.sqrt(dot(to, to));
+    const near = Math.min(wide / 2, away / 2) / away;
+    const spot = at.map((v, i) => v + to[i]! * near) as Point;
+    const pose = Pose(aimed(spot, 0, 0)).facing(viewer, up);
+    const [w, h] = SIT;
+    const c = new Canvas(w, h);
+    c.fill([0, 0, w, h], h / 2, GLASS);
+    c.glyph("Seat", [14, 0, 20, h], 20, "Bright");
+    c.line([42, 0, w - 50, h], "Sit", 15, "Bright");
+    // The first of them lights up. The second is wherever the laser meets the
+    // chair, which need not be on the pill.
+    c.hit([0, 0, w, h], h / 2, { Seat: i });
+    const size = tags.sizeAt(away);
+    const on = Pose(ray).rayPlane(pose);
+    if (on) {
+      const [a, b] = on[1].map((v, i) => v / (UNIT * size) + SIT[i]! / 2) as Pair;
+      c.hit([a - h, b - h, 2 * h, 2 * h], h, { Seat: i });
+    }
+    const pill = c.finish(`chair.${i}`, pose, 1);
+    pill.scale = size;
+    pill.solid = false;
+    pill.order = "Raised";
+    out.push(pill);
+  }
+}
+/** The middle of a chair and its size, in x and z. */
+function middle({ shape }: Seat): [Pair, Pair] {
+  const end = (i: number, pick: (...v: number[]) => number) => pick(...shape.map((p) => p[i]!));
+  const [low, high] = [Math.min, Math.max].map((pick) => [end(0, pick), end(1, pick)]) as [Pair, Pair];
+  return [
+    [(low[0] + high[0]) / 2, (low[1] + high[1]) / 2],
+    [high[0] - low[0], high[1] - low[1]],
+  ];
+}
+/** The first chair that a ray in the room meets, from outside of it, and how
+ *  far along it is. */
+function met(seats: Seat[], ray: Matrix): [number, number] | null {
+  const [from, back] = [Pose(ray).origin(), Pose(ray).axis(2)];
+  let first: [number, number] | null = null;
+  for (const [n, seat] of seats.entries()) {
+    const [at, size] = middle(seat);
+    const reach = (i: 0 | 1): Pair => [at[i] - size[i] / 2, at[i] + size[i] / 2];
+    let [enter, leave] = [0, Infinity];
+    for (const [i, side] of [reach(0), [seat.eye[1] - seat.rest.feet, seat.eye[1]], reach(1)].entries()) {
+      const to = side.map((v) => (v - from[i]!) / -back[i]!);
+      enter = Math.max(enter, Math.min(...to));
+      leave = Math.min(leave, Math.max(...to));
+    }
+    if (enter > 0 && enter < leave && (!first || enter < first[1])) first = [n, enter];
+  }
+  return first;
 }
 /** Where the lobby's card begins, and where our own does. */
 function columns(d: Desktop): { lobby: number; own: number } {

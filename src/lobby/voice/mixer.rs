@@ -136,9 +136,12 @@ impl Mixer {
     fn make(&mut self) {
         let (mut ears, mut walls) = ([[0.; BLOCK]; 2], [0.; BLOCK]);
         for (id, speaker) in &mut self.speakers {
-            let Some(voice) = speaker.next() else {
+            let Some(mut voice) = speaker.next() else {
                 continue;
             };
+            if let Some((_, volume)) = self.scene.volumes.iter().find(|v| v.0 == *id) {
+                voice.iter_mut().for_each(|v| *v *= volume)
+            }
             let from = self.scene.speakers.iter().find(|s| s.0 == *id);
             let path = match (from, self.scene.listener) {
                 (Some((_, from)), Some(to)) => Path::between(*from, to),
@@ -202,6 +205,7 @@ mod tests {
             listener: Some(Pose::aimed([0.; 3], 0., 0.)),
             speakers: vec![(3, left)],
             place: Some("Cinema"),
+            ..Scene::default()
         });
         let spoken = packets(&voice(1.));
         let count = spoken.len();
@@ -236,6 +240,30 @@ mod tests {
         eprintln!("{after:?}");
         assert!(after[0] > 1e-4 && after[1] < after[0] / 2. && after[2] < 1e-5);
         assert!(speaking[20] == 1 && speaking[90] == 0);
+        Ok(())
+    }
+    #[test]
+    fn everyone_is_as_loud_as_they_were_set() -> Result<()> {
+        let loudness = |volume: f32| -> Result<f32> {
+            let mut mixer = Mixer::default();
+            mixer.stand(Scene {
+                volumes: vec![(3, volume), (4, 0.)],
+                ..Scene::default()
+            });
+            let mut out = vec![];
+            for packet in packets(&voice(0.6)) {
+                mixer.hear(3, &packet)?;
+                let mut part = [[0.; 2]; PACKET];
+                mixer.play(&mut part);
+                out.extend(part.map(|v| v[0]))
+            }
+            // Who is not heard here still speaks.
+            assert_eq!(mixer.levels().count(), 1);
+            Ok(loud(&out))
+        };
+        let plain = loudness(1.)?;
+        assert_eq!(loudness(0.)?, 0.);
+        assert!((loudness(0.5)? / plain - 0.5).abs() < 0.05);
         Ok(())
     }
     #[test]

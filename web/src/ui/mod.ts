@@ -63,13 +63,16 @@ export interface Spec {
   revision: string;
   draw(c: Context): void;
 }
+/** How large it is where it stands, in meters. */
+const sizeOf = ({ size, scale }: Spec): Pair => [size[0] * scale, size[1] * scale];
 /** What a ray meets on the surface's regions. */
 function hit(spec: Spec, ray: Matrix): [number, shell.Btn] | null {
   const met = Pose(ray).rayPlane(spec.pose);
   if (!met) return null;
   const [distance, at] = met;
-  const uv: Pair = [at[0] / spec.size[0] + 0.5, at[1] / spec.size[1] + 0.5];
-  const region = spec.regions.findLast((region) => contains(region, uv, spec.size));
+  const size = sizeOf(spec);
+  const uv: Pair = [at[0] / size[0] + 0.5, at[1] / size[1] + 0.5];
+  const region = spec.regions.findLast((region) => contains(region, uv, size));
   return region ? [distance, region.action] : null;
 }
 /** The first surface a laser meets: how far along it, what pressing there
@@ -86,7 +89,7 @@ export function touch(frame: Spec[], ray: Matrix): Touch | null {
     const found = hit(spec, ray);
     if (found) met = { distance: found[0], action: found[1], spec };
     else if (spec.solid && spec.alpha > 0) {
-      const at = meet({ pose: spec.pose, size: spec.size, curve: 0 }, ray);
+      const at = meet({ pose: spec.pose, size: sizeOf(spec), curve: 0 }, ray);
       if (at) met = { distance: at[0], action: null, spec };
     }
     if (met && (!first || met.distance < first.distance)) first = met;

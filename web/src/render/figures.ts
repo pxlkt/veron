@@ -24,13 +24,19 @@ interface Mesh {
   corners: WebGLBuffer;
   rest: WebGLBuffer;
   indices: WebGLBuffer;
-  count: number;
 }
 interface Worn {
   bones: WebGLBuffer;
   /** What the morphs were that its corners are of. */
   morphs: number[];
-  parts: { vao: WebGLVertexArrayObject; own: WebGLBuffer | null; corners: Float32Array | null }[];
+  parts: {
+    vao: WebGLVertexArrayObject;
+    own: WebGLBuffer | null;
+    corners: Float32Array | null;
+    /** What is drawn of it, if not all, and how many indices that is. */
+    left: WebGLBuffer | null;
+    count: number;
+  }[];
 }
 /** What is made of something, until it has not been seen for a while. */
 class Kept<K extends object, V> {
@@ -98,9 +104,10 @@ export class Figures {
       (wear) => this.wear(wear),
       ({ bones, parts }) => {
         gl.deleteBuffer(bones);
-        for (const { vao, own } of parts) {
+        for (const { vao, own, left } of parts) {
           gl.deleteVertexArray(vao);
           gl.deleteBuffer(own);
+          gl.deleteBuffer(left);
         }
       },
     );
@@ -121,7 +128,6 @@ export class Figures {
       corners: this.buffer(gl.ARRAY_BUFFER, p.corners, gl.STATIC_DRAW),
       rest: this.buffer(gl.ARRAY_BUFFER, p.rest, gl.STATIC_DRAW),
       indices: this.buffer(gl.ELEMENT_ARRAY_BUFFER, p.indices, gl.STATIC_DRAW),
-      count: p.indices.length,
     };
   }
   /** With every smaller size of it, so that it is calm from afar. */
@@ -139,13 +145,17 @@ export class Figures {
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
     return texture;
   }
-  private wear({ model }: Wear): Worn {
+  private wear({ model, left: lefts }: Wear): Worn {
     const { gl } = this;
     const meshes = this.shapes.of(model, this.frame);
     const parts = model.parts.map((part, i) => {
       const { corners, rest, indices } = meshes[i]!;
       const moves = part.moved.some((m) => m.at.length > 0);
       const own = moves ? this.buffer(gl.ARRAY_BUFFER, part.corners, gl.DYNAMIC_DRAW) : null;
+      const some = lefts[i];
+      // Which vertex array has them is said below.
+      gl.bindVertexArray(null);
+      const left = some ? this.buffer(gl.ELEMENT_ARRAY_BUFFER, some, gl.STATIC_DRAW) : null;
       const vao = gl.createVertexArray()!;
       gl.bindVertexArray(vao);
       gl.bindBuffer(gl.ARRAY_BUFFER, own ?? corners);
@@ -156,9 +166,15 @@ export class Figures {
       gl.vertexAttribIPointer(3, 4, gl.UNSIGNED_BYTE, REST, 8);
       gl.vertexAttribPointer(4, 4, gl.UNSIGNED_BYTE, true, REST, 12);
       for (let k = 0; k < 5; k++) gl.enableVertexAttribArray(k);
-      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, indices);
+      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, left ?? indices);
       gl.bindVertexArray(null);
-      return { vao, own, corners: moves ? new Float32Array(part.corners.length) : null };
+      return {
+        vao,
+        own,
+        corners: moves ? new Float32Array(part.corners.length) : null,
+        left,
+        count: (some ?? part.indices).length,
+      };
     });
     return {
       bones: this.buffer(gl.UNIFORM_BUFFER, BONES * 48, gl.DYNAMIC_DRAW),
@@ -238,15 +254,16 @@ export class Figures {
     const { bones, parts } = this.wears.of(wear, this.frame);
     gl.bindBufferBase(gl.UNIFORM_BUFFER, 0, bones);
     for (const [i, { look, picture }] of wear.skins.entries()) {
-      if (look.solid < 1 !== clear || look.solid <= 0) continue;
+      const { vao, count } = parts[i]!;
+      if (look.solid < 1 !== clear || look.solid <= 0 || !count) continue;
       view[3] = STYLES.indexOf(look.look);
       view[7] = (look.holes ? 1 : 0) + (look.thin ? 2 : 0);
       gl.uniform4fv(this.view, view);
       gl.uniform4f(this.color, ...look.color, look.solid);
       const skin = picture ? this.pictures.of(picture, this.frame) : this.blank;
       gl.bindTexture(gl.TEXTURE_2D, skin);
-      gl.bindVertexArray(parts[i]!.vao);
-      gl.drawElements(gl.TRIANGLES, wear.model.parts[i]!.indices.length, gl.UNSIGNED_INT, 0);
+      gl.bindVertexArray(vao);
+      gl.drawElements(gl.TRIANGLES, count, gl.UNSIGNED_INT, 0);
     }
   }
   /** Someone on their own with nothing round them, the top of them first. */

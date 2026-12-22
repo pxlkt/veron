@@ -1,6 +1,7 @@
 //! src/ui/shell/lobby.rs, of which a browser has the guest's side: the way
-//! into a lobby, and once they are in one who is there.
-import { type Matrix, type Pair, Pose } from "../geom.ts";
+//! into a lobby, and once they are in one who is there. Everyone else has a
+//! page, with how loud they are to us.
+import { type Matrix, type Pair, Pose, clamp } from "../geom.ts";
 import type { Glyph } from "../glyph.ts";
 import type { Desktop } from "../mod.ts";
 import { BUTTON_RADIUS, type Canvas, GLASS, HI, type Ink, type Rect, WHITE } from "./canvas.ts";
@@ -24,12 +25,33 @@ const FOOT = HEIGHT - EDGE - LAST;
 const ROWS = 6;
 const ROW = 33;
 const PICTURE = 25;
+/** On their own page: how large someone's picture is, and how tall what is
+ *  beside it. */
+const PORTRAIT = 88;
+const BESIDE_IT = 40;
+/** Voices are set in steps of a tenth, up to twice as loud. */
+const PLAIN = 10;
+const LOUDEST = 20;
 /** Without a room, everyone stands this far beside the next, with a floor this
  *  far below their eyes. */
 const BESIDE = 0.9;
 const FLOOR = 1.45;
 
-export type Act = { Type: "Code" } | "Leave" | "Mic";
+export type Act =
+  | { Type: "Code" }
+  | "Leave"
+  | "Mic"
+  /** Go to the page of whoever has this id, and back to all of them. */
+  | { Who: number }
+  | "Everyone"
+  /** Have them louder or quieter here, or not at all. */
+  | { Volume: number }
+  | "Quiet";
+/** How someone is heard here. */
+interface Volume {
+  steps: number;
+  quiet: boolean;
+}
 /** Someone in a lobby. The first is its host. */
 export interface Member {
   id: number;
@@ -64,12 +86,39 @@ export class State {
   people: tags.Person[] = [];
   /** Pictures of everyone, by who they are. */
   portraits = new Map<number, string>();
+  /** Whose page is open. */
+  who: number | null = null;
+  private heard = new Map<number, Volume>();
+  volume(id: number): Volume {
+    return this.heard.get(id) ?? { steps: PLAIN, quiet: false };
+  }
+  /** The same, as what their voice is multiplied by. */
+  gain(id: number): number {
+    const { steps, quiet } = this.volume(id);
+    return quiet ? 0 : steps / PLAIN;
+  }
+  /** What a press does here alone. */
+  click(act: Act): void {
+    if (typeof act === "object" && "Who" in act) this.who = act.Who;
+    else if (act === "Everyone") this.who = null;
+    else if (this.who !== null) {
+      const { steps, quiet } = this.volume(this.who);
+      if (act === "Quiet") this.heard.set(this.who, { steps, quiet: !quiet });
+      else if (typeof act === "object" && "Volume" in act)
+        this.heard.set(this.who, { steps: clamp(steps + act.Volume, 0, LOUDEST), quiet: false });
+    }
+  }
   /** In someone else's lobby, whose host decides about the room. */
   guest(): boolean {
     return this.own !== null;
   }
   update(d: Desktop, since: number): void {
     const { now, shell } = d;
+    if (!this.guest()) {
+      this.heard.clear();
+      shell.dressing.closet.giveBack();
+    }
+    if (!this.members.some((p) => p.id === this.who)) this.who = null;
     const before = this.people;
     this.people = this.members.flatMap(({ id, name, muted, seat, look }) => {
       const body = id === this.own ? undefined : this.bodies.get(id);
@@ -113,6 +162,8 @@ export class State {
 export function draw(c: Canvas, s: State, x: number): void {
   c.fill([x, 0, CARD, HEIGHT], 22, GLASS);
   const left = x + EDGE;
+  const who = s.members.find((p) => p.id === s.who);
+  if (who) return person(c, s, who, left);
   c.line([left + 2, 12, 200, 26], s.guest() ? "People here" : "Watch together", 16, "Bright");
   if (!s.guest()) {
     c.button([left, 250, INNER, 48], { Text: "Join" }, { Lobby: { Type: "Code" } });
@@ -147,14 +198,52 @@ function members(c: Canvas, s: State, left: number): void {
     row(c, s, member, i === 0 && columns === 1, [x, y, each, ROW]);
   }
 }
+/** Someone's own page: how loud they are here. */
+function person(c: Canvas, s: State, who: Member, left: number): void {
+  const back: Rect = [left - 4, 10, 30, 30];
+  c.glyph("Left", back, 24, "Bright");
+  c.hit(back, 10, { Lobby: "Everyone" });
+  c.line([left + 32, 10, INNER - 32, 30], who.name, 16, "Bright");
+  const top = 52;
+  tags.face(c, [left, top], PORTRAIT, s.portraits.get(who.id));
+  if (s.levels.has(who.id)) tags.ring(c, [left, top], PORTRAIT);
+  const { steps, quiet } = s.volume(who.id);
+  const x = left + PORTRAIT + 14;
+  const wide = left + INNER - x;
+  const end = x + wide;
+  c.fill([x, top, wide, BESIDE_IT], BUTTON_RADIUS, HI);
+  c.line([x + 14, top, 70, BESIDE_IT], "Volume", 13.5, "Bright");
+  const value = `${(steps * 100) / PLAIN} %`;
+  c.label([end - 82, top, 56, BESIDE_IT], value, 12.5, quiet ? "Dim" : "Bright");
+  for (const [at, glyph, by] of [
+    [end - 108, "Left", -1],
+    [end - 26, "Right", 1],
+  ] as [number, Glyph, number][]) {
+    const r: Rect = [at, top, 26, BESIDE_IT];
+    c.glyph(glyph, r, 20, "Bright");
+    c.hit(r, BUTTON_RADIUS, { Lobby: { Volume: by } });
+  }
+  const y = top + PORTRAIT - BESIDE_IT;
+  const r: Rect = [x, y, wide, BESIDE_IT];
+  c.fill(r, BUTTON_RADIUS, HI);
+  c.line([x + 14, y, 100, BESIDE_IT], "Mute", 13.5, "Bright");
+  c.switch(end - 44, y + 11, quiet ? 1 : 0);
+  c.hit(r, BUTTON_RADIUS, { Lobby: "Quiet" });
+}
 /** Someone's picture and name, a ring round it while they speak, and a mark if
- *  their microphone is off. */
+ *  their microphone is off or they are not heard here. All but we have a
+ *  page. */
 function row(c: Canvas, s: State, member: Member, host: boolean, [x, y, w, h]: Rect): void {
   const picture: Pair = [x + 3, y + (h - PICTURE) / 2];
   tags.face(c, picture, PICTURE, s.portraits.get(member.id));
   if (s.levels.has(member.id)) tags.ring(c, picture, PICTURE);
+  if (member.id !== (s.own ?? 0)) c.hit([x, y, w, h], 10, { Lobby: { Who: member.id } });
   const from = PICTURE + 14;
   let end = w - 2;
+  if (s.gain(member.id) === 0) {
+    end -= 20;
+    c.glyph("Silent", [x + end, y, 18, h], 17, "Dim");
+  }
   if (member.muted) {
     end -= 20;
     c.glyph("MicOff", [x + end, y, 18, h], 17, "Dim");
@@ -171,7 +260,7 @@ function stand(room: [World, Matrix] | null, d: Desktop, seat: number, beside: n
   return Pose(d.layout.frame()).translateLocal(beside * BESIDE, 0, 0);
 }
 /** The room and its place, while there is one. */
-function place(d: Desktop): [World, Matrix] | null {
+export function place(d: Desktop): [World, Matrix] | null {
   const room = d.shell.theater.world(d.now, d.layout.stands());
   return room && room.amount > 0.5 ? [room.world, room.frame] : null;
 }

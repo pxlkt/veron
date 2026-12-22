@@ -1911,6 +1911,20 @@ fn a_reclining_viewer_can_use_the_panel_and_click_the_picture() -> Result<()> {
             assert_eq!(laser.is_some(), taskbar);
         }
     }
+    // While a panel is open the app behind it feels nothing, though the laser
+    // is on it. A press there only closes the panel; let go, the app has the
+    // pointer again.
+    let top = Pose(picture.pose).translate_local(0., picture.size[1] * 0.45, 0.);
+    sample.poses[1] = Some(pointing(hand, Pose(top).origin()));
+    ui::shell::click(&mut app.server.registry, Btn::Open(Panel::Control));
+    for down in [false, false, true, true, false] {
+        sample.buttons[0] = down;
+        frame(&mut app, &mut time, sample)?;
+        assert!(app.server.hit.is_none())
+    }
+    assert!(!app.server.registry.desktop.shell.holds());
+    frame(&mut app, &mut time, sample)?;
+    assert_eq!(app.server.hit.map(|h| h.0), Some(id));
     Ok(())
 }
 /// An app asks for a screen to show in a call. The user picks a window with
@@ -2187,6 +2201,22 @@ fn we_dress_in_the_dressing_room() -> Result<()> {
     let pictures = std::fs::read_dir(dir.join("pictures"))?.count();
     assert!(pictures >= there, "{pictures} pictures of {there} avatars");
     if std::env::var_os("VERON_AVATARS").is_some() {
+        // An outfit is gone into and put on whole, and then says how much of
+        // it is worn.
+        click(&mut app.server.registry, Btn::Dress(Act::Outfit(0)));
+        wait(&mut app, 100)?;
+        look(&app, "dressing-room-outfit")?;
+        click(&mut app.server.registry, Btn::Dress(Act::Wear));
+        wait(&mut app, 100)?;
+        look(&app, "dressing-room-worn")?;
+        click(&mut app.server.registry, Btn::Dress(Act::Back));
+        for i in 0..32 {
+            let now = app.server.registry.desktop.now + i as f32 / 90.;
+            let dressing = &mut app.server.registry.desktop.shell.dressing;
+            dressing.stick(now, [0., 1.]);
+        }
+        wait(&mut app, 200)?;
+        look(&app, "dressing-room-counted")?;
         click(&mut app.server.registry, Btn::Dress(Act::Item(1)));
         click(&mut app.server.registry, Btn::Dress(Act::Expression(0)));
         for i in 0..90 {
@@ -2889,6 +2919,8 @@ fn two_verons_watch_together() -> Result<()> {
     }
     // How the guest holds their left stick.
     let push = std::cell::Cell::new([0.; 2]);
+    // What their right hand points at, if it is anything.
+    let aim = std::cell::Cell::new(None);
     let mut run = |apps: &mut [App; 2], what: &str, done: &dyn Fn(&[App; 2]) -> bool| {
         let start = Instant::now();
         while !done(apps) {
@@ -2897,7 +2929,10 @@ fn two_verons_watch_together() -> Result<()> {
                 // Their hands, held up a little before them.
                 let head = eye([0.1, 1.2, 0.2], 0.3, 0.);
                 let hand = |x| Some(Pose(head).translate_local(x, -0.3, -0.35));
-                let hands = [hand(-0.2), hand(0.2)];
+                let mut hands = [hand(-0.2), hand(0.2)];
+                if let Some(to) = aim.get().filter(|_| i == 1) {
+                    hands[1] = Some(pointing(Pose(hands[1].unwrap()).origin(), to))
+                }
                 let sample = input::Sample {
                     poses: hands,
                     hands,
@@ -3046,6 +3081,43 @@ fn two_verons_watch_together() -> Result<()> {
     run(&mut apps, "moved", &|a| shell(&a[1]).theater.seat() == 3)?;
     run(&mut apps, "rested", &rest(1000))?;
     look(&apps, 1, "lobby-guest-panel", panel)?;
+    // With the panel closed, a chair they point at is one to sit in.
+    press(&mut apps[1], Btn::Open(Panel::Theater));
+    let d = &apps[1].server.registry.desktop;
+    let next = &d.shell.theater.room().world.unwrap().plan().seats[4];
+    let ([x, z], _) = next.middle();
+    let frame = ui::shell::lobby::frame(d).unwrap();
+    aim.set(Some(Pose(frame).apply([x, next.eye[1] - 0.45, z])));
+    run(&mut apps, "a chair", &|a| {
+        let frame = &a[1].server.registry.desktop.frame;
+        frame.iter().any(|s| s.key == "chair.4")
+    })?;
+    run(&mut apps, "rested", &rest(700))?;
+    look(&apps, 1, "lobby-chair", [1.5, -0.5, 1.1])?;
+    aim.set(None);
+    // The host looks at the guest's page, has them louder, and sends them an
+    // avatar, which is on them at once as they wear none of their own.
+    press(&mut apps[0], Btn::Lobby(Act::Who(1)));
+    press(&mut apps[0], Btn::Lobby(Act::Volume(1)));
+    if std::env::var_os("VERON_AVATARS").is_some() {
+        use ui::shell::dressing;
+        let plain = Btn::Dress(dressing::Act::Avatar(0));
+        press(&mut apps[1], plain);
+        run(&mut apps, "rested", &rest(1500))?;
+        let closet = &shell(&apps[0]).dressing.closet;
+        let last = closet.avatars.len() - 1;
+        press(&mut apps[0], Btn::Lobby(Act::Give(last)));
+        run(&mut apps, "given", &|a| {
+            shell(&a[1]).dressing.closet.news.is_some()
+        })?;
+        run(&mut apps, "rested", &rest(3000))?;
+        press(&mut apps[1], Btn::Open(Panel::Theater));
+        run(&mut apps, "rested", &rest(1500))?;
+        look(&apps, 1, "lobby-sent", panel)?
+    }
+    run(&mut apps, "rested", &rest(800))?;
+    look(&apps, 0, "lobby-person", panel)?;
+    press(&mut apps[0], Btn::Lobby(Act::Everyone));
     // The host's room is everyone's.
     press(&mut apps[0], Btn::Lights);
     let deck = theater::Scene::Room(environment::World::Deck);

@@ -9,18 +9,19 @@ The recipe says where things come from, by paths from where it is:
       "out": "~/.local/share/veron/avatars/fox",
       "models": {
         "body.glb": {                 each model avatar.json names
-          "blend": "fox.blend",       opened, never saved
-          "armature": "Armature",
+          "blend": "fox.blend",       opened, never saved; or "fbx": "fox.fbx"
+          "armature": "Armature",     needed if there are several
           "scale": {"Ear.L": 0.9},    bones to pose larger or smaller first
           "objects": {
             "Body": {
               "set": {"Claws": 1},    shape keys that are part of the design
-              "without": ["Lens"]     materials to leave out
+              "without": ["Lens"],    materials to leave out
+              "drape": 0.13           for a skirt: how thick a thigh is before its bone
             }
           }
         }
       },
-      "pictures": {"body.png": {"from": "textures/body.png", "size": 1024}}
+      "pictures": {"body.jpg": {"from": "textures/body.png", "size": 1024, "quality": 90}}
     }
 
 Shape keys and bones that avatar.json does not name are left out: what such a
@@ -96,7 +97,38 @@ def evaluated(obj, corners):
     return upright(at), upright(normals / np.linalg.norm(normals, axis=1, keepdims=True))
 
 
-def read(name, how, armature, keep, morphs):
+def smooth(v, low, high):
+    v = np.clip((v - low) / (high - low), 0, 1)
+    return v * v * (3 - 2 * v)
+
+
+def drape(at, weights, where, armature, skeleton, thick):
+    """Have the front of a skirt follow both legs, so that it lies across a lap
+    instead of falling between the thighs."""
+    m = np.array(armature.matrix_world)
+    left, right = (skeleton[s]["upper_leg"] for s in ("left", "right"))
+    hip = upright(m[:3, :3] @ np.array(armature.pose.bones[left].head) + m[:3, 3])
+    # A leg at rest goes straight down.
+    deep, out = hip[1] - at[:, 1], at[:, 2] - hip[2]
+    # What stands out before a thigh would point up once its leg does. It
+    # follows by as much as leaves it just over the thigh, seated.
+    over = thick + 0.015 + 0.15 * np.maximum(out - thick, 0)
+    lies = np.where(out > over, (over + deep) / np.maximum(out + deep, 1e-6), 1)
+    legs = smooth(deep, -0.05, 0.06) * np.clip(lies, 0, 1)
+    wide = abs(hip[0])
+    side = smooth(at[:, 0] * np.sign(hip[0]), -wide * 0.8, wide * 0.8)
+    before = np.zeros_like(weights)
+    before[:, where[skeleton["hips"]]] = 1 - legs
+    before[:, where[left]] = legs * side
+    before[:, where[right]] = legs * (1 - side)
+    # Towards its sides, and above the hips, it becomes what it was.
+    share = smooth(out, 0.05, 0.12) * smooth(deep, -0.08, -0.02)
+    share = (share * (1 - smooth(np.abs(at[:, 0]), wide * 0.6, wide * 1.2)))[:, None]
+    was = weights / np.maximum(weights.sum(axis=1, keepdims=True), 1e-9)
+    return was * (1 - share) + before * share
+
+
+def read(name, how, armature, keep, morphs, skeleton):
     """One object's triangles, by material."""
     obj = bpy.data.objects.get(name) or sys.exit(f"there is no object {name!r}")
     obj.hide_set(False)
@@ -146,7 +178,7 @@ def read(name, how, armature, keep, morphs):
     seen = np.max([area(at), *(area(s[0]) for s in shapes.values())], axis=0) > 1e-9
 
     # Weights, of kept bones alone.
-    weights = np.zeros((len(at), len(keep)))
+    weights = np.zeros((len(at), max(len(keep), INFLUENCES)))
     where = {b: i for i, b in enumerate(keep)}
     if obj.parent_type == "BONE":
         weights[:, where[nearest(armature, obj.parent_bone, where)]] = 1
@@ -160,6 +192,8 @@ def read(name, how, armature, keep, morphs):
     bare = np.flatnonzero(weights.sum(axis=1) <= 0)
     if len(bare):
         sys.exit(f"{name}: {len(bare)} vertices follow no bone")
+    if "drape" in how:
+        weights = drape(at, weights, where, armature, skeleton, how["drape"])
     joints = np.argsort(-weights, axis=1)[:, :INFLUENCES]
     weights = np.take_along_axis(weights, joints, axis=1)
     weights /= weights.sum(axis=1, keepdims=True)
@@ -363,9 +397,19 @@ def measure(avatar, parts, bones):
 
 # ---- The whole ----
 
-def model(path, how, here, keep, morphs):
-    bpy.ops.wm.open_mainfile(filepath=str((here / how["blend"]).resolve()), load_ui=False)
-    armature = bpy.data.objects[how["armature"]]
+def model(path, how, here, keep, morphs, skeleton):
+    if "fbx" in how:
+        bpy.ops.wm.read_factory_settings(use_empty=True)
+        bpy.ops.import_scene.fbx(filepath=str((here / how["fbx"]).resolve()))
+    else:
+        bpy.ops.wm.open_mainfile(filepath=str((here / how["blend"]).resolve()), load_ui=False)
+    armatures = [o for o in bpy.data.objects if o.type == "ARMATURE"]
+    if "armature" in how:
+        armature = bpy.data.objects[how["armature"]]
+    elif len(armatures) == 1:
+        armature = armatures[0]
+    else:
+        sys.exit(f"{path.name}: say which armature: {[o.name for o in armatures]}")
     armature.data.pose_position = "POSE"
     unknown = set(how.get("scale", {})) - set(armature.pose.bones.keys())
     if unknown:
@@ -376,7 +420,7 @@ def model(path, how, here, keep, morphs):
     bpy.context.view_layer.update()
     kept = [b.name for b in armature.data.bones if b.name in keep]
     parts = together([p for name, h in how["objects"].items()
-                      for p in read(name, h, armature, kept, morphs)])
+                      for p in read(name, h, armature, kept, morphs, skeleton)])
     # Bones that hold nothing and lead to nothing kept are not needed here.
     held = {kept[j] for p in parts for j, w in zip(p["joints"].ravel(), p["weights"].ravel()) if w > 0}
     need = set()
@@ -406,7 +450,7 @@ def picture(path, how, here):
         image.scale(round(w * size / max(w, h)), round(h * size / max(w, h)))
     image.file_format = "JPEG" if path.suffix == ".jpg" else "PNG"
     image.filepath_raw = str(path)
-    image.save()
+    image.save(quality=how.get("quality", 90))
     print(f"{path.name}: {image.size[0]}x{image.size[1]}, {path.stat().st_size / 1e6:.2f} MB")
 
 
@@ -419,7 +463,8 @@ def main():
     morphs, keep = wanted(avatar)
     for name, how in recipe["models"].items():
         body = name == avatar["model"]
-        parts, bones = model(out / name, how | {"skeleton": body}, here, keep, morphs)
+        parts, bones = model(out / name, how | {"skeleton": body}, here, keep, morphs,
+                             avatar["skeleton"])
         if body:
             missing = keep & names(avatar["skeleton"]) - {b for b, _, _ in bones}
             if missing:

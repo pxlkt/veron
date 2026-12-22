@@ -145,6 +145,8 @@ pub struct Lobby {
     voice: Option<Voice>,
     /// What has been said and not yet shown.
     pub said: Vec<Caption>,
+    /// Avatars the host has sent us, not yet in the Dressing Room.
+    pub gifts: Vec<Look>,
     /// Open lobbies on this computer alone.
     #[cfg(test)]
     pub local: bool,
@@ -287,6 +289,7 @@ impl Lobby {
     pub fn leave(&mut self) {
         self.voice = None;
         self.said.clear();
+        self.gifts.clear();
         self.host = None;
         self.guest = None;
         self.shown = None;
@@ -355,6 +358,7 @@ impl Lobby {
                     }
                 }
                 guest::Told::Caption(caption) => self.said.push(caption),
+                guest::Told::Gift(look) => self.gifts.push(look),
                 guest::Told::Lobby(room, members) => {
                     self.room = Some(room);
                     self.members = members
@@ -442,7 +446,7 @@ impl Lobby {
             if self.shown.as_ref().is_some_and(|s| s.parts != look.parts) {
                 self.brought.clear()
             }
-            if !look.parts.is_empty() {
+            if !look.parts.is_empty() && !avatar.is_theirs() {
                 let needs = avatar
                     .folder
                     .needs(&look.worn)
@@ -452,6 +456,12 @@ impl Lobby {
                 guest::bring(&self.code, avatar.clone(), new.collect())
             }
             self.shown = Some(look)
+        }
+    }
+    /// Send a guest one of our avatars, to wear while they are here.
+    pub fn give(&self, id: u16, avatar: &Avatar, look: Look) {
+        if let Some(host) = &self.host {
+            host.hall.give(id, avatar, look)
         }
     }
     /// Where the files of everyone's avatars come from.

@@ -39,6 +39,8 @@ pub enum Told {
     /// Where everyone else is.
     Bodies(Vec<(u16, Body)>),
     Caption(Caption),
+    /// The host has sent us this.
+    Gift(Look),
     /// It wants a password, or another than it was given.
     Locked,
     /// It is over, or never began, and why.
@@ -251,6 +253,9 @@ async fn attend(
                         }
                         ToGuest::Caption(caption) => {
                             let _ = tell.send(Told::Caption(caption));
+                        }
+                        ToGuest::Gift(look) => {
+                            let _ = tell.send(Told::Gift(look));
                         }
                     },
                     Message::Binary(bytes) => match Kind::of(&bytes) {

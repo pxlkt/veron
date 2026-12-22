@@ -13,9 +13,9 @@ models and pictures:
 ```
 
 Put the folder there and open the **Dressing Room**: from X in theater, on the
-card with you on it. Folders are read again each time it opens, and one that
-does not work says why at the bottom of its list. In a browser, choose the
-folder with **Open avatar** on the page, once in a lobby.
+card with you on it. Folders are looked through while it is open, and one that
+does not work says why at the bottom of its list. The **+** after the avatars
+opens the place they are in. In a browser it asks for the folder instead.
 
 Almost nobody makes an avatar for Veron. They have one already, so this is
 mostly about bringing it over: see [Converting](#converting).
@@ -26,7 +26,8 @@ mostly about bringing it over: see [Converting](#converting).
   fingers.
 - **The mouth follows the voice, and the eyes blink**, by themselves.
 - **There is no radial menu.** Hair, clothes, accessories and toggles are tiles
-  in the one list.
+  in the one list. An outfit opens a list of its own, and says how much of it
+  is on.
 - **Seats pose the body.** An avatar brings no poses or animations. The left
   stick stands it up and walks, and a seat pressed on the plan takes it back.
 - **There are no scripts and no shaders**, only the looks below. That keeps
@@ -47,7 +48,7 @@ is left out: no legs, no steps.
   have their names in the mesh's `extras.targetNames`, as Blender writes them.
 - Materials count only by name. `looks` says how each one looks.
 - At most 200 000 vertices, 256 bones and 256 morphs to a model, 256 bones in
-  all that is on, 64 files, and 24 MB to a file. Aim far lower, as friends wait
+  all that is on, 256 files, and 24 MB to a file. Aim far lower, as friends wait
   for it: the body and what is on at first in 5 MB, pictures of 1024.
 - Something to wear is a model with bones called the same as the body's. Those
   move with it. Bones only it has join on under the bone above them.
@@ -176,15 +177,20 @@ Everything in the Dressing Room that can be on or off:
 | --- | --- |
 | `kind` | `hair` (one is always on), `clothes`, `accessory` or `toggle` |
 | `on` | worn until they choose otherwise |
+| `outfit` | the name of the outfit it belongs to, which has a list of its own |
 | `slot` | of all with the same slot, one is on at a time |
 | `model` | leave it out for something that only changes the body |
 | `looks` | its own materials, and others for the body's: another fur, or `"solid": 0` for a part the clothes hide |
 | `morphs` | what is so while it is on, wherever a model has them |
 | `springs` | its own |
+| `shape` | capsules that hair bumps into besides the body's |
+| `hides` | by the body's materials, a picture that is black where it hides them |
+| `covers` | ids of what is not seen while it is on, as a watch under a sleeve |
+| `grip` | `left` and `right`: how far each finger is curled round it, from the thumb on, 0 to 1 |
 
 ## Converting
 
-[sdk/blender.py](../sdk/blender.py) makes the folder out of `.blend` files. It
+[sdk/blender.py](../sdk/blender.py) makes the folder out of `.blend` and `.fbx` files. It
 needs Blender and nothing else, and never saves what it opens:
 
 ```sh
@@ -192,8 +198,8 @@ blender -b --factory-startup --python-exit-code 1 --python sdk/blender.py -- rec
 ```
 
 The recipe is explained at the top of the script: which objects make which
-model, shape keys that are part of the design, and pictures with the size they
-should have. Beside it is an `avatar.json` to start from, without `shape`. The
+model, shape keys that are part of the design, how a skirt goes round the
+thighs (`drape`), and pictures with the size they should have. Beside it is an `avatar.json` to start from, without `shape`. The
 script then
 
 - leaves out every shape key and bone that `avatar.json` does not name, and
@@ -221,6 +227,10 @@ browser asks for a body and what is on it, and for the rest when it is put on.
 Files are known by their SHA-256, so nothing is sent twice and a file is what
 it says it is. Until an avatar is there, its wearer is a grey Tworpian.
 
+Under **People here** the host can send someone an avatar. It is in their
+Dressing Room until they leave the lobby, and is never saved there. If they had
+only the Tworpian on, they wear it at once.
+
 Whoever is in a lobby gets the files of the avatars in it, and could keep them.
 The page does not offer that, but it can't prevent it either.
 
@@ -239,4 +249,5 @@ numbers are checked before they are used (src/avatar/folder.rs, model.rs).
 | src/vulkan/figure.rs | web/src/render/figures.ts | draws it, with src/figure.vert and .frag |
 
 `VERON_AVATAR=<folder> VERON_SCENE_DIR=<dir> cargo test look_at_one -- --ignored`
-draws one from all round, sitting, standing and making faces.
+draws one from all round, sitting, standing, making faces, and in each outfit
+and accessory.
