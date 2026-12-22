@@ -332,6 +332,30 @@ fn find(dir: &Path) -> (Vec<Arc<Avatar>>, Vec<String>) {
 mod tests {
     use super::*;
     #[test]
+    fn tworpians_have_a_color_and_what_they_like() {
+        let avatar = Avatar::tworpian();
+        let mut named = avatar.folder.files();
+        let mut have = super::super::TWORPIAN_FILES.map(|(name, _)| name);
+        named.sort();
+        have.sort();
+        assert_eq!(named, have);
+        let worn = |ids: &[&str]| ids.iter().map(|id| id.to_string()).collect::<Vec<_>>();
+        let press = |on: &[&str], id: &str| {
+            let mut now = avatar.folder.toggle(&worn(on), id);
+            now.sort();
+            now
+        };
+        assert_eq!(press(&["grey"], "mint"), ["mint"]);
+        // Taken off, they are as they come.
+        assert_eq!(press(&["mint"], "mint"), ["grey"]);
+        assert_eq!(press(&["mint", "bow"], "crown"), ["crown", "mint"]);
+        assert_eq!(
+            press(&["mint", "crown"], "glasses"),
+            ["crown", "glasses", "mint"]
+        );
+        assert_eq!(press(&["mint", "crown"], "crown"), ["mint"]);
+    }
+    #[test]
     fn what_is_worn_is_kept_and_what_is_broken_is_told() {
         let dir = std::env::temp_dir().join(format!("veron-closet-{}", std::process::id()));
         let of = |name: &str| dir.join("avatars").join(name);

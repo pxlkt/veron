@@ -132,9 +132,27 @@ so that the apps never wait for SteamVR:
 
 `packaging/PKGBUILD` packages the checkout it is in: `makepkg -si` there
 builds and installs it. To release, set the version in Cargo.toml, push, and
-push a tag of the same number, such as `v0.1.0`. GitHub then builds the
-package and publishes it (.github/workflows/release.yml), and
-`packaging/install.sh`, the one-line install, picks up the newest one.
+push a tag of the same number, such as `v0.1.0`. GitHub then builds
+everything and publishes it (.github/workflows/release.yml):
+
+| File | For | Made by |
+|---|---|---|
+| `veron-x86_64.pkg.tar.zst` | Arch | packaging/PKGBUILD |
+| `veron-amd64.deb` | Ubuntu 24.04, Debian 13 and newer | packaging/portable.sh |
+| `veron-x86_64.rpm` | Fedora, openSUSE | packaging/portable.sh |
+| `veron-x86_64.tar.gz` | other Linux with glibc 2.39 | packaging/portable.sh |
+
+The names never change, so `releases/latest/download/<file>` is always the
+newest. portable.sh builds one binary in Ubuntu 24.04 with its own FFmpeg and
+x264 linked in, which puts that binary under the GPL. packaging/files.sh says
+where the files of every package go. `packaging/install.sh`, the one-line
+install, finds out which package a system takes and has its package manager
+install that.
+
+The website is site/, plain files. `bunx wrangler deploy` in there puts it on
+veron.pxlkt.com (site/wrangler.jsonc). Its download menu links to the files
+above, and says that there is no release for as long as GitHub knows of none.
+`python3 site/panels.py` makes its pictures from the real panels.
 
 An installed veron has its own `veron.service`. `veron --install` removes the
 one a checkout left in `~/.config/systemd/user`, which would win over it.
@@ -243,8 +261,8 @@ theater's screen (`ZOrder::Room`) stands in the room.
   share the GPU's one queue under a lock (`Gpu::work`).
 - src/vulkan/raster.rs draws it at 4× MSAA with a reversed, infinite depth
   buffer: the sky (src/eye.frag evaluates src/environment.glsl along every
-  pixel's ray, in the world's frame (`Layout::frame`), so the environment
-  turns with a snap turn and leans with Face me) or the room with its screen,
+  pixel's ray, in the world's level frame (`Layout::ground`), so the environment
+  turns with the user and never leans) or the room with its screen,
   after which the depth is cleared, then the controllers' SteamVR render
   models with their moving parts, then the quads from far to near (src/sheet.vert,
   src/sheet.frag), then the lasers, whose dot faces the eye and is drawn over
@@ -290,9 +308,8 @@ fits the film to its flat screen and stays fixed when the desktop moves.
 the names of its parts on the seat map. **Deck** has a 6.96 m screen at the
 railing and three loungers, the middle one being the home seat. **Living Room**
 has three sofa seats facing a 3.16 m TV. **Bed** has three places on it, with a
-2.74 m TV pitched down from the ceiling. The bed faces the way you do and the
-room stays level, so you look up at the screen, while the other rooms lean back
-with the desktop. The chairs of the deck and The Marquee stand 0.2 m back,
+2.74 m TV pitched down from the ceiling. Every room stays level, also when the
+desktop leans back with you. The chairs of the deck and The Marquee stand 0.2 m back,
 which leaves room for your head.
 
 The film is on in the part you are in. Walk through a door and it goes dark
@@ -391,7 +408,7 @@ in it.
 The control panel's Passthrough button opens a window into the real world. The
 headset shows the room in it where the room really is, whatever the window
 does, so the window is only the hole, and the hole is a thing of the room
-too: it stands rigid where it was put, and the head, snap turns, theater and
+too: it stands rigid where it was put, and the head, turning, theater and
 SteamVR recentering leave it there. Nothing dims it. A grip carries it like
 any window (src/hold.rs): round the user at the distance it has, turning to
 face them, and the stick pushes it behind the windows or pulls it in front,
@@ -428,8 +445,8 @@ src/glass.comp blurs the panorama and the nearest window behind it.
 | Grip tap, either hand | Right click; holding the grip still grabs |
 | Grip, either hand | Grab pills, windows and their group bars, the taskbar or a panel by any bare part, the separate keyboard; carry an app icon |
 | Left stick, in a room | Stand up and walk, or run while it is held in; the right one turns and scrolls |
-| Either stick left/right | Snap turn by 30°, or choose a game in the launcher's Games tab |
-| Either stick up/down | Scroll, also the launcher's games, turn its pages, or push and pull a held group |
+| Either stick left/right | Turn for as long as it is held, or choose a game in the launcher's Games tab |
+| Either stick up/down | Scroll, also the launcher's games, turn its pages, one after another while held, or push and pull a held group |
 | A | Dictation on and off; in a room without the taskbar, jump, or get up |
 | Y, tapped in a room without the taskbar | Sit down or get up |
 | B, held | Radial menu at that controller |
@@ -441,11 +458,11 @@ All of these are SteamVR actions in actions/ and can be rebound. Face is the
 left B on Index controllers and shares the left menu button with the
 taskbar on Vive wands.
 
-Lying back, hold Y: the world eases round and leans back until the place
+Lying back, hold Y: the desktop eases round and leans back until the place
 windows open in is straight along your gaze and faces your eyes, with the
-taskbar's home about 25° below it, 1 m away. The head stays resting where it is
-and sees the desktop as a seated head looking a little down does; the
-environment leans with it. From a seat, a gaze that is level or down, at
+taskbar's home about 25° below it, 1 m away. Only the desktop leans: the
+environment, the rooms and everyone in them stay level (`Layout::ground`). The head stays resting where it is
+and sees the desktop as a seated head looking a little down does. From a seat, a gaze that is level or down, at
 a window or at the taskbar, stands the desktop upright with eye level at
 the head's height. The lean eases in between 11° and 23° of upward gaze, so
 it never jumps with a small change (`Layout::facing`). Hold Y again sitting
@@ -454,7 +471,7 @@ keep the arrangement they are in: if none is in front of you afterwards, all
 turn about you together until the nearest is, and a taskbar or separate
 keyboard left where you would not find it comes home. In theater X
 brings the taskbar up in front of you, whichever way you face. The lean is one rigid
-turn of the whole world (`Layout::lean`), so snap turn, grabbing and
+turn of all of the desktop (`Layout::lean`), so turning, grabbing and
 placement work as they do upright. In game mode Y is the game's and the
 desktop stays where it is.
 
@@ -465,7 +482,7 @@ desktop stays where it is.
   one. A press that does not move the laser by about 3.5° opens the app.
 - The launcher's Games tab has the chosen game on top with Play, and under
   it a row of posters, the 12 installed games last played. A stick's left and
-  right, or a press, chooses one (the stick does not snap turn there), and
+  right, or a press, chooses one (the stick does not turn you there), and
   Play starts it here while Steam stays on the desktop. Below, every game
   has a small banner under the categories you made in Steam; the stick's up
   and down or a trigger-drag scrolls there, and a press brings that game to
@@ -564,7 +581,7 @@ desktop stays where it is.
   Vulkan, with Silero (`silero-vad-v6.2-F32.gguf`) filtering silence on the
   CPU. `VERON_SPEECH_MODEL` and `VERON_SPEECH_VAD` name other files.
   Words are typed as the model commits them and a pause ends the sentence;
-  a caption above the taskbar shows what is being heard, with round
+  a caption close above the taskbar, in theater too, shows what is being heard, with round
   Backspace and Enter buttons at its end. Backspace deletes a word, with
   Ctrl+Backspace, or with Ctrl+W in an app whose desktop entry says it is a
   terminal; held, it deletes more. The caption stays while a laser is on it, so the
@@ -619,7 +636,9 @@ desktop stays where it is.
   Windows opened in theater, and open windows whose taskbar icon is
   clicked there, stand in an arc above the taskbar. Each app lays itself
   out at 1024 × 640 and is shown 80 cm wide. The seat button on its pill
-  trades it for the window on the screen (`theater::swap`). Leaving
+  trades it for the window on the screen (`theater::swap`), and the minus button
+  minimizes it into its taskbar icon, on the desktop too; press the icon to have
+  it back. The pill is the desktop's own (`chrome::pill_buttons`). Leaving
   theater, pulled windows fly back to their spots and every mini window
   gets its own size back; those opened in theater open on the desktop.
 - The camera, from the button in the corner of the theater panel, takes pictures
@@ -632,7 +651,7 @@ brings it in and out.
 ## Camera
 
 src/ui/shell/camera.rs is the camera's window: what it sees, and a row of buttons
-under that. The window stands in the room's own frame, so walking, a snap turn
+under that. The window stands in the room's own frame, so walking, turning
 and another seat leave it where it is, and a grip moves it like any window
 (`grab::Handle::Camera`). It opens in front of you, again so in another room, and
 closes with theater. While a panel is open its buttons are not there for the
@@ -642,12 +661,18 @@ lasers.
   the front, at you.
 - The white button takes a photo. The **timer** takes one after 5 s, and is
   called off with a second press.
+- A hand that holds the window tilts it freely, as a camera in the hand: it goes
+  exactly as the controller does, and stays that way when let go. Other windows
+  turn to the user instead.
 - **−** and **+** zoom from 0.6 to 4 times.
 - As a **drone** it leaves its window, which goes on showing what it sees. The
-  left stick flies it the way it looks and to the sides, the right one turns it,
-  slower when zoomed in. `camera::fly` takes both sticks before `theater::stride`
-  gets them, so nobody walks or turns, not even while an open panel borrows the
-  sticks. Flip turns it to you. It stays over the floor and within 20 m of its
+  left stick flies it level, ahead and to the sides. The right one turns it,
+  slower when zoomed in, and moves it up and down, or tilts it while the right
+  trigger is held. `camera::fly` takes both sticks before `theater::stride`
+  gets them, so nobody walks or turns. A trigger whose laser is on something
+  still presses that. Press **Drone** again and it stays where it is while the
+  sticks and the trigger are yours again; once more, and it flies on from there.
+  The × in the picture's corner has it back in its window. Flip turns it to you. It stays over the floor and within 20 m of its
   window, and goes through walls. You see it as a white circle.
 
 `Backend::filmed` describes the world as the camera sees it: the room, the film,
@@ -752,14 +777,19 @@ reachable. The code friends type is the tunnel's name without its
   the seat or the way they walk poses the rest, and the mouth follows their
   voice. A walk is worked out from how the head moves over the floor
   (src/avatar/gait.rs), so it is the same for a stick and for real steps, and
-  nothing more is sent for it. Whoever has chosen none is a grey Tworpian (assets/avatars/tworpian,
+  nothing more is sent for it. Whoever has chosen none is a Tworpian (assets/avatars/tworpian,
   made by web/scripts/tworpian.ts). The card on the right of the panel shows
-  yours and leads to the Dressing Room (src/ui/shell/dressing.rs).
+  yours and leads to the Dressing Room (src/ui/shell/dressing.rs), where
+  Tworpians choose a color and accessories.
 - **You see yourself** in a room as well (src/ui/shell/me.rs), and nowhere else:
   your avatar without its head, as large as you are however small it is to
   others. Your eyes are where the headset is, and the seat holds the rest. Where a
   seat has them lower than a back is long, you lie farther down in it
   (`slouch` in src/avatar/figure.rs). Your hands take the place of the controllers.
+- **Fingers** come from the headset if it tracks them. A controller only
+  guesses, from what is touched. While it is not shown in the hand, those guesses
+  make VRChat's gestures (`gesture` in src/avatar/figure.rs): fist, open hand,
+  pointing, victory, rock and roll, finger gun, thumbs up.
 - **Controllers** are in everyone's hands while the taskbar is out. Others see
   drawn ones (assets/controllers.glb, made by web/scripts/controllers.ts), in the
   palm of whatever hand an avatar has. You see the real ones, so your lower arms are drawn

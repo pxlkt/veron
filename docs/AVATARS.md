@@ -181,7 +181,8 @@ Everything in the Dressing Room that can be on or off:
 
 | | |
 | --- | --- |
-| `kind` | `hair` (one is always on), `clothes`, `accessory` or `toggle` |
+| `kind` | `color` or `hair` (one of each is always on), `clothes`, `accessory` or `toggle` |
+| `swatch` | for a `color`: what its tile shows, as `[r, g, b]` |
 | `on` | worn until they choose otherwise |
 | `outfit` | the name of the outfit it belongs to, which has a list of its own |
 | `slot` | of all with the same slot, one is on at a time |
@@ -192,7 +193,7 @@ Everything in the Dressing Room that can be on or off:
 | `shape` | capsules that hair bumps into besides the body's |
 | `hides` | by the body's materials, a picture that is black where it hides them |
 | `covers` | ids of what is not seen while it is on, as a watch under a sleeve |
-| `grip` | `left` and `right`: how far each finger is curled round it, from the thumb on, 0 to 1. All zeros is a glove. Anything else is in the hand, and put away while that holds a controller |
+| `grip` | `left` and `right`: five numbers from 0 to 1, from the thumb on. All zeros is a glove. Anything else is something held, and put away while that hand holds a controller. veron lays that into the palm and closes the fingers until they touch it (src/avatar/hold.rs), so the numbers themselves count only without a model |
 
 ## Converting
 
@@ -233,12 +234,15 @@ have an agent do it:
 The host has everyone's files, and only what somebody wears. A guest's veron or
 browser asks for a body and what is on it, and for the rest when it is put on.
 Files are known by their SHA-256, so nothing is sent twice and a file is what
-it says it is. Until an avatar is there, its wearer is a grey Tworpian.
+it says it is. Until an avatar is there, its wearer is a grey Tworpian. The
+Tworpian itself is in every veron and is never sent, only its color and what it
+wears.
 
 Under **People here** the host can send someone an avatar, or add one there
 with the same **+**. It is in their
 Dressing Room until they leave the lobby, and is never saved there. If they had
-only the Tworpian on, they wear it at once.
+the Tworpian on as it comes, without a color or accessory of their own, they
+wear it at once.
 
 Whoever is in a lobby gets the files of the avatars in it, and could keep them.
 The page does not offer that, but it can't prevent it either.
@@ -254,6 +258,7 @@ numbers are checked before they are used (src/avatar/folder.rs, model.rs).
 | src/avatar/model.rs | web/src/avatar/model.ts | reads .glb |
 | src/avatar/rig.rs | web/src/avatar/rig.ts | the body and what is worn, as one skeleton |
 | src/avatar/figure.rs | web/src/avatar/figure.ts | moves it |
+| src/avatar/hold.rs | web/src/avatar/hold.ts | how its hands hold things |
 | src/avatar/photo.rs | web/src/avatar/photo.ts | its picture, and those of the tiles |
 | src/vulkan/figure.rs | web/src/render/figures.ts | draws it, with src/figure.vert and .frag |
 
