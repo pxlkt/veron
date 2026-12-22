@@ -101,7 +101,8 @@ impl Held {
         s.radial = s.radial.map(|down| down && b);
         self.stick &= s.scroll.iter().any(|v| v.abs() >= STICK_REST);
         if self.stick {
-            s.scroll = [0.; 2]
+            s.scroll = [0.; 2];
+            s.sticks = [s.scroll; 2]
         }
         s
     }

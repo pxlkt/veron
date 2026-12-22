@@ -70,7 +70,7 @@ pub struct Backend {
     /// run, and veron is often out of the one there is.
     pub headset: Option<Headset>,
     pub gpu: Arc<Gpu>,
-    room: Option<(World, Arc<Hall>)>,
+    room: Option<(World, Hall)>,
     clock: Clock,
     lighting: Lighting,
     film: Film,
@@ -136,6 +136,17 @@ impl Backend {
         }
         self.lighting
             .update(sky, &mut self.panorama, &self.film.texture)?;
+        let Some(Room { world, .. }) = sky.room else {
+            self.room = None;
+            return Ok(());
+        };
+        if self.room.as_ref().is_none_or(|(built, _)| *built != world) {
+            self.room = Some((world, Hall::new(&self.gpu, world)?))
+        }
+        let screen = screen.and_then(|id| windows.get(&id)).copied();
+        if let Some((_, hall)) = &mut self.room {
+            hall.update(sky, &self.film, screen)?
+        }
         Ok(())
     }
     pub fn render(&mut self, r: &Registry, imports: &crate::vulkan::Imports) -> Result<()> {
@@ -370,18 +381,8 @@ impl Backend {
                 })
             }),
         );
-        let room = match sky.room {
-            Some(Room { world, .. }) => {
-                let hall = match self.room.take() {
-                    Some((built, hall)) if built == world => hall,
-                    _ => Arc::new(world.build(&self.gpu)?),
-                };
-                Some(self.room.insert((world, hall)).1.clone())
-            }
-            None => None,
-        };
         Ok(Scene {
-            room,
+            room: self.room.as_ref().and_then(|(_, hall)| hall.standing()),
             sky,
             film: self.film.image(),
             quads,

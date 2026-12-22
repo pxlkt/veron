@@ -26,7 +26,8 @@ pub(super) struct Pipelines {
     sky: vk::Pipeline,
     iris: vk::Pipeline,
     model: vk::Pipeline,
-    world: vk::Pipeline,
+    /// One for each world, in their order.
+    worlds: [vk::Pipeline; WORLDS],
     /// Sheets that only glow, and ones that hide what is behind them.
     sheet: [vk::Pipeline; 2],
     real: vk::Pipeline,
@@ -41,7 +42,10 @@ enum Shape {
     Iris,
     /// A `Vertex` mesh, opaque.
     Mesh,
-    World,
+    /// The lake, which is a `Vertex` mesh too.
+    Lake,
+    /// A room of its own kind, with the vertices of `Geometry::room`.
+    Room(i32),
     /// A strip the vertex shader lays out, blended over what is there.
     /// `solid` ones leave their depth behind.
     Sheet {
@@ -53,6 +57,30 @@ enum Shape {
     /// The samples of each pixel, made one.
     Resolve,
 }
+/// Pictures of its own that a world may have besides the film.
+const VIEWS: usize = 6;
+const WORLDS: usize = 3;
+/// A picture that a world is drawn with.
+#[derive(Clone)]
+pub struct View {
+    image: Arc<Image>,
+    /// Whether it goes on beyond its edges, and is seen at any size.
+    repeated: bool,
+}
+impl View {
+    pub fn new(image: Arc<Image>) -> Self {
+        Self {
+            image,
+            repeated: false,
+        }
+    }
+    pub fn repeated(image: Arc<Image>) -> Self {
+        Self {
+            image,
+            repeated: true,
+        }
+    }
+}
 /// Vertices in a sheet's strip: sheet.vert's segments, two a column.
 const STRIP: u32 = 66;
 impl Pipelines {
@@ -62,13 +90,14 @@ impl Pipelines {
                 sky,
                 iris,
                 model,
-                world,
+                worlds,
                 real,
                 resolve,
                 sheet: [glow, solid],
                 ..
             } = self;
-            for p in [sky, iris, model, world, real, resolve, glow, solid] {
+            let others = [sky, iris, model, real, resolve, glow, solid];
+            for p in others.into_iter().chain(worlds) {
                 d.destroy_pipeline(p, None)
             }
             d.destroy_pipeline_layout(self.layout, None);
@@ -167,11 +196,9 @@ impl Pipelines {
             )?;
             let pass = guard(pass, |v| d.destroy_render_pass(v, None));
             // One picture: the film behind the sky, or a mesh's skin. Then
-            // the samples to resolve.
-            let bindings = [
-                vk::DescriptorType::COMBINED_IMAGE_SAMPLER,
-                vk::DescriptorType::INPUT_ATTACHMENT,
-            ];
+            // the samples to resolve, and a world's own.
+            let mut bindings = [vk::DescriptorType::COMBINED_IMAGE_SAMPLER; 2 + VIEWS];
+            bindings[1] = vk::DescriptorType::INPUT_ATTACHMENT;
             let mut binding = 0..;
             let bindings = bindings.map(|kind| {
                 vk::DescriptorSetLayoutBinding::default()
@@ -214,7 +241,14 @@ impl Pipelines {
             }
             let sky = pipeline(spv!("eye.vert"), spv!("eye.frag"), Shape::Sky)?;
             let iris = pipeline(spv!("eye.vert"), spv!("iris.frag"), Shape::Iris)?;
-            let world = pipeline(spv!("world.vert"), spv!("world.frag"), Shape::World)?;
+            let mut worlds = [vk::Pipeline::null(); WORLDS];
+            for (i, p) in worlds.iter_mut().enumerate() {
+                *p = if i + 1 < WORLDS {
+                    pipeline(spv!("room.vert"), spv!("room.frag"), Shape::Room(i as i32))?
+                } else {
+                    pipeline(spv!("lake.vert"), spv!("lake.frag"), Shape::Lake)?
+                }
+            }
             let model = pipeline(spv!("model.vert"), spv!("model.frag"), Shape::Mesh)?;
             let sheet = [false, true].map(|solid| {
                 pipeline(
@@ -232,7 +266,7 @@ impl Pipelines {
                 sky,
                 iris,
                 model,
-                world,
+                worlds,
                 sheet,
                 real,
                 resolve,
@@ -266,25 +300,50 @@ impl Pipelines {
                     .module(module)
                     .name(c"main")
             };
-            let stages = [
+            let which = if let Shape::Room(i) = shape { i } else { 0 }.to_ne_bytes();
+            let entry = [vk::SpecializationMapEntry::default().size(which.len())];
+            let which = vk::SpecializationInfo::default()
+                .map_entries(&entry)
+                .data(&which);
+            let mut stages = [
                 stage(vk::ShaderStageFlags::VERTEX, *vertex),
                 stage(vk::ShaderStageFlags::FRAGMENT, *fragment),
             ];
-            let buffers =
-                [vk::VertexInputBindingDescription::default().stride(size_of::<Vertex>() as u32)];
+            let room = matches!(shape, Shape::Room(_));
+            if room {
+                stages[1] = stages[1].specialization_info(&which)
+            }
+            let stride = if room {
+                ROOM_VERTEX
+            } else {
+                size_of::<Vertex>()
+            };
+            let buffers = [vk::VertexInputBindingDescription::default().stride(stride as u32)];
             let attribute = |location, format, offset| {
                 vk::VertexInputAttributeDescription::default()
                     .location(location)
                     .format(format)
                     .offset(offset)
             };
-            let attributes = [
-                attribute(0, vk::Format::R32G32B32_SFLOAT, 0),
-                attribute(1, vk::Format::R32G32B32_SFLOAT, 12),
-                attribute(2, vk::Format::R32G32_SFLOAT, 24),
-            ];
+            let attributes = if room {
+                vec![
+                    attribute(0, vk::Format::R32G32B32_SFLOAT, 0),
+                    attribute(1, vk::Format::R32G32_SFLOAT, 12),
+                    attribute(2, vk::Format::R16G16B16A16_SNORM, 20),
+                    attribute(3, vk::Format::R8G8B8A8_SNORM, 32),
+                    attribute(4, vk::Format::R16G16_UNORM, 28),
+                    attribute(5, vk::Format::R8G8B8A8_UNORM, 36),
+                    attribute(6, vk::Format::R8G8B8A8_UINT, 40),
+                ]
+            } else {
+                vec![
+                    attribute(0, vk::Format::R32G32B32_SFLOAT, 0),
+                    attribute(1, vk::Format::R32G32B32_SFLOAT, 12),
+                    attribute(2, vk::Format::R32G32_SFLOAT, 24),
+                ]
+            };
             let mut input = vk::PipelineVertexInputStateCreateInfo::default();
-            if matches!(shape, Shape::Mesh | Shape::World) {
+            if room || matches!(shape, Shape::Mesh | Shape::Lake) {
                 input = input
                     .vertex_binding_descriptions(&buffers)
                     .vertex_attribute_descriptions(&attributes)
@@ -315,9 +374,15 @@ impl Pipelines {
                 .scissor_count(1);
             // Render models wind either way once views are flipped for
             // Vulkan, and controllers are closed shapes: depth sorts them.
+            // The rooms' meshes have what is seen from behind twice.
             let raster = vk::PipelineRasterizationStateCreateInfo::default()
                 .polygon_mode(vk::PolygonMode::FILL)
-                .cull_mode(vk::CullModeFlags::NONE)
+                .front_face(vk::FrontFace::COUNTER_CLOCKWISE)
+                .cull_mode(if room {
+                    vk::CullModeFlags::BACK
+                } else {
+                    vk::CullModeFlags::NONE
+                })
                 .line_width(1.);
             let resolve = shape == Shape::Resolve;
             let multisample = vk::PipelineMultisampleStateCreateInfo::default()
@@ -330,7 +395,11 @@ impl Pipelines {
                 .depth_test_enable(!behind && !resolve)
                 .depth_write_enable(matches!(
                     shape,
-                    Shape::World | Shape::Mesh | Shape::Sheet { solid: true } | Shape::Real
+                    Shape::Room(_)
+                        | Shape::Lake
+                        | Shape::Mesh
+                        | Shape::Sheet { solid: true }
+                        | Shape::Real
                 ))
                 .depth_compare_op(vk::CompareOp::GREATER_OR_EQUAL);
             let blend = vk::PipelineColorBlendStateCreateInfo::default().attachments(&blend);
@@ -367,6 +436,23 @@ impl Gpu {
     }
 }
 
+/// Bytes of a vertex of a room: its place, where that is in the material's
+/// picture, the normal, the place in the light's picture, the way the
+/// material runs, its dye and what it is made of.
+const ROOM_VERTEX: usize = 44;
+/// The same as streams, in the order of the file: how many numbers each has,
+/// of how many bytes, and where those go in a vertex.
+const ROOM_STREAMS: [[usize; 3]; 7] = [
+    [3, 4, 0],
+    [2, 4, 12],
+    [4, 2, 20],
+    [2, 2, 28],
+    [4, 1, 32],
+    [4, 1, 36],
+    [4, 1, 40],
+];
+/// The first two of those are floats, and whole numbers of these in the file.
+pub const ROOM_UNITS: [f32; 2] = [4096., 2048.];
 /// Indexed geometry shared across all views and frames.
 pub struct Geometry {
     vertices: HostBuffer,
@@ -381,25 +467,70 @@ impl Geometry {
                 && indices.iter().all(|&i| (i as usize) < vertices.len()),
             "invalid mesh"
         );
+        let bytes = |v: &[f32]| v.iter().flat_map(|x| x.to_ne_bytes()).collect::<Vec<_>>();
+        let indices: Vec<_> = indices.iter().flat_map(|i| i.to_ne_bytes()).collect();
+        Self::store(g, &bytes(vertices.as_flattened()), &indices)
+    }
+    /// A room's, as world/bake.rs writes it, gzipped. Also the materials its
+    /// pictures have to be of.
+    pub fn room(g: &Arc<Gpu>, file: &[u8]) -> Result<(Self, Vec<u8>)> {
+        let file = zune_inflate::DeflateDecoder::new(file)
+            .decode_gzip()
+            .map_err(|e| anyhow::anyhow!("{e:?}"))?;
+        let word = |at: usize| -> Result<usize> {
+            let bytes = file.get(at..at + 4).context("short mesh")?;
+            Ok(u32::from_le_bytes(bytes.try_into()?) as usize)
+        };
+        anyhow::ensure!(file.starts_with(b"VRR2"), "not a room");
+        let [vertices, indices, clusters] = [word(4)?, word(8)?, word(12)?];
+        let layers = file[16..32].iter().copied().filter(|&l| l != 255).collect();
+        let mut from = 32 + clusters * 32;
+        let whole = from + vertices * ROOM_VERTEX + indices * 4;
+        anyhow::ensure!(file.len() == whole, "short mesh");
+        // How `each` in environment/world/bake.rs puts them down.
+        let mut next = |count: usize, bytes: usize, to: &mut dyn FnMut(usize, i32)| {
+            let mut last = 0i32;
+            for i in 0..count {
+                let step = (0..bytes)
+                    .map(|b| u32::from(file[from + b * count + i]) << (8 * b))
+                    .sum::<u32>();
+                last = last.wrapping_add((step >> 1) as i32 ^ -((step & 1) as i32));
+                to(i, last)
+            }
+            from += count * bytes
+        };
+        let mut out = vec![0; vertices * ROOM_VERTEX];
+        for (k, [numbers, bytes, to]) in ROOM_STREAMS.into_iter().enumerate() {
+            for i in 0..numbers {
+                next(vertices, bytes, &mut |v, n| {
+                    let n = match ROOM_UNITS.get(k) {
+                        Some(unit) => (n as f32 / unit).to_le_bytes(),
+                        None => n.to_le_bytes(),
+                    };
+                    let at = v * ROOM_VERTEX + to + i * bytes;
+                    out[at..at + bytes].copy_from_slice(&n[..bytes])
+                })
+            }
+        }
+        let mut corners = Vec::with_capacity(indices * 4);
+        let mut fits = true;
+        next(indices, 4, &mut |_, n| {
+            fits &= (n as u32 as usize) < vertices;
+            corners.extend(n.to_le_bytes())
+        });
+        anyhow::ensure!(fits, "invalid mesh");
+        Ok((Self::store(g, &out, &corners)?, layers))
+    }
+    fn store(g: &Arc<Gpu>, vertices: &[u8], indices: &[u8]) -> Result<Self> {
         let store = |bytes: &[u8], usage| {
             let buffer = HostBuffer::new(g, bytes.len() as u64, usage, Default::default())?;
             buffer.write(bytes)?;
             anyhow::Ok(buffer)
         };
-        let bytes = |v: &[f32]| v.iter().flat_map(|x| x.to_ne_bytes()).collect::<Vec<_>>();
         Ok(Self {
-            vertices: store(
-                &bytes(vertices.as_flattened()),
-                vk::BufferUsageFlags::VERTEX_BUFFER,
-            )?,
-            indices: store(
-                &indices
-                    .iter()
-                    .flat_map(|i| i.to_ne_bytes())
-                    .collect::<Vec<_>>(),
-                vk::BufferUsageFlags::INDEX_BUFFER,
-            )?,
-            count: indices.len() as u32,
+            vertices: store(vertices, vk::BufferUsageFlags::VERTEX_BUFFER)?,
+            indices: store(indices, vk::BufferUsageFlags::INDEX_BUFFER)?,
+            count: (indices.len() / 4) as u32,
         })
     }
     unsafe fn draw(&self, d: &Device, cmd: vk::CommandBuffer) {
@@ -412,15 +543,19 @@ impl Geometry {
 }
 /// A room lit by the screen, before the sky fades over it.
 pub struct WorldDraw<'a> {
+    /// Which of the worlds it is.
+    pub world: usize,
     pub geometry: &'a Arc<Geometry>,
     pub film: &'a Arc<Image>,
+    /// Its light and what surrounds it, as its shader takes them.
+    pub views: &'a [View],
     pub clip: [[f32; 4]; 4],
     /// House lights, screen glow, visibility during a blink and time of day.
     pub light: [f32; 4],
     /// Centre and half width, then yaw, pitch, roll and half height.
     pub screen: [f32; 4],
     pub orientation: [f32; 4],
-    /// Where it is seen from.
+    /// Where it is seen from, and the clock of what moves in it.
     pub eye: [f32; 4],
 }
 /// A triangle mesh with its picture.
@@ -620,7 +755,7 @@ impl Viewport {
                 cmd,
                 world
                     .iter()
-                    .map(|w| w.film)
+                    .flat_map(|w| w.views.iter().map(|v| &v.image).chain([w.film]))
                     .chain(sky.iter().map(|s| s.1))
                     .chain(people.iter().chain(*meshes).map(|v| &v.mesh.skin))
                     .chain(pictures)
@@ -636,21 +771,23 @@ impl Viewport {
                 vk::ClearValue::default(),
             ];
             let area = vk::Rect2D::default().extent(vk::Extent2D { width, height });
-            let show = |image: &Image| unsafe {
+            let show_at = |binding: u32, image: &Image, sampler| unsafe {
                 let info = [vk::DescriptorImageInfo::default()
                     .image_view(image.view)
                     .image_layout(READ.0)
-                    .sampler(g.sampler)];
+                    .sampler(sampler)];
                 g.push.cmd_push_descriptor_set(
                     cmd,
                     vk::PipelineBindPoint::GRAPHICS,
                     p.layout,
                     0,
                     &[vk::WriteDescriptorSet::default()
+                        .dst_binding(binding)
                         .descriptor_type(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
                         .image_info(&info)],
                 )
             };
+            let show = |image: &Image| show_at(0, image, g.sampler);
             let bind = |pipeline| unsafe {
                 d.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, pipeline)
             };
@@ -675,8 +812,12 @@ impl Viewport {
                 );
                 d.cmd_set_scissor(cmd, 0, &[area]);
                 if let Some(w) = world {
-                    bind(p.world);
+                    bind(p.worlds[w.world]);
                     show(w.film);
+                    for (i, view) in w.views.iter().enumerate() {
+                        let sampler = if view.repeated { g.repeating } else { g.sampler };
+                        show_at(2 + i as u32, &view.image, sampler)
+                    }
                     let mut words = w.clip.as_flattened().to_vec();
                     words.extend(w.light);
                     words.extend(w.screen);

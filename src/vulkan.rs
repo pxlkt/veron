@@ -6,8 +6,10 @@ use ash::{
     vk::{self, Handle},
 };
 pub use raster::{
-    Draw, Fill, Geometry, Mesh, Picture, Raster, Sheet, Sky, Vertex, Viewport, WorldDraw,
+    Draw, Fill, Geometry, Mesh, Picture, Raster, Sheet, Sky, Vertex, View, Viewport, WorldDraw,
 };
+#[cfg(test)]
+pub use raster::ROOM_UNITS;
 use scopeguard::{ScopeGuard, guard};
 use smithay::{
     backend::{
@@ -89,6 +91,8 @@ pub struct Gpu {
     kernels: Mutex<std::collections::HashMap<Kernel, Pipeline>>,
     raster: OnceLock<raster::Pipelines>,
     sampler: vk::Sampler,
+    /// For pictures that repeat, and are seen at any size.
+    repeating: vk::Sampler,
 }
 impl Drop for Gpu {
     fn drop(&mut self) {
@@ -101,7 +105,9 @@ impl Drop for Gpu {
             if let Some(p) = self.raster.take() {
                 p.destroy(&self.device)
             }
-            self.device.destroy_sampler(self.sampler, None);
+            for sampler in [self.sampler, self.repeating] {
+                self.device.destroy_sampler(sampler, None)
+            }
             self.device
                 .destroy_command_pool(unpoisoned(self.work.get_mut()).pool, None);
             self.device.destroy_device(None);
@@ -173,11 +179,16 @@ impl Gpu {
             extensions.sort();
             extensions.dedup();
             let names: Vec<_> = extensions.iter().map(|e| e.as_ptr()).collect();
+            // Floors are seen at a slant.
+            let slanted = instance.get_physical_device_features(physical).sampler_anisotropy;
+            let features = vk::PhysicalDeviceFeatures::default()
+                .sampler_anisotropy(slanted == vk::TRUE);
             let device = guard(
                 instance.create_device(
                     physical,
                     &vk::DeviceCreateInfo::default()
                         .queue_create_infos(&queues)
+                        .enabled_features(&features)
                         .enabled_extension_names(&names),
                     None,
                 )?,
@@ -194,14 +205,23 @@ impl Gpu {
                 |p| device.destroy_command_pool(p, None),
             );
             let push = ash::khr::push_descriptor::Device::new(&instance, &device);
-            let sampler = device.create_sampler(
-                &vk::SamplerCreateInfo::default()
-                    .mag_filter(vk::Filter::LINEAR)
-                    .min_filter(vk::Filter::LINEAR)
-                    .address_mode_u(vk::SamplerAddressMode::CLAMP_TO_EDGE)
-                    .address_mode_v(vk::SamplerAddressMode::CLAMP_TO_EDGE),
+            let linear = vk::SamplerCreateInfo::default()
+                .mag_filter(vk::Filter::LINEAR)
+                .min_filter(vk::Filter::LINEAR);
+            let edge = vk::SamplerAddressMode::CLAMP_TO_EDGE;
+            let sampler = guard(
+                device.create_sampler(&linear.address_mode_u(edge).address_mode_v(edge), None)?,
+                |s| device.destroy_sampler(s, None),
+            );
+            let repeating = device.create_sampler(
+                &linear
+                    .mipmap_mode(vk::SamplerMipmapMode::LINEAR)
+                    .max_lod(vk::LOD_CLAMP_NONE)
+                    .anisotropy_enable(slanted == vk::TRUE)
+                    .max_anisotropy(8.),
                 None,
             )?;
+            let sampler = ScopeGuard::into_inner(sampler);
             let pool = ScopeGuard::into_inner(pool);
             Ok(Arc::new(Self {
                 enabled: [ours, extensions],
@@ -216,6 +236,7 @@ impl Gpu {
                 kernels: Default::default(),
                 raster: Default::default(),
                 sampler,
+                repeating,
             }))
         }
     }
@@ -251,6 +272,34 @@ impl Gpu {
                     .command_buffer_count(1),
             )?[0]
         })
+    }
+    /// Have the GPU do something and wait for it, though nobody else does.
+    fn once(&self, f: impl FnOnce(vk::CommandBuffer)) -> Result<()> {
+        let d = &self.device;
+        let cmd = self.command_buffer()?;
+        let cmd = guard(cmd, |c| unsafe {
+            d.free_command_buffers(self.work().pool, &[c])
+        });
+        unsafe {
+            let fence = d.create_fence(&vk::FenceCreateInfo::default(), None)?;
+            let fence = guard(fence, |f| d.destroy_fence(f, None));
+            {
+                let work = self.work();
+                d.begin_command_buffer(
+                    *cmd,
+                    &vk::CommandBufferBeginInfo::default()
+                        .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT),
+                )?;
+                f(*cmd);
+                d.end_command_buffer(*cmd)?;
+                d.queue_submit(
+                    work.queue,
+                    &[vk::SubmitInfo::default().command_buffers(&[*cmd])],
+                    *fence,
+                )?
+            }
+            Ok(d.wait_for_fences(&[*fence], true, u64::MAX)?)
+        }
     }
     fn allocate(
         &self,
@@ -373,8 +422,8 @@ impl Gpu {
 fn range() -> vk::ImageSubresourceRange {
     vk::ImageSubresourceRange::default()
         .aspect_mask(vk::ImageAspectFlags::COLOR)
-        .level_count(1)
-        .layer_count(1)
+        .level_count(vk::REMAINING_MIP_LEVELS)
+        .layer_count(vk::REMAINING_ARRAY_LAYERS)
 }
 fn layers() -> vk::ImageSubresourceLayers {
     vk::ImageSubresourceLayers::default()
@@ -392,6 +441,12 @@ pub struct Image {
     image: vk::Image,
     memory: vk::DeviceMemory,
     view: vk::ImageView,
+    /// The largest of its sizes alone, to be drawn into, if it has several.
+    first: Option<vk::ImageView>,
+    /// How many sizes there are, each half the one before, and how many
+    /// pictures.
+    levels: u32,
+    layers: u32,
     staging: Mutex<Option<HostBuffer>>,
 }
 /// What an image is beyond its size and format.
@@ -400,7 +455,14 @@ struct Kind<'a> {
     opaque: bool,
     usage: Usage,
     samples: vk::SampleCountFlags,
+    levels: u32,
+    /// Several pictures of one size, or one.
+    layers: Option<u32>,
     dma: Option<&'a Dmabuf>,
+}
+/// How many sizes there are down to a single pixel.
+fn levels([w, h]: [u32; 2]) -> u32 {
+    w.max(h).ilog2() + 1
 }
 impl Kind<'_> {
     fn of(usage: Usage) -> Self {
@@ -408,6 +470,8 @@ impl Kind<'_> {
             opaque: false,
             usage,
             samples: vk::SampleCountFlags::TYPE_1,
+            levels: 1,
+            layers: None,
             dma: None,
         }
     }
@@ -416,7 +480,9 @@ impl Drop for Image {
     fn drop(&mut self) {
         unsafe {
             let d = &self.gpu.device;
-            d.destroy_image_view(self.view, None);
+            for view in [Some(self.view), self.first].into_iter().flatten() {
+                d.destroy_image_view(view, None)
+            }
             d.destroy_image(self.image, None);
             d.free_memory(self.memory, None);
         }
@@ -428,6 +494,8 @@ impl Image {
             opaque,
             usage,
             samples,
+            levels,
+            layers,
             dma,
         } = kind;
         let d = &g.device;
@@ -438,6 +506,9 @@ impl Image {
             image: Default::default(),
             memory: Default::default(),
             view: Default::default(),
+            first: None,
+            levels,
+            layers: layers.unwrap_or(1),
             staging: Default::default(),
         };
         let info = vk::ImageCreateInfo::default()
@@ -448,8 +519,8 @@ impl Image {
                 height: size[1],
                 depth: 1,
             })
-            .mip_levels(1)
-            .array_layers(1)
+            .mip_levels(levels)
+            .array_layers(t.layers)
             .samples(samples)
             .usage(usage);
         unsafe {
@@ -502,19 +573,25 @@ impl Image {
                 components.a = vk::ComponentSwizzle::ONE
             }
             let depth = usage.contains(Usage::DEPTH_STENCIL_ATTACHMENT);
-            t.view = d.create_image_view(
-                &vk::ImageViewCreateInfo::default()
-                    .image(t.image)
-                    .view_type(vk::ImageViewType::TYPE_2D)
-                    .format(format)
-                    .components(components)
-                    .subresource_range(range().aspect_mask(if depth {
-                        vk::ImageAspectFlags::DEPTH
-                    } else {
-                        vk::ImageAspectFlags::COLOR
-                    })),
-                None,
-            )?;
+            let all = range().aspect_mask(if depth {
+                vk::ImageAspectFlags::DEPTH
+            } else {
+                vk::ImageAspectFlags::COLOR
+            });
+            let view = vk::ImageViewCreateInfo::default()
+                .image(t.image)
+                .view_type(if layers.is_some() {
+                    vk::ImageViewType::TYPE_2D_ARRAY
+                } else {
+                    vk::ImageViewType::TYPE_2D
+                })
+                .format(format)
+                .components(components);
+            t.view = d.create_image_view(&view.subresource_range(all), None)?;
+            if levels > 1 && usage.contains(Usage::STORAGE) {
+                let one = view.subresource_range(all.level_count(1));
+                t.first = Some(d.create_image_view(&one, None)?)
+            }
         }
         Ok(t)
     }
@@ -536,11 +613,101 @@ impl Image {
             },
         )
     }
-    fn barrier(
+    /// Pictures of one size as RGBA, `repeated` side by side in an array, with
+    /// smaller sizes to see them at. For a thread of its own: it waits.
+    pub fn pictures(
+        g: &Arc<Gpu>,
+        size: [u32; 2],
+        pictures: &[Vec<u8>],
+        repeated: bool,
+    ) -> Result<Arc<Self>> {
+        let bytes = size[0] as usize * size[1] as usize * 4;
+        anyhow::ensure!(
+            !pictures.is_empty() && pictures.iter().all(|p| p.len() == bytes),
+            "invalid pictures"
+        );
+        anyhow::ensure!(repeated || pictures.len() == 1, "one picture has no layers");
+        let count = pictures.len() as u32;
+        let image = Self::new(
+            g,
+            size,
+            FORMAT,
+            Kind {
+                levels: if repeated { levels(size) } else { 1 },
+                layers: repeated.then_some(count),
+                ..Kind::of(Usage::TRANSFER_SRC | Usage::TRANSFER_DST | Usage::SAMPLED)
+            },
+        )?;
+        let store = HostBuffer::new(
+            g,
+            (bytes * pictures.len()) as u64,
+            vk::BufferUsageFlags::TRANSFER_SRC,
+            Default::default(),
+        )?;
+        store.map(|to| {
+            for (i, p) in pictures.iter().enumerate() {
+                unsafe { std::ptr::copy_nonoverlapping(p.as_ptr(), to.add(i * bytes), bytes) }
+            }
+        })?;
+        g.once(|cmd| {
+            let copied = (Layout::TRANSFER_DST_OPTIMAL, Access::TRANSFER_WRITE, IGN);
+            image.barrier(cmd, UNDEFINED, copied);
+            let copy = vk::BufferImageCopy::default()
+                .image_subresource(layers().layer_count(count))
+                .image_extent(vk::Extent3D {
+                    width: size[0],
+                    height: size[1],
+                    depth: 1,
+                });
+            unsafe {
+                (g.device).cmd_copy_buffer_to_image(cmd, store.buffer, image.image, copied.0, &[copy])
+            }
+            image.shrink(cmd, copied)
+        })?;
+        Ok(Arc::new(image))
+    }
+    /// Draw every smaller size from the largest, which was left as `from`.
+    /// All of it can be copied from afterwards.
+    fn shrink(&self, cmd: vk::CommandBuffer, from: State) {
+        let level = |k| range().base_mip_level(k).level_count(1);
+        self.barrier_of(cmd, level(0), from, TRANSFER);
+        let corner = |k: u32| vk::Offset3D {
+            x: (self.size[0] >> k).max(1) as i32,
+            y: (self.size[1] >> k).max(1) as i32,
+            z: 1,
+        };
+        let part = |k| layers().mip_level(k).layer_count(self.layers);
+        for k in 1..self.levels {
+            let drawn = (Layout::TRANSFER_DST_OPTIMAL, Access::TRANSFER_WRITE, IGN);
+            self.barrier_of(cmd, level(k), UNDEFINED, drawn);
+            let blit = vk::ImageBlit::default()
+                .src_subresource(part(k - 1))
+                .src_offsets([vk::Offset3D::default(), corner(k - 1)])
+                .dst_subresource(part(k))
+                .dst_offsets([vk::Offset3D::default(), corner(k)]);
+            unsafe {
+                self.gpu.device.cmd_blit_image(
+                    cmd,
+                    self.image,
+                    TRANSFER.0,
+                    self.image,
+                    drawn.0,
+                    &[blit],
+                    vk::Filter::LINEAR,
+                )
+            }
+            self.barrier_of(cmd, level(k), drawn, TRANSFER)
+        }
+    }
+    fn barrier(&self, cmd: vk::CommandBuffer, from: State, to: State) {
+        self.barrier_of(cmd, range(), from, to)
+    }
+    fn barrier_of(
         &self,
         cmd: vk::CommandBuffer,
-        from: (Layout, Access, u32),
-        to: (Layout, Access, u32),
+        part: vk::ImageSubresourceRange,
+        from: State,
+        to: State,
     ) {
         unsafe {
             self.gpu.device.cmd_pipeline_barrier(
@@ -552,7 +719,7 @@ impl Image {
                 &[],
                 &[vk::ImageMemoryBarrier::default()
                     .image(self.image)
-                    .subresource_range(range())
+                    .subresource_range(part)
                     .old_layout(from.0)
                     .src_access_mask(from.1)
                     .src_queue_family_index(from.2)
@@ -653,18 +820,23 @@ impl Drop for Texture {
 }
 impl Texture {
     pub fn new(g: &Arc<Gpu>, size: [u32; 2]) -> Result<Self> {
-        let target = Image::new(
-            g,
-            size,
-            FORMAT,
-            Kind::of(
-                Usage::STORAGE
-                    | Usage::TRANSFER_SRC
-                    | Usage::TRANSFER_DST
-                    | Usage::SAMPLED
-                    | Usage::COLOR_ATTACHMENT,
-            ),
-        )?;
+        Self::sized(g, size, 1)
+    }
+    /// One that has itself in smaller sizes too, whenever it is drawn.
+    pub fn shrinking(g: &Arc<Gpu>, size: [u32; 2]) -> Result<Self> {
+        Self::sized(g, size, levels(size))
+    }
+    fn sized(g: &Arc<Gpu>, size: [u32; 2], levels: u32) -> Result<Self> {
+        let usage = Usage::STORAGE
+            | Usage::TRANSFER_SRC
+            | Usage::TRANSFER_DST
+            | Usage::SAMPLED
+            | Usage::COLOR_ATTACHMENT;
+        let kind = Kind {
+            levels,
+            ..Kind::of(usage)
+        };
+        let target = Image::new(g, size, FORMAT, kind)?;
         unsafe {
             let cmd = g.command_buffer()?;
             let fence = g
@@ -778,7 +950,7 @@ impl Texture {
         let cmd = self.cmd;
         let mut infos = vec![
             vk::DescriptorImageInfo::default()
-                .image_view(self.target.view)
+                .image_view(self.target.first.unwrap_or(self.target.view))
                 .image_layout(Layout::GENERAL),
         ];
         infos.extend(images.iter().map(|i| {
@@ -819,12 +991,16 @@ impl Texture {
         Ok(())
     }
     pub fn run(&mut self, k: Kernel, inputs: &[&Texture], params: &[u32]) -> Result<()> {
+        let images = (inputs.iter())
+            .map(|i| i.input())
+            .collect::<Result<Vec<_>>>()?;
+        self.draw(k, &images, params)
+    }
+    /// The same from pictures that no texture draws.
+    pub fn draw(&mut self, k: Kernel, images: &[&Arc<Image>], params: &[u32]) -> Result<()> {
         self.record(|t, cmd| {
             let output = (Layout::GENERAL, Access::SHADER_WRITE, IGN);
             t.target.barrier(cmd, UNDEFINED, output);
-            let images = (inputs.iter())
-                .map(|i| i.input())
-                .collect::<Result<Vec<_>>>()?;
             t.sample(cmd, images.iter().copied())?;
             t.dispatch(
                 k,
@@ -833,6 +1009,37 @@ impl Texture {
                 t.size,
             )?;
             t.sampled(cmd);
+            t.target.shrink(cmd, output);
+            Ok(())
+        })
+    }
+    /// Draw a part of the picture, which `k` is told the place of, and keep
+    /// the rest of it. It has to have been drawn whole before.
+    pub fn fill(&mut self, k: Kernel, params: &[u32], part: [u32; 2]) -> Result<()> {
+        anyhow::ensure!(self.initialized, "nothing to add to");
+        self.record(|t, cmd| {
+            let state = Access::SHADER_READ | Access::SHADER_WRITE;
+            let output = (Layout::GENERAL, state, IGN);
+            t.target.barrier(cmd, TRANSFER, output);
+            t.dispatch(k, &[], params, part)?;
+            t.target.barrier(cmd, output, TRANSFER);
+            Ok(())
+        })
+    }
+    /// Black, and wholly transparent.
+    pub fn clear(&mut self) -> Result<()> {
+        self.record(|t, cmd| {
+            let output = (Layout::TRANSFER_DST_OPTIMAL, Access::TRANSFER_WRITE, IGN);
+            t.target.barrier(cmd, UNDEFINED, output);
+            unsafe {
+                t.gpu.device.cmd_clear_color_image(
+                    cmd,
+                    t.target.image,
+                    output.0,
+                    &Default::default(),
+                    &[range()],
+                )
+            }
             t.target.barrier(cmd, output, TRANSFER);
             Ok(())
         })

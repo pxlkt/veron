@@ -1,7 +1,9 @@
 //! Shared headless Chrome CDP harness targeting the integrated Radeon 610M
 //! (`/dev/dri/renderD129`, PCI 0b:00.0), plus PNG encoding and SSIM/MAE metrics.
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { deflateSync } from "node:zlib";
+import { MATERIALS, readMesh } from "../src/render/hall.ts";
 
 export const SCRATCH_DIR =
   "/var/tmp/claude-1000/-home-pxlkt--t3-scratch-2026-12-20-how-much-work-is-this-6c417c1d/17f72c34-831e-481c-9f59-560cc0bce4c0/scratchpad/web-rooms";
@@ -414,4 +416,25 @@ export function compareImages(
   }
   const ssim = winCount > 0 ? ssimSum / winCount : 1;
   return { mae, maxDiff, ssim };
+}
+
+const WEB_DIR = resolve(import.meta.dir, "..");
+/** What the renderer asks for by addresses beside its own, which is at the top. */
+export function rendererFile(pathname: string): Response | null {
+  const folder = pathname.startsWith("/rooms/") ? resolve(WEB_DIR, "..") : WEB_DIR;
+  if (!/^\/(rooms|assets|generated)\/[\w./-]+$/.test(pathname) || pathname.includes("..")) return null;
+  return new Response(Bun.file(join(folder, pathname)), {
+    headers: { "content-type": "application/octet-stream" },
+  });
+}
+/** The files a room is made of, but for the renderer itself. */
+export function roomFiles(world: string): string[] {
+  const room = world.toLowerCase();
+  const all = (folder: string) =>
+    [...new Bun.Glob("*.avif").scanSync(join(WEB_DIR, "assets", folder))].map((f) => join(WEB_DIR, "assets", folder, f));
+  if (world === "Lake") return [join(WEB_DIR, "generated/lake.bin"), ...all("land")];
+  const mesh = join(WEB_DIR, "../rooms", room, "mesh.gz");
+  const { layers } = readMesh(new Uint8Array(Bun.gunzipSync(readFileSync(mesh))).buffer);
+  const materials = layers.flatMap((l) => ["", "-relief"].map((kind) => `${MATERIALS[l]}${kind}.avif`));
+  return [mesh, ...all(`rooms/${room}`), ...materials.map((f) => join(WEB_DIR, "assets/materials", f))];
 }

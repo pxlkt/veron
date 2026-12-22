@@ -1,7 +1,14 @@
 //! The Marquee. Metres from the viewer's eyes, looking down -Z.
 use super::*;
+#[cfg(test)]
 use std::f32::consts::{PI, TAU};
 
+/// Just before the masking, inside the brass and the curtains.
+const SCREEN: Screen = Screen {
+    center: [0., 0.38, -4.1],
+    half: [3.35, 3.35 * 9. / 16.],
+    angles: [0.; 3],
+};
 const ROWS: usize = 8;
 const COLUMNS: usize = 12;
 /// The seat at the origin: row C, seat 7.
@@ -55,6 +62,7 @@ pub(super) fn plan() -> Plan {
             let (r, col) = (i / COLUMNS, i % COLUMNS);
             let ([z, floor], x) = (row(r), column(col));
             Seat {
+                part: 0,
                 row: (b'A' + r as u8) as char,
                 number: col as u8 + 1,
                 eye: [x, floor + EYES, z],
@@ -85,9 +93,47 @@ pub(super) fn plan() -> Plan {
     let (back, lip) = (middle - depth / 2., middle + depth / 2.);
     Plan {
         outline: [right, left].concat(),
-        stage: vec![[-half, back], [half, back], [half, lip], [-half, lip]],
+        inside: vec![],
+        parts: vec![Part {
+            label: None,
+            screen: SCREEN,
+            level: false,
+            stage: vec![[-half, back], [half, back], [half, lip], [-half, lip]],
+            across: SCREEN.across(),
+            area: ALL,
+        }],
         seats,
         home: HOME[0] * COLUMNS + HOME[1],
+        ground: ground(),
+    }
+}
+/// The aisles, the way along each row, and the floor before the stage.
+fn ground() -> Ground {
+    let wall = SIDE - 0.42;
+    let lip = STAGE[1] + STAGE[2] / 2.;
+    let mut walls = vec![
+        [[-9., -9.], [9., lip]],
+        [[-9., -9.], [-wall, 9.]],
+        [[wall, -9.], [9., 9.]],
+        [[-9., row(ROWS - 1)[0] + BEHIND + SHELL[1]], [9., 9.]],
+    ];
+    let mut floors = vec![([[-9., -9.], [9., 9.]], -2.4)];
+    for r in 0..ROWS {
+        let [z, floor] = row(r);
+        floors.push(([[-9., z - 0.67], [9., 9.]], floor));
+        // The legs of whoever goes past a chair go a little under it.
+        for [from, to] in [[0, 2], [3, 8], [9, 11]] {
+            let arm = ARM[0] + ARM[1] / 2.;
+            walls.push([
+                [column(from) - arm, z - 0.05],
+                [column(to) + arm, z + BEHIND + SHELL[1] - 0.05],
+            ])
+        }
+    }
+    Ground {
+        floors,
+        walls,
+        round: None,
     }
 }
 /// A chair from above: arms at its sides and a rounded shell behind.
@@ -107,6 +153,7 @@ fn footprint() -> impl Iterator<Item = [f32; 2]> {
     let other = half.map(|[x, z]| [-x, z]);
     half.into_iter().chain(other.into_iter().rev())
 }
+#[cfg(test)]
 pub(super) fn build(b: &mut Builder, plan: &Plan) {
     seating(b, plan);
     stage(b);
@@ -114,6 +161,7 @@ pub(super) fn build(b: &mut Builder, plan: &Plan) {
     booth(b);
     ceiling(b);
 }
+#[cfg(test)]
 fn seating(b: &mut Builder, plan: &Plan) {
     for seat in &plan.seats {
         let start = b.indices.len() as u32;
@@ -144,6 +192,7 @@ fn seating(b: &mut Builder, plan: &Plan) {
     b.block(Carpet, [0., -2.5, 1.05], [10.5, 0.2, 10.7]);
     b.block(Carpet, [0., -0.07, 6.], [10.5, 0.3, 0.87]);
 }
+#[cfg(test)]
 fn stage(b: &mut Builder) {
     b.block(Black, [0., 0.35, MASKING], [10.5, 6., THICK]);
     // Scalloped velvet swags with a pair of sewn gold hems.
@@ -181,7 +230,7 @@ fn stage(b: &mut Builder) {
         }
     }
     let [half, middle, depth] = STAGE;
-    b.block(Leather, [0., -2.12, middle], [2. * half, 0.82, depth]);
+    b.block(Panel, [0., -2.12, middle], [2. * half, 0.82, depth]);
     b.block(Cove, [0., -1.755, -3.21], [9.9, 0.02, 0.02]);
     b.block(Brass, [0., -1.71, -3.21], [10., 0.018, 0.04]);
     for side in [-1., 1.] {
@@ -224,6 +273,7 @@ fn stage(b: &mut Builder) {
         }
     }
 }
+#[cfg(test)]
 fn walls(b: &mut Builder) {
     b.block(Panel, [0., 0.35, REAR], [10.5, 6., THICK]);
     for side in [-1., 1.] {
@@ -231,7 +281,7 @@ fn walls(b: &mut Builder) {
         for z in bays() {
             for edge in [-BAY_EDGE, BAY_EDGE] {
                 let [x, wide] = PILASTER;
-                b.block(Leather, [x * side, 0.3, z + edge], [wide, 5.9, wide]);
+                b.block(Panel, [x * side, 0.3, z + edge], [wide, 5.9, wide]);
                 b.block(Brass, [5.035 * side, 0.3, z + edge], [0.02, 5.9, 0.016]);
             }
             for k in -3..=3 {
@@ -260,11 +310,12 @@ fn walls(b: &mut Builder) {
         // Rear acoustic panels and projection booth.
         for i in 0..9 {
             let x = side * (0.42 + i as f32 * 0.55);
-            b.block(Leather, [x, 1.36, 6.15], [0.51, 3.2, 0.16]);
+            b.block(Velvet, [x, 1.36, 6.15], [0.51, 3.2, 0.16]);
             b.block(Brass, [x, 1.36, 6.06], [0.014, 3.2, 0.02]);
         }
     }
 }
+#[cfg(test)]
 fn booth(b: &mut Builder) {
     // Gilded sunburst over the booth, repeated in the ceiling rose.
     for k in -18..=18 {
@@ -296,7 +347,7 @@ fn booth(b: &mut Builder) {
     for x in [-0.8, 0., 0.8] {
         for (mat, r, z) in [
             (Brass, 0.145, 5.91),
-            (Leather, 0.127, 5.90),
+            (Black, 0.127, 5.90),
             (Lens, 0.08, 5.89),
         ] {
             b.grid(mat, [24, 1], |i, j| {
@@ -316,6 +367,7 @@ fn booth(b: &mut Builder) {
         }
     }
 }
+#[cfg(test)]
 fn ceiling(b: &mut Builder) {
     b.block(Plaster, [0., 3.28, 1.], [10.6, 0.12, 10.8]);
     for (r, width, mat) in [
@@ -358,8 +410,8 @@ fn ceiling(b: &mut Builder) {
         let r = 4.95 - i as f32 * 0.38;
         let y = 2.86 + i as f32 * 0.12;
         for side in [-1., 1.] {
-            b.block(Leather, [side * r, y, 1.], [0.42, 0.18, 2. * r + 0.42]);
-            b.block(Leather, [0., y, 1. + side * r], [2. * r, 0.18, 0.42]);
+            b.block(Panel, [side * r, y, 1.], [0.42, 0.18, 2. * r + 0.42]);
+            b.block(Panel, [0., y, 1. + side * r], [2. * r, 0.18, 0.42]);
             b.block(
                 Cove,
                 [side * (r - 0.16), y - 0.091, 1.],
@@ -373,6 +425,7 @@ fn ceiling(b: &mut Builder) {
         }
     }
 }
+#[cfg(test)]
 fn chair(b: &mut Builder, x: f32, y: f32, z: f32) {
     b.block(Leather, [x, y + 0.27, z - 0.12], [0.46, 0.53, 0.52]);
     b.rounded(

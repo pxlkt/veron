@@ -9,10 +9,9 @@ import {
   ENVIRONMENTS,
   type Environment,
   type Room,
-  type Screen,
   WORLDS,
   type World,
-  inPenthouse,
+  hasDaylight,
   level,
   nameOf,
   plan as planOf,
@@ -201,7 +200,7 @@ export class Theater {
     if (amount <= 0) return null;
     return {
       world: this.room,
-      time: inPenthouse(this.room) ? this.daylight.value(now) : 0,
+      time: hasDaylight(this.room) ? this.daylight.value(now) : 0,
       amount,
       frame: Pose(stands.frame()).then(Pose(viewer).inverse()),
       blink,
@@ -647,7 +646,9 @@ function screen(c: Canvas, t: Theater, left: number, now: number): void {
  *  them. */
 function picker(c: Canvas, t: Theater, now: number): void {
   c.fill([0, 0, PICKER, HEIGHT], 22, GLASS);
-  const card = (i: number): Rect => [12 + (i % 2) * 94, 38 + Math.floor(i / 2) * 74, 88, 52];
+  // Below the rooms there is the time of day.
+  const [step, height] = t.tab === "Rooms" ? [62, 42] : [74, 52];
+  const card = (i: number): Rect => [12 + (i % 2) * 94, 38 + Math.floor(i / 2) * step, 88, height];
   const name = ([x, y, w, h]: Rect): Rect => [x, y + h, w, 20];
   for (const [i, [tab, label]] of (
     [
@@ -677,7 +678,7 @@ function picker(c: Canvas, t: Theater, now: number): void {
       c.text(name([x, y, w, h]), nameOf(room), 11);
       c.hit(card(i), BUTTON_RADIUS, { Scene: { Room: room } });
     }
-    if (t.immersion.target() > 0 && inPenthouse(t.room)) daylight(c, t);
+    if (t.immersion.target() > 0 && hasDaylight(t.room)) daylight(c, t);
   }
   for (const [i, [label, on, b]] of (
     [
@@ -695,7 +696,7 @@ function picker(c: Canvas, t: Theater, now: number): void {
 /** The time of day, in a room that has windows. */
 function daylight(c: Canvas, t: Theater): void {
   for (const [i, time] of (["Day", "Sunset", "Night"] as TimeOfDay[]).entries()) {
-    const r: Rect = [12 + i * 62, HEIGHT - 82, 58, 30];
+    const r: Rect = [12 + i * 62, HEIGHT - 80, 58, 28];
     const selected = t.daylight.target() === phase(time);
     c.fill(r, 10, selected ? WHITE : HI);
     c.label(r, time, 11.5, selected ? "Dark" : "Bright");
@@ -712,8 +713,8 @@ function ticket(c: Canvas, t: Theater, m: lobby.State, at: number): void {
   const title = `${nameOf(t.room)} · Pick a seat`;
   c.line([left, 11, 210, 16], title, 11.5, "Dim");
   // Rotate the plan to put the screen at the top, even on a side wall.
-  const picture: Screen = screenOf(t.room);
-  const [sin, cos] = [Math.sin(picture.angles[0]), Math.cos(picture.angles[0])];
+  const [yaw] = screenOf(t.room).angles;
+  const [sin, cos] = [Math.sin(yaw), Math.cos(yaw)];
   const rotate = ([x, z]: Pair): Pair => [cos * x + sin * z, cos * z - sin * x];
   const axis = (i: number) => plan.outline.map((p) => rotate(p)[i]!);
   const low: Pair = [Math.min(...axis(0)), Math.min(...axis(1))];
@@ -733,10 +734,7 @@ function ticket(c: Canvas, t: Theater, m: lobby.State, at: number): void {
   path.push("Close");
   c.stroke(path, 1.5, [1, 1, 1, 0.3]);
   c.shape(on(plan.stage), HI);
-  const screen = [-1, 1].map((side): Seg => {
-    const [x, , z] = Pose(screenPose(picture)).apply([side * picture.half[0], 0, 0]);
-    return { Line: spot([x, z]) };
-  });
+  const screen = plan.screen.map((end): Seg => ({ Line: spot(end) }));
   c.stroke(screen, 2.5, [1, 0.85, 0.6, 0.9]);
   let row: string | null = null;
   for (const [i, seat] of plan.seats.entries()) {

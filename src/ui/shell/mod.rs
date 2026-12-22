@@ -409,7 +409,7 @@ pub fn update(r: &mut Registry, time: u32) {
         }
     }
     games::update(r);
-    theater::update(r);
+    theater::update(r, since);
     lobby::update(r, since);
     screenshot::update(r);
     game::update(&mut r.desktop);
@@ -639,8 +639,9 @@ pub(crate) fn click(r: &mut Registry, b: Btn) {
         }
         Btn::TakeOut => theater::take_out(r),
         Btn::Lobby(act) => lobby::click(r, act),
-        // The host has the seats, and says whether this one is free.
-        Btn::Seat(seat) if s.lobby.guest() => s.lobby.link.sit(seat),
+        // The host has the seats, and says whether this one is free. One's
+        // own is.
+        Btn::Seat(seat) if s.lobby.guest() && seat != s.theater.seat() => s.lobby.link.sit(seat),
         Btn::Quit => s.quitting |= s.control.quit(now),
         Btn::Tab(_)
         | Btn::Scene(_)
@@ -1831,7 +1832,7 @@ mod tests {
         pass(&mut r, Some(Panel::Theater), "theater", 7000)?;
         click(
             &mut r,
-            Btn::Scene(theater::Scene::Room(crate::environment::World::Deck)),
+            Btn::Scene(theater::Scene::Room(crate::environment::World::Penthouse)),
         );
         pass(&mut r, Some(Panel::Theater), "theater", 7500)?;
         click(&mut r, Btn::Tab(theater::Tab::Ambient));

@@ -1,0 +1,233 @@
+//! What the rooms' things are made of, as room.vert and room.frag take it. A
+//! mesh carries it along, so that no shader has a table of materials.
+use super::*;
+
+/// Meters from the seats beyond which there is only the city.
+pub(super) const FAR: f32 = 45.;
+/// The pictures in rooms/materials, which scripts/materials.py makes.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[repr(u8)]
+pub(super) enum Layer {
+    Velvet,
+    Leather,
+    Quilt,
+    Carpet,
+    Walnut,
+    Parquet,
+    Deck,
+    Plaster,
+    Linen,
+    Teddy,
+    Wool,
+    Concrete,
+    Marble,
+    Metal,
+    Leaf,
+}
+/// How room.frag draws a surface.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[repr(u8)]
+pub(super) enum Kind {
+    /// Lit, with its picture and its relief.
+    Solid,
+    /// A lamp of the room, as bright as its house lights.
+    Lamp,
+    /// One that stays lit through the film.
+    Guide,
+    Sky,
+    Tower,
+    Streets,
+    /// Lamps on the roofs of the city.
+    Beacon,
+    /// A framed landscape.
+    Print,
+    /// The cinema's ceiling, with stars let into it.
+    Stars,
+    /// A projector's eye.
+    Lens,
+    /// Solid, but nothing shows in it.
+    Dull,
+}
+/// One surface.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Finish {
+    pub kind: Kind,
+    pub layer: Layer,
+    /// Meters that one picture of the material covers.
+    pub tile: f32,
+    /// The share of light it gives back on average, or of a lamp, its color.
+    pub tint: [f32; 3],
+    pub metal: f32,
+    /// Scales how rough the picture of the relief says it is, up to 2.
+    pub rough: f32,
+    /// How much its nap catches light from the side.
+    pub sheen: f32,
+    /// Whether the picture lies across the way the surface is longest.
+    pub grain: Grain,
+}
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Grain {
+    /// Along the longer side, from somewhere else in the picture each time.
+    Long,
+    /// Along x and z, so that everything on the floor agrees.
+    Floor,
+    /// From the middle of the surface, for a pattern sewn to fit.
+    Middle,
+    /// Once over all of it.
+    Whole,
+}
+/// How one patch lies in the room.
+pub(super) struct Lie {
+    pub min: Point,
+    pub max: Point,
+    pub cols: usize,
+    pub rows: usize,
+}
+impl Finish {
+    pub fn of(world: World, m: u8, lie: &Lie) -> Self {
+        use Layer::*;
+        let is = |other: Material| m == other as u8;
+        let Lie { min, max, .. } = *lie;
+        let mid: Point = std::array::from_fn(|a| (min[a] + max[a]) / 2.);
+        let size: Point = std::array::from_fn(|a| max[a] - min[a]);
+        let inside = world == World::Cinema || mid[2] > 4.02;
+        let solid = |layer, tile, tint| Self {
+            kind: Kind::Solid,
+            layer,
+            tile,
+            tint,
+            metal: 0.,
+            rough: 1.,
+            sheen: 0.,
+            grain: Grain::Long,
+        };
+        let dull = |layer, tile, tint| Self {
+            kind: Kind::Dull,
+            ..solid(layer, tile, tint)
+        };
+        let cloth = |layer, tile, tint, sheen| Self {
+            sheen,
+            ..dull(layer, tile, tint)
+        };
+        let metal = |tint, rough| Self {
+            metal: 1.,
+            rough,
+            ..solid(Metal, 0.42, tint)
+        };
+        let glow = |kind, tint| Self {
+            kind,
+            ..solid(Plaster, 2., tint)
+        };
+        let floor = |layer, tile, tint| Self {
+            grain: Grain::Floor,
+            ..solid(layer, tile, tint)
+        };
+        let far = mid[0].hypot(mid[2]) > FAR;
+        let guide = mid[1] < 1.6 && (mid[0].abs() < 2.8 && size[1] < 0.03 || mid[2] < -3.);
+        let kind = if guide { Kind::Guide } else { Kind::Lamp };
+        // A block has flat faces, a cushion has many.
+        let flat = lie.cols == 1 && lie.rows == 1;
+        match m {
+            _ if is(Material::Velvet) => cloth(Layer::Velvet, 0.42, [0.250, 0.021, 0.027], 0.9),
+            _ if is(Material::Leather) => solid(Layer::Leather, 0.42, [0.062, 0.0125, 0.0155]),
+            _ if is(Material::Carpet) => Self {
+                kind: Kind::Dull,
+                ..floor(Layer::Carpet, 1.5, [0.100, 0.030, 0.020])
+            },
+            _ if is(Material::Panel) => solid(Walnut, 1.6, [0.165, 0.063, 0.032]),
+            _ if is(Material::Fluting) => solid(Walnut, 1.1, [0.225, 0.098, 0.047]),
+            _ if is(Material::Brass) => metal([0.83, 0.53, 0.23], 0.85),
+            _ if is(Material::Piping) => Self {
+                metal: 0.7,
+                ..solid(Metal, 0.42, [0.62, 0.36, 0.13])
+            },
+            _ if is(Material::Lamp) => glow(kind, [1., 0.70, 0.38]),
+            _ if is(Material::Cove) => glow(kind, [1., 0.60, 0.27]),
+            _ if is(Material::Curtain) => cloth(Layer::Velvet, 0.6, [0.310, 0.019, 0.025], 0.8),
+            _ if is(Material::Plaster) => Self {
+                kind: Kind::Stars,
+                ..solid(Layer::Plaster, 2., [0.030, 0.026, 0.046])
+            },
+            _ if is(Material::Black) => dull(Layer::Velvet, 0.6, [0.0035, 0.0035, 0.0045]),
+            _ if is(Material::Quilt) => Self {
+                sheen: 0.9,
+                grain: Grain::Middle,
+                ..dull(Layer::Quilt, 0.135, [0.250, 0.021, 0.027])
+            },
+            _ if is(Material::Lens) => glow(Kind::Lens, [0.6, 0.75, 1.]),
+            _ if is(SkyDome) => glow(Kind::Sky, [1.; 3]),
+            _ if is(Tower) => glow(Kind::Tower, [1.; 3]),
+            _ if is(Streets) => glow(Kind::Streets, [1.; 3]),
+            _ if is(Beacon) => glow(Kind::Beacon, [1., 0.45, 0.18]),
+            _ if is(Teak) && max[1] < -0.98 && size[0] > 4. => {
+                floor(Deck, 2.3, [0.520, 0.270, 0.135])
+            }
+            _ if is(Teak) => solid(Walnut, 0.9, [0.33, 0.175, 0.088]),
+            _ if is(Slats) => solid(Walnut, 1.4, [0.235, 0.122, 0.064]),
+            // Masts on the roofs of the city.
+            _ if is(Material::Metal) && far => glow(Kind::Beacon, [0.03; 3]),
+            _ if is(Material::Metal) => metal([0.115, 0.115, 0.12], 1.25),
+            _ if is(Bronze) => metal([0.70, 0.45, 0.24], 0.9),
+            _ if is(Stone) && inside => Self {
+                rough: 0.9,
+                ..solid(Marble, 1.9, [0.80, 0.785, 0.755])
+            },
+            _ if is(Stone) => solid(Concrete, 2.2, [0.43, 0.41, 0.375]),
+            _ if is(Material::Linen) && flat => dull(Layer::Plaster, 1., [0.72, 0.68, 0.60]),
+            _ if is(Material::Linen) => cloth(Layer::Linen, 0.36, [0.68, 0.625, 0.535], 0.25),
+            _ if is(Jade) => cloth(Layer::Wool, 0.36, [0.022, 0.125, 0.118], 0.4),
+            _ if is(Material::Leaf) => Self {
+                rough: 0.9,
+                grain: Grain::Whole,
+                ..solid(Layer::Leaf, 1., [0.080, 0.185, 0.050])
+            },
+            _ if is(Led) => glow(Kind::Lamp, [1., 0.72, 0.43]),
+            _ if is(Oak) && max[1] < -0.98 && size[0] > 4. => Self {
+                rough: 0.75,
+                ..floor(Parquet, 2.4, [0.290, 0.178, 0.105])
+            },
+            _ if is(Oak) => solid(Walnut, 1.5, [0.170, 0.088, 0.048]),
+            _ if is(Bezel) => Self {
+                rough: 0.3,
+                ..solid(Layer::Plaster, 2., [0.006, 0.006, 0.007])
+            },
+            _ if is(Chalk) => dull(Layer::Plaster, 2., [0.74, 0.70, 0.635]),
+            _ if is(Clay) => Self {
+                rough: 0.45,
+                ..solid(Layer::Plaster, 0.5, [0.43, 0.135, 0.075])
+            },
+            _ if is(Material::Wool) => cloth(Teddy, 0.42, [0.60, 0.535, 0.445], 0.3),
+            _ if is(Print) => Self {
+                kind: Kind::Print,
+                grain: Grain::Whole,
+                ..solid(Layer::Linen, 1., [0.5; 3])
+            },
+            // Drapes, then lacquered fronts, then the sofa.
+            _ if is(Mist) && lie.cols == 48 => cloth(Layer::Linen, 0.5, [0.66, 0.62, 0.55], 0.3),
+            _ if is(Mist) && flat => Self {
+                rough: 0.55,
+                ..solid(Layer::Plaster, 1.3, [0.235, 0.275, 0.262])
+            },
+            _ if is(Mist) => cloth(Teddy, 0.40, [0.63, 0.585, 0.515], 0.35),
+            _ if is(Pad) => Self {
+                sheen: 0.6,
+                grain: Grain::Middle,
+                ..dull(Layer::Quilt, 0.19, [0.060, 0.125, 0.135])
+            },
+            _ if is(Throw) => cloth(Layer::Wool, 0.30, [0.030, 0.150, 0.148], 0.4),
+            _ if is(Cuff) => cloth(Layer::Linen, 0.30, [0.58, 0.56, 0.50], 0.25),
+            _ if is(Pillow) => cloth(Layer::Linen, 0.30, [0.77, 0.735, 0.67], 0.25),
+            _ => unreachable!("Stillwater has its own"),
+        }
+    }
+    /// What a lamp sheds, for the bake.
+    pub fn shed(&self, world: World) -> [f32; 3] {
+        let much = match self.kind {
+            Kind::Lamp if world == World::Cinema => 27.,
+            Kind::Lamp => 9.,
+            Kind::Guide => 40.,
+            _ => 0.,
+        };
+        self.tint.map(|c| c * much)
+    }
+}

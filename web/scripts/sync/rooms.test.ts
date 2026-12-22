@@ -1,19 +1,25 @@
 import { describe, expect, test } from "bun:test";
-import { existsSync, readFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
+import { MATERIALS, readMesh } from "../../src/render/hall.ts";
+import { LAND_DIR, landSources } from "../land.ts";
 import * as shaders from "../../generated/shaders.ts";
 
 const GENERATED = resolve(dirname(import.meta.path), "../../generated");
+const ROOMS = resolve(dirname(import.meta.path), "../../../rooms");
 
 describe("sync/rooms", () => {
-  test("worlds.json contains all four rooms with plans and screens", () => {
+  test("worlds.json contains all five rooms with plans and screens", () => {
     const raw = readFileSync(join(GENERATED, "worlds.json"), "utf8");
     const worlds = JSON.parse(raw);
-    expect(Object.keys(worlds)).toEqual(["Cinema", "Deck", "Living", "Bedroom"]);
-    for (const key of ["Cinema", "Deck", "Living", "Bedroom"] as const) {
+    expect(Object.keys(worlds)).toEqual(["Cinema", "Deck", "Living", "Bedroom", "Lake"]);
+    for (const key of ["Cinema", "Deck", "Living", "Bedroom", "Lake"] as const) {
       const w = worlds[key];
       expect(typeof w.name).toBe("string");
       expect(typeof w.inPenthouse).toBe("boolean");
+      expect(typeof w.hasDaylight).toBe("boolean");
+      expect(w.plan.screen).toHaveLength(2);
       expect(typeof w.level).toBe("boolean");
       expect(w.plan.outline.length).toBeGreaterThanOrEqual(4);
       expect(w.plan.stage.length).toBeGreaterThanOrEqual(4);
@@ -32,34 +38,61 @@ describe("sync/rooms", () => {
     }
   });
 
-  test("exported mesh binaries have valid VRM3 headers", () => {
-    for (const name of ["cinema.bin", "deck.bin", "living.bin", "bedroom.bin"]) {
-      const path = join(GENERATED, name);
-      expect(existsSync(path)).toBe(true);
-      const buf = readFileSync(path);
-      expect(buf.subarray(0, 4).toString("ascii")).toBe("VRM3");
-      const view = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
-      const vcount = view.getUint32(4, true);
-      const icount = view.getUint32(8, true);
-      const ccount = view.getUint32(12, true);
-      const flags = view.getUint32(24, true);
-      const idxBytes = (flags & 1) !== 0 ? 2 : 4;
-      const matPadded = (vcount + 3) & ~3;
-      expect(vcount).toBeGreaterThan(1000);
-      expect(icount % 3).toBe(0);
-      expect(ccount).toBeGreaterThan(5);
-      expect(buf.byteLength).toBe(32 + ccount * 36 + vcount * 28 + matPadded + icount * idxBytes);
+  test("the rooms' meshes are read to their ends", () => {
+    for (const room of ["cinema", "deck", "living", "bedroom"]) {
+      const file = Bun.gunzipSync(readFileSync(join(ROOMS, room, "mesh.gz")));
+      const mesh = readMesh(file.buffer as ArrayBuffer);
+      const vertices = mesh.streams[0]!.byteLength / 12;
+      expect(file.byteLength).toBe(32 + mesh.clusters.length * 32 + vertices * 44 + mesh.indices.length * 4);
+      expect(mesh.indices.every((i) => i < vertices)).toBe(true);
+      expect(mesh.layers.every((l) => l < MATERIALS.length)).toBe(true);
+      // Every triangle is in one cluster, in order.
+      let next = 0;
+      for (const cluster of mesh.clusters) {
+        expect(cluster.first).toBe(next);
+        next += cluster.count;
+      }
+      expect(next).toBe(mesh.indices.length);
     }
+  });
+
+  test("the browser's pictures of the rooms are of those veron has", () => {
+    const made = JSON.parse(readFileSync(join(ROOMS, "../web/assets/rooms/sources.json"), "utf8"));
+    const now = Object.fromEntries(
+      [...new Bun.Glob("*/*.jpg").scanSync(ROOMS)].map((file) => [
+        file,
+        createHash("sha256").update(readFileSync(join(ROOMS, file))).digest("hex"),
+      ]),
+    );
+    // If not: `bun run rooms`.
+    expect(made).toEqual(now);
+  });
+
+  test("the lake's mesh is as long as it says", () => {
+    const buf = readFileSync(join(GENERATED, "lake.bin"));
+    expect(buf.subarray(0, 4).toString("ascii")).toBe("VRP1");
+    const [vertices, ...passes] = [4, 8, 12, 16, 20].map((at) => buf.readUInt32LE(at));
+    const indices = passes.reduce((a, b) => a + b);
+    expect(passes.every((n) => n > 0 && n % 3 === 0)).toBe(true);
+    expect(buf.byteLength).toBe(24 + vertices! * 20 + indices * 2);
+  });
+
+  test("the land was drawn by the shaders as they are", () => {
+    const { sha256 } = JSON.parse(readFileSync(join(LAND_DIR, "sources.json"), "utf8"));
+    // If not: `bun run land`.
+    expect(sha256).toBe(landSources());
   });
 
   test("transpiled shaders are valid GLSL ES 3.00 text", () => {
     for (const [name, src] of Object.entries(shaders)) {
+      if (typeof src !== "string") continue;
       expect(src.startsWith("#version 300 es\n")).toBe(true);
       expect(src).not.toContain("push_constant");
       expect(src).not.toContain("#include");
       expect(src).not.toContain("gl_VertexIndex");
       expect(src).not.toContain("gl_GlobalInvocationID");
       expect(src).not.toContain("imageStore");
+      expect(src).not.toContain("imageLoad");
       expect(src).not.toContain("imageSize");
       expect(src).not.toContain("tiles[k]");
       if (name.endsWith("Frag")) {

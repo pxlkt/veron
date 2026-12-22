@@ -25,7 +25,7 @@ pub struct Acoustics {
     /// A single one from far away: how long it takes, and how loud it is.
     echo: Option<(f32, f32)>,
 }
-const PLACES: [Acoustics; 9] = [
+const PLACES: [Acoustics; 10] = [
     // Large, with a carpet, curtains and a hundred soft seats.
     Acoustics {
         name: "Cinema",
@@ -64,6 +64,16 @@ const PLACES: [Acoustics; 9] = [
         times: [0.4, 0.3, 0.2],
         wet: 0.2,
         echo: None,
+    },
+    // Open water around, slats behind, and mountains that answer late.
+    Acoustics {
+        name: "Lake",
+        size: [90., 80., 90.],
+        ears: [45., 1.2, 84.],
+        walls: [[0., 0.], [0.7, 0.], [0., 0.3]],
+        times: [1.1, 0.8, 0.35],
+        wet: 0.11,
+        echo: Some((0.94, 0.07)),
     },
     // Nowhere there is, so it may be as large as it looks.
     Acoustics {
@@ -116,13 +126,13 @@ const PLACES: [Acoustics; 9] = [
         echo: None,
     },
 ];
-/// The place's name. The real world has a sound of its own already.
-pub fn name(room: &Room) -> Option<&'static str> {
+/// The place's name, for ears in this part of the room. The real world has a
+/// sound of its own already.
+pub fn name(room: &Room, part: usize) -> Option<&'static str> {
     match (room.world, room.environment) {
         (Some(World::Cinema), _) => Some("Cinema"),
-        (Some(World::Deck), _) => Some("Deck"),
-        (Some(World::Living), _) => Some("Living"),
-        (Some(World::Bedroom), _) => Some("Bedroom"),
+        (Some(World::Penthouse), _) => Some(["Deck", "Living", "Bedroom"][part]),
+        (Some(World::Lake), _) => Some("Lake"),
         (None, Environment::Passthrough) => None,
         (None, e) => Some(e.name()),
     }
@@ -335,13 +345,15 @@ mod tests {
         assert!(long("Living") < long("Cinema") && long("Cinema") < long("Orrery"));
         for world in World::ALL {
             let room = crate::lobby::hall::tests::room(Some(world));
-            assert!(of(name(&room).unwrap()).is_some())
+            for part in 0..world.plan().parts.len() {
+                assert!(of(name(&room, part).unwrap()).is_some())
+            }
         }
         for environment in Environment::ALL {
             let mut room = crate::lobby::hall::tests::room(None);
             room.environment = environment;
             assert_eq!(
-                name(&room).and_then(of).is_none(),
+                name(&room, 0).and_then(of).is_none(),
                 environment == Environment::Passthrough
             )
         }

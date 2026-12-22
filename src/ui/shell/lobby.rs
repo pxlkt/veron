@@ -372,7 +372,9 @@ pub fn update(r: &mut Registry, since: f32) {
         s.theater.follow(now, room, head)
     }
     let me = m.link.own();
-    if let Some(member) = m.link.members.iter().find(|p| p.id == me) {
+    if let Some(member) = m.link.members.iter().find(|p| p.id == me)
+        && member.seat != s.theater.seat()
+    {
         s.theater.click(now, Btn::Seat(member.seat), head)
     }
     let known = m.film.filter(|id| r.windows.contains_key(id));
@@ -400,7 +402,7 @@ fn listen(d: &mut Desktop) {
     let scene = Scene {
         listener: Some(d.shell.head.unwrap_or_else(|| own(d))),
         speakers: heads(d),
-        ..Scene::in_room(Some(&d.shell.theater.room()))
+        ..Scene::in_room(Some(&d.shell.theater.room()), d.shell.theater.part(d.now))
     };
     d.shell.lobby.link.listen(scene)
 }

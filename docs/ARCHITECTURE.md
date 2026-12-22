@@ -287,6 +287,11 @@ your head.
 The deck, living room, kitchen and bedroom share one building. The other
 screens stay dark.
 
+**Stillwater** is a round cedar deck on a mountain lake, with seven chaises in
+two rows, two bowls of fire and a 20 m screen that stands in the water 16 m
+off. The lake mirrors the film, and by night the aurora over the peaks slowly
+takes up its colors. It has the same three times of day.
+
 Each physical world in src/environment/world.rs supplies a plan, a preview
 and a geometry builder. The plan (`Plan`) is its perimeter, its
 stage and every seat with its shape and where its eyes are, in meters, made
@@ -297,6 +302,44 @@ At most once every 32 ms, src/swatch.comp filters the window into a
 32 × 18 field of overlapping colour averages. Room surfaces sample that
 field once, with distance, surface orientation and material controlling
 how much screen light reaches them. In ambient mode it supplies the halo.
+
+### How the rooms are lit
+
+How light spreads in The Marquee and the penthouse is worked out beforehand, by
+src/environment/world/bake.rs, which only the tests build. It takes the mesh of
+world.rs, dresses it in what world/finish.rs says each material is, follows
+light through the room, and writes to `rooms/`, which is checked in and built
+into the binary:
+
+- the mesh, with a place for each surface in the pictures of light
+- the light on everything, by kinds: day, dusk, night (in the cinema its guide
+  lights), lamps and the film
+- where each kind mostly comes from, which lets the relief of a material show
+- the room all round, for what is shiny in it
+
+src/environment/interior.rs adds the kinds up on the GPU, for the time of day
+and the house lights, whenever those change (src/room-light.comp, room-way.comp
+and room-round.comp). So a frame looks its light up, and src/surface.glsl adds
+the material, the film's light and what is mirrored.
+
+After a change to a room's shapes, finishes or lamps run
+
+    scripts/rooms.sh                # all of them, some minutes each
+    scripts/rooms.sh living 0.1     # one, as a rough draft
+    cd web && bun run rooms         # the browser's smaller pictures
+
+The test the_rooms_are_lit_as_they_are_built fails until that is done. How much
+there is of each kind of light is `amounts` in src/room.glsl, and needs none of
+it. The materials' pictures come from scripts/materials.py: photographs by
+[Poly Haven](https://polyhaven.com), which are in the public domain (CC0), and
+some it draws.
+
+Stillwater has open sky for light and no rooms to spread it in, so nothing of
+it is baked: src/lake.glsl lights it as it is drawn. Its land and stars are
+drawn by direction when it is first entered, a tile a frame
+(src/environment/valley.rs).
+
+### The panorama
 
 The compositor also keeps a 1024 × 512 panorama of the sky or a soft room tint
 (src/environment.comp, src/lighting.comp) at up to 30 Hz. Nothing shows it:
@@ -748,7 +791,8 @@ The theater_light_and_parallax test exports bright and dark views of The
 Marquee and all three times of day on the deck to VERON_SCENE_DIR.
 With --nocapture it also reports full-resolution headless eye timings.
 The penthouse_views test exports views around each pillow and sofa seat,
-plus the terrace looking in and an exterior view.
+plus the terrace looking in and an exterior view, and lake_views those of
+Stillwater.
 Set VERON_FILM to a local 16:9 still to replace the two-colour test
 pattern. Set VERON_THUMBNAIL_DIR to an existing directory when running
 the animated_scenes test to export RGBA8 thumbnails and 1024 × 512 panoramas.

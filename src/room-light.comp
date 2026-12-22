@@ -1,0 +1,24 @@
+#version 450
+// The light on everything in a room at this moment, but for the film's: rgb.
+// How much of the film's light gets there is in a, whatever it shows.
+layout(local_size_x=8,local_size_y=8) in;
+layout(binding=0,rgba8) writeonly uniform image2D target;
+layout(binding=1) uniform sampler2D day;
+layout(binding=2) uniform sampler2D dusk;
+layout(binding=3) uniform sampler2D night;
+layout(binding=4) uniform sampler2D lamps;
+layout(binding=5) uniform sampler2D film;
+layout(push_constant) uniform Params { int room; float time; float house; } p;
+#define ROOM p.room
+#include "room.glsl"
+void main(){
+    ivec2 i=ivec2(gl_GlobalInvocationID.xy),n=imageSize(target);
+    if(any(greaterThanEqual(i,n))) return;
+    vec2 uv=(vec2(i)+.5)/vec2(n);
+    vec4 much=amounts(p.time,p.house);
+    vec3 sum=much.x*squared(textureLod(day,uv,0.).rgb)+much.y*squared(textureLod(dusk,uv,0.).rgb)
+        +much.z*squared(textureLod(night,uv,0.).rgb)+much.w*squared(textureLod(lamps,uv,0.).rgb);
+    // A little noise in place of steps, where there is little light.
+    float grain=fract(52.98*fract(dot(vec2(i),vec2(.0671,.00584))))-.5;
+    imageStore(target,i,vec4(sqrt(min(sum,1.))+grain/255.,textureLod(film,uv,0.).g));
+}

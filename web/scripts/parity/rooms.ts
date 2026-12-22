@@ -13,12 +13,12 @@ import {
   compareImages,
   encodePng,
   launchHeadlessChrome,
+  rendererFile,
   sideBySideRgba,
 } from "../bench-chrome.ts";
 
 const WEB = resolve(dirname(import.meta.path), "../..");
 const ROOT = resolve(WEB, "..");
-const GENERATED = join(WEB, "generated");
 const PARITY_DIR = join(WEB, "parity", "rooms");
 
 const MAX_MAE = 2.0;
@@ -46,7 +46,7 @@ function worstPatch(width: number, height: number, a: Uint8Array, b: Uint8Array)
 
 interface WorldJson {
   name: string;
-  inPenthouse: boolean;
+  hasDaylight: boolean;
   level: boolean;
   plan: {
     seats: Array<{ row: string; number: number; eye: [number, number, number] }>;
@@ -254,7 +254,7 @@ function buildParityViews(): ParityViewSpec[] {
       fov: opts.fov ?? WIDE_FOV,
       room: {
         world,
-        time: opts.time ?? (info.inPenthouse ? 1 : 0),
+        time: opts.time ?? (info.hasDaylight ? 1 : 0),
         amount,
         frame: LEVEL,
         blink,
@@ -352,7 +352,30 @@ function buildParityViews(): ParityViewSpec[] {
   addRoom("bedroom-home-behind", "Bedroom", { time: 1, yawOffset: Math.PI, pitch: -0.1 });
   addRoom("bedroom-home-right-eye", "Bedroom", { time: 2, eyeOffset: 0.032 });
 
-  // --- 5. Ambient Environments, Curved Screen & Cross-fade ---
+  // --- 5. Stillwater ---
+  for (let i = 0; i < WORLDS.Lake.plan.seats.length; i++) {
+    addRoom(`lake-seat${i + 1}-day`, "Lake", { seat: i, time: 0 });
+    addRoom(`lake-seat${i + 1}-sunset`, "Lake", { seat: i, time: 1 });
+    addRoom(`lake-seat${i + 1}-night`, "Lake", { seat: i, time: 2 });
+  }
+  addRoom("lake-home-mid-day-sunset", "Lake", { time: 0.45 });
+  addRoom("lake-home-mid-sunset-night", "Lake", { time: 1.55 });
+  addRoom("lake-home-night-dark", "Lake", { time: 2, filmDivisor: 18 });
+  addRoom("lake-home-night-no-film", "Lake", { time: 2, filmDivisor: 0 });
+  addRoom("lake-home-night-lights-on", "Lake", { time: 2, shade: 0.78 });
+  addRoom("lake-home-night-glow-off", "Lake", { time: 2, glow: 0 });
+  addRoom("lake-home-shift20cm", "Lake", { time: 1, shift: [0.18, 0.06, -0.06] });
+  addRoom("lake-home-feet", "Lake", { time: 1, pitch: -1.1 });
+  addRoom("lake-home-water", "Lake", { time: 2, pitch: -0.3 });
+  addRoom("lake-home-up", "Lake", { time: 2, pitch: 1.2 });
+  addRoom("lake-home-behind", "Lake", { time: 2, yawOffset: Math.PI, pitch: -0.06 });
+  addRoom("lake-home-left", "Lake", { time: 1, yawOffset: -1.3, pitch: 0.05 });
+  addRoom("lake-home-right", "Lake", { time: 2, yawOffset: 1.3, pitch: -0.1 });
+  addRoom("lake-home-right-eye", "Lake", { time: 2, eyeOffset: 0.032 });
+  addRoom("lake-blink", "Lake", { time: 2, blink: 0.5 });
+  addRoom("lake-glass-laser", "Lake", { time: 2, glass: true });
+
+  // --- 6. Ambient Environments, Curved Screen & Cross-fade ---
   const camOrigin = eyePose([0, 1.45, 0], 0, 0);
   const ambScreen = {
     pose: poseAimed([0, 1.79, -3.2], 0, 0),
@@ -410,14 +433,27 @@ function buildParityViews(): ParityViewSpec[] {
   return views;
 }
 
+/** What veron's own renders are made from. */
+function rendererSources(): string {
+  const hash = createHash("sha256");
+  const files = new Bun.Glob("{rooms/**/*.*,src/{*.{frag,vert,comp,glsl},{scene,vulkan,environment}.rs,{vulkan,environment}/**/*.rs}}");
+  for (const file of [...files.scanSync({ cwd: ROOT })].sort()) {
+    hash.update(file).update(readFileSync(join(ROOT, file)));
+  }
+  return hash.digest("hex");
+}
+
 /** Ensures Vulkan reference renders exist in scratchpad for `views`. */
 async function ensureVulkanRefs(views: ParityViewSpec[]): Promise<string> {
   const specJson = JSON.stringify(views);
   const hash = createHash("sha256").update(specJson).digest("hex").slice(0, 16);
   const refDir = join(SCRATCH_DIR, `vk-refs-${hash}`);
   const specFile = join(refDir, "spec.json");
+  const stampFile = join(refDir, "sources");
+  const sources = rendererSources();
   const allPresent =
-    existsSync(specFile) &&
+    existsSync(stampFile) &&
+    readFileSync(stampFile, "utf8") === sources &&
     views.every((v) => existsSync(join(refDir, `${v.name}.rgba`)));
 
   if (allPresent) {
@@ -454,6 +490,7 @@ async function ensureVulkanRefs(views: ParityViewSpec[]): Promise<string> {
   if (code !== 0) {
     throw new Error(`Vulkan parity reference render failed (code ${code})`);
   }
+  writeFileSync(stampFile, sources);
   console.log(`Vulkan references ready in ${((performance.now() - t0) / 1000).toFixed(1)}s.`);
   return refDir;
 }
@@ -490,11 +527,6 @@ try {
 const canvas = document.getElementById("c");
 const renderer = createRenderer(canvas);
 renderer.setStaticCanvasMode(true);
-renderer.setMeshLoader(async (world) => {
-  const res = await fetch("/mesh/" + world.toLowerCase() + ".bin");
-  if (!res.ok) throw new Error("mesh fetch " + world + " " + res.status);
-  return res.arrayBuffer();
-});
 
 const gl = renderer.gl;
 const dbg = gl.getExtension("WEBGL_debug_renderer_info");
@@ -542,7 +574,7 @@ function drawGlassInk(ctx) {
 window.__parity = {
   unmasked,
   async prepareAll() {
-    await Promise.all(["Cinema", "Deck", "Living", "Bedroom"].map((w) => renderer.prepare(w)));
+    await Promise.all(["Cinema", "Deck", "Living", "Bedroom", "Lake"].map((w) => renderer.prepare(w)));
   },
   async renderAll(views) {
     for (const v of views) {
@@ -977,18 +1009,12 @@ window.__parity = {
           headers: { "content-type": "application/javascript" },
         });
       }
-      if (url.pathname.startsWith("/mesh/")) {
-        const file = url.pathname.slice("/mesh/".length);
-        return new Response(Bun.file(join(GENERATED, file)), {
-          headers: { "content-type": "application/octet-stream" },
-        });
-      }
       if (url.pathname.startsWith("/upload/") && req.method === "POST") {
         const name = decodeURIComponent(url.pathname.slice("/upload/".length));
         captured.set(name, new Uint8Array(await req.arrayBuffer()));
         return new Response("ok");
       }
-      return new Response("not found", { status: 404 });
+      return rendererFile(url.pathname) ?? new Response("not found", { status: 404 });
     },
   });
 

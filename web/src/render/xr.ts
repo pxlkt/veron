@@ -33,6 +33,8 @@ export interface XrCallbacks {
     isMultiview: boolean,
     mediaLayerActive: boolean,
   ): void;
+  /** How much of the resolution there is time for, by side. */
+  scale(): number;
 }
 
 /**
@@ -540,6 +542,9 @@ export class XrSessionManager {
     const views = viewerPose.views;
     const eyeCount = Math.min(views.length, 2);
     const gl = this.gl;
+    // Not every browser has it. It is taken as a wish by those that do.
+    const scale = this.callbacks.scale();
+    for (const v of views) v.requestViewportScale?.(scale);
 
     if (this.projLayer && this.glBinding && this.projFbo && this.glBinding.getViewSubImage) {
       if (this.useMultiviewLayer && eyeCount === 2 && this.caps.multiview) {

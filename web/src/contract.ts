@@ -10,7 +10,7 @@ export type Matrix = [Row, Row, Row];
 /** x, y, width and height. */
 export type Rect = [number, number, number, number];
 
-export type World = "Cinema" | "Deck" | "Living" | "Bedroom";
+export type World = "Cinema" | "Deck" | "Living" | "Bedroom" | "Lake";
 export type Environment =
   | "Sclimmer" | "Undertow" | "Orrery" | "Lanterns" | "Black" | "Passthrough";
 

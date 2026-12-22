@@ -17,6 +17,8 @@ export function thumbnail(e: Environment): boolean {
 export interface Plan {
   outline: Pair[];
   stage: Pair[];
+  /** The ends of the screen. One that is far away is drawn nearer. */
+  screen: [Pair, Pair];
   seats: Seat[];
   /** The seat the room is built round, which is taken at first. */
   home: number;
@@ -37,7 +39,7 @@ export interface Screen {
 }
 interface Model {
   name: string;
-  inPenthouse: boolean;
+  hasDaylight: boolean;
   level: boolean;
   plan: Plan;
   screen: Screen;
@@ -49,7 +51,8 @@ export function nameOf(of: World | Environment): string {
 }
 export const plan = (w: World): Plan => MODELS[w].plan;
 export const screen = (w: World): Screen => MODELS[w].screen;
-export const inPenthouse = (w: World): boolean => MODELS[w].inPenthouse;
+/** Whether the time of day can be seen from it. */
+export const hasDaylight = (w: World): boolean => MODELS[w].hasDaylight;
 /** Whether the room stays level when the desktop leans back. */
 export const level = (w: World): boolean => MODELS[w].level;
 /** `Screen::pose` in Rust. */

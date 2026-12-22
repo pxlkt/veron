@@ -1,0 +1,320 @@
+//! Where one can walk in a world: its floors, and what stands on them. The
+//! browser does the same in web/src/ui/walk.ts.
+use super::Point;
+use crate::geom::{Matrix, Pose};
+
+/// Two corners, in x and z.
+pub type Area = [[f32; 2]; 2];
+/// How wide someone who walks is, to either side.
+const GIRTH: f32 = 0.18;
+/// How high the eyes of someone who stands are.
+pub const STANDS: f32 = 1.6;
+/// Meters a second, how fast that is reached, and how fast it is lost.
+pub const SPEED: f32 = 1.7;
+const STARTS: f32 = 6.;
+const STOPS: f32 = 9.;
+/// How much of the way up or down a step the eyes get in a second.
+const CLIMB: f32 = 9.;
+/// A stick pushed less than this far is at rest.
+const REST: f32 = 0.18;
+/// Getting out of a seat takes this long.
+const RISE: f32 = 0.7;
+/// A stride is no longer than this, so that nobody steps through a wall.
+const STRIDE: f32 = 0.05;
+
+#[derive(Default)]
+#[cfg_attr(test, derive(serde::Serialize))]
+pub struct Ground {
+    /// Each lies over those before it.
+    pub floors: Vec<(Area, f32)>,
+    /// What is in the way.
+    pub walls: Vec<Area>,
+    /// The middle and the radius of what one stays inside of, if it is round.
+    pub round: Option<([f32; 2], f32)>,
+}
+impl Ground {
+    pub fn floor(&self, [x, z]: [f32; 2]) -> f32 {
+        let over = |[a, b]: &Area| a[0] <= x && x <= b[0] && a[1] <= z && z <= b[1];
+        (self.floors.iter().rev())
+            .find(|f| over(&f.0))
+            .unwrap_or(&self.floors[0])
+            .1
+    }
+    /// The nearest place to `at` that is clear of what stands near it, if
+    /// there is one a few steps away.
+    fn clear(&self, mut at: [f32; 2]) -> Option<[f32; 2]> {
+        for _ in 0..12 {
+            let was = at;
+            for &wall in &self.walls {
+                at = out(at, wall)
+            }
+            if let Some(([x, z], r)) = self.round {
+                let (dx, dz) = (at[0] - x, at[1] - z);
+                let k = (r - GIRTH) / dx.hypot(dz).max(1e-6);
+                if k < 1. {
+                    at = [x + dx * k, z + dz * k]
+                }
+            }
+            if (at[0] - was[0]).abs() + (at[1] - was[1]).abs() < 1e-5 {
+                return Some(at);
+            }
+        }
+        None
+    }
+    /// Where whoever sits at `[x, z]` stands up, facing `ahead`: near, and
+    /// before the seat rather than behind it.
+    fn beside(&self, [x, z]: [f32; 2], ahead: [f32; 2]) -> [f32; 2] {
+        let mut best = ([x, z], f32::INFINITY);
+        for ring in 0..40 {
+            let r = ring as f32 * 0.1;
+            for turn in 0..16 {
+                let (s, c) = (turn as f32 * std::f32::consts::TAU / 16.).sin_cos();
+                let far = r * (1.5 - 0.5 * (s * ahead[0] + c * ahead[1]));
+                let at = [x + r * s, z + r * c];
+                if far < best.1 && self.clear(at) == Some(at) {
+                    best = (at, far)
+                }
+            }
+        }
+        best.0
+    }
+}
+/// `at`, moved out of a wall by the shortest way.
+fn out([x, z]: [f32; 2], [a, b]: Area) -> [f32; 2] {
+    let near = [x.clamp(a[0], b[0]), z.clamp(a[1], b[1])];
+    let (dx, dz) = (x - near[0], z - near[1]);
+    let far = dx.hypot(dz);
+    if far >= GIRTH {
+        return [x, z];
+    }
+    if far > 1e-6 {
+        let k = GIRTH / far;
+        return [near[0] + dx * k, near[1] + dz * k];
+    }
+    let ways = [x - a[0], b[0] - x, z - a[1], b[1] - z];
+    let i = (0..4).min_by(|&i, &j| ways[i].total_cmp(&ways[j])).unwrap_or(0);
+    match i {
+        0 => [a[0] - GIRTH, z],
+        1 => [b[0] + GIRTH, z],
+        2 => [x, a[1] - GIRTH],
+        _ => [x, b[1] + GIRTH],
+    }
+}
+
+/// Someone who has got up, in the world's own frame.
+#[derive(Clone, Copy, Debug)]
+pub struct Walk {
+    /// Their eyes.
+    pub at: Point,
+    velocity: [f32; 2],
+    /// Where they sat, where they stand up to, and how long since they began.
+    from: Point,
+    to: [f32; 2],
+    up: f32,
+}
+impl Walk {
+    /// Out of a seat, where one looks along `seat`.
+    pub fn begin(ground: &Ground, seat: Matrix) -> Self {
+        let seat = Pose(seat);
+        let (eye, back) = (seat.origin(), seat.axis(2));
+        Self {
+            at: eye,
+            velocity: [0.; 2],
+            from: eye,
+            to: ground.beside([eye[0], eye[2]], [-back[0], -back[2]]),
+            up: 0.,
+        }
+    }
+    /// How far they are up, from 0 to 1.
+    pub fn risen(&self) -> f32 {
+        let t = (self.up / RISE).min(1.);
+        t * t * (3. - 2. * t)
+    }
+    pub fn speed(&self) -> f32 {
+        self.velocity[0].hypot(self.velocity[1])
+    }
+    /// `push` is where to and how fast, up to 1, in the world's frame. Their
+    /// head is really `aside` from `at`, as they lean and step about, and that
+    /// is what walls stop.
+    pub fn update(&mut self, ground: &Ground, push: [f32; 2], aside: [f32; 2], dt: f32) {
+        if self.up < RISE {
+            self.up += dt;
+            let k = self.risen();
+            let to = [self.to[0], ground.floor(self.to) + STANDS, self.to[1]];
+            self.at = std::array::from_fn(|i| self.from[i] + (to[i] - self.from[i]) * k);
+            return;
+        }
+        let wants = push.map(|v| v * SPEED);
+        let by = [wants[0] - self.velocity[0], wants[1] - self.velocity[1]];
+        let far = by[0].hypot(by[1]);
+        let faster = wants[0].hypot(wants[1]) >= self.speed();
+        let most = if faster { STARTS } else { STOPS } * dt;
+        let k = if far > most { most / far } else { 1. };
+        self.velocity = std::array::from_fn(|i| self.velocity[i] + by[i] * k);
+        let speed = self.speed();
+        let steps = (speed * dt / STRIDE).ceil().max(1.);
+        let was = [self.at[0] + aside[0], self.at[2] + aside[1]];
+        let mut at = was;
+        for _ in 0..steps as usize {
+            let to = std::array::from_fn(|i| at[i] + self.velocity[i] * dt / steps);
+            match ground.clear(to) {
+                // Nobody is pushed about who only leans over something.
+                Some(to) if speed > 0. => at = to,
+                _ => break,
+            }
+        }
+        // What stops them stops them: they do not run on against it. Nor are
+        // they any faster for having been moved out of it.
+        if dt > 0. {
+            let went = [0, 1].map(|i| (at[i] - was[i]) / dt);
+            let k = (speed / went[0].hypot(went[1]).max(1e-6)).min(1.);
+            self.velocity = went.map(|v| v * k)
+        }
+        let eyes = ground.floor(at) + STANDS;
+        let k = 1. - (-CLIMB * dt).exp();
+        self.at = [
+            at[0] - aside[0],
+            self.at[1] + (eyes - self.at[1]) * k,
+            at[1] - aside[1],
+        ]
+    }
+}
+/// Whether a stick is pushed at all.
+pub fn pushed([x, y]: [f32; 2]) -> bool {
+    x.hypot(y) > REST
+}
+/// Where a stick or keys push someone who looks from `head`, in the frame that
+/// is in. `[x, y]` is right and forward. It is as much as nothing near rest.
+pub fn push([x, y]: [f32; 2], head: Matrix) -> [f32; 2] {
+    let far = x.hypot(y);
+    if far <= REST {
+        return [0.; 2];
+    }
+    let much = ((far - REST) / (1. - REST)).min(1.) / far;
+    let head = Pose(head);
+    // Of one who looks straight up or down, the top of the head says where.
+    let (back, up) = (head.axis(2), head.axis(1));
+    let ahead = [up[0] * back[1] - back[0], up[2] * back[1] - back[2]];
+    let long = ahead[0].hypot(ahead[1]).max(1e-6);
+    let [ax, az] = ahead.map(|v| v / long * much);
+    [ax * y - az * x, az * y + ax * x]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::environment::World;
+    use std::collections::{HashSet, VecDeque};
+
+    /// What there is of the mesh from above, and its lowest and highest.
+    fn things(world: World) -> Vec<(Area, [f32; 2])> {
+        let mesh = world.mesh();
+        (mesh.indices.chunks(3))
+            .filter_map(|t| {
+                let p = [0, 1, 2].map(|i| mesh.vertices[t[i] as usize]);
+                // One brushes past leaves.
+                if p[0][6] == super::super::Material::Leaf as u8 as f32 {
+                    return None;
+                }
+                let range = |a: usize| {
+                    let v = p.map(|v| v[a]);
+                    [v[0].min(v[1]).min(v[2]), v[0].max(v[1]).max(v[2])]
+                };
+                let ([x0, x1], high, [z0, z1]) = (range(0), range(1), range(2));
+                // The ceiling, the sky and long rails are not in the way.
+                (x1 - x0 < 12. && z1 - z0 < 12.).then_some(([[x0, z0], [x1, z1]], high))
+            })
+            .collect()
+    }
+    #[test]
+    fn nobody_walks_into_what_there_is() {
+        for world in World::ALL {
+            let plan = world.plan();
+            let things = things(world);
+            // Rows of chairs are close, and one goes past them sideways.
+            let shins = if world == World::Cinema { 0.85 } else { 0.5 };
+            // Everywhere one gets to on foot from the home seat.
+            let key = |at: [f32; 2]| at.map(|v| (v * 10.).round() as i32);
+            let start = Walk::begin(&plan.ground, world.seat_frame(plan.home)).to;
+            let mut known = HashSet::from([key(start)]);
+            let mut next = VecDeque::from([start]);
+            while let Some(at) = next.pop_front() {
+                for (dx, dz) in [(0.1, 0.), (-0.1, 0.), (0., 0.1), (0., -0.1)] {
+                    let to = [at[0] + dx, at[1] + dz];
+                    let Some(clear) = plan.ground.clear(to) else { continue };
+                    if (clear[0] - at[0]).hypot(clear[1] - at[1]) < 0.03 {
+                        continue;
+                    }
+                    if known.insert(key(clear)) {
+                        assert!(known.len() < 100_000, "{world:?} has no end");
+                        next.push_back(clear)
+                    }
+                }
+            }
+            let free: Vec<_> = known.iter().map(|k| k.map(|v| v as f32 / 10.)).collect();
+            let bad: Vec<_> = (free.iter())
+                .filter_map(|&[x, z]| {
+                    let floor = plan.ground.floor([x, z]);
+                    let hit = (things.iter()).find(|([a, b], [low, high])| {
+                        let near = [x.clamp(a[0], b[0]), z.clamp(a[1], b[1])];
+                        // From their shins to their eyes.
+                        *high > floor + shins
+                            && *low < floor + 1.7
+                            && (x - near[0]).hypot(z - near[1]) < 0.06
+                    })?;
+                    Some(([x, z], *hit))
+                })
+                .collect();
+            assert!(bad.is_empty(), "{world:?}: {} {:?}", bad.len(), &bad[..bad.len().min(12)]);
+            // Every part of it is to be reached, and so is every seat.
+            for (i, seat) in plan.seats.iter().enumerate() {
+                let [x, z] = Walk::begin(&plan.ground, world.seat_frame(i)).to;
+                let near = free.iter().any(|f| (f[0] - x).hypot(f[1] - z) < 0.15);
+                assert!(near, "{world:?}: {}{} at {x} {z}", seat.row, seat.number)
+            }
+        }
+    }
+    #[test]
+    fn walking_starts_and_stops_gently_and_slides_along_walls() {
+        let ground = Ground {
+            floors: vec![([[-9.; 2], [9.; 2]], 0.), ([[2., -9.], [9.; 2]], 0.3)],
+            walls: vec![[[-9., -3.], [9., -2.9]]],
+            round: None,
+        };
+        let mut w = Walk::begin(&ground, Pose::aimed([0., 1.1, 0.], 0., 0.));
+        let dt = 1. / 90.;
+        let go = |w: &mut Walk, push, seconds: f32| {
+            for _ in 0..(seconds / dt) as usize {
+                w.update(&ground, push, [0.; 2], dt)
+            }
+        };
+        // First they get up.
+        go(&mut w, [0., -1.], RISE + 0.05);
+        assert!((w.at[1] - STANDS).abs() < 1e-3 && w.risen() == 1.);
+        w.update(&ground, [0., -1.], [0.; 2], dt);
+        assert!(w.speed() < 0.3 * SPEED);
+        go(&mut w, [0., -1.], 0.5);
+        assert!((w.speed() - SPEED).abs() < 1e-3);
+        // Up against the wall they stand still, and slide along it.
+        go(&mut w, [0., -1.], 3.);
+        assert!((w.at[2] + 2.9 - GIRTH).abs() < 1e-3 && w.speed() < 0.02, "{w:?}");
+        go(&mut w, [0.7, -0.7], 3.);
+        assert!(w.at[0] > 2.5 && (w.at[1] - 0.3 - STANDS).abs() < 0.01, "{w:?}");
+        go(&mut w, [0., 0.], 0.5);
+        assert_eq!(w.speed(), 0.)
+    }
+    #[test]
+    fn a_push_goes_where_the_head_looks() {
+        let near = |a: [f32; 2], b: [f32; 2]| (a[0] - b[0]).hypot(a[1] - b[1]) < 1e-4;
+        for pitch in [0., 1.2, -1.2] {
+            let ahead = Pose::aimed([0.; 3], 0., pitch);
+            assert!(near(push([0., 1.], ahead), [0., -1.]), "{pitch}");
+            assert!(near(push([1., 0.], ahead), [1., 0.]));
+            // As Pose::aimed turns.
+            let turned = Pose::aimed([0.; 3], 0.8, pitch);
+            let to = Pose(Pose::aimed([0.; 3], 0.8, 0.)).axis(2);
+            assert!(near(push([0., 1.], turned), [-to[0], -to[2]]))
+        }
+        assert_eq!(push([0.1, 0.1], Pose::aimed([0.; 3], 0., 0.)), [0.; 2])
+    }
+}

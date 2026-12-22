@@ -1,0 +1,69 @@
+#version 450
+// The still part of a sky, by direction:
+//   r  the milky way, g  how much cloud there is, b  how the setting sun
+//   lights it, a  the stars.
+layout(local_size_x=8,local_size_y=8) in;
+layout(binding=0,rgba8) writeonly uniform image2D target;
+// Toward the setting sun, level.
+layout(push_constant) uniform Params { vec2 west; } p;
+#include "valley.glsl"
+const mat2 TURN=mat2(.8,-.6,.6,.8);
+float fbm(vec2 v){
+    float sum=0.,size=.5;
+    for(int i=0;i<6;i++){
+        sum+=size*noise2(v);
+        size*=.5;
+        v=TURN*v*2.07+3.1;
+    }
+    return sum;
+}
+// Long banks of high cloud, combed by the wind.
+float cloud(vec2 q){
+    vec2 warp=vec2(fbm(q*.7+1.7),fbm(q*.7+9.2));
+    float bank=fbm(q*vec2(.55,1.25)+1.5*warp);
+    float wisp=fbm(q*vec2(1.6,5.5)+3.*warp);
+    return smoothstep(.40,.86,bank*.78+wisp*.34);
+}
+void main(){
+    ivec2 i=ivec2(gl_GlobalInvocationID.xy),n=imageSize(target);
+    if(any(greaterThanEqual(i,n))) return;
+    vec2 at=vec2(i)+.5;
+    vec3 ray=undome(at/vec2(n));
+    float h=max(ray.y,0.);
+
+    // A band across the sky, brightest toward its heart, split by dust.
+    vec3 pole=normalize(vec3(.62,.36,-.70));
+    float off=dot(ray,pole);
+    vec3 along=normalize(cross(pole,vec3(0.,1.,0.)));
+    float run=atan(dot(ray,cross(pole,along)),dot(ray,along));
+    vec2 band=vec2(run*2.2,off*5.);
+    float puff=fbm(band*1.6+4.);
+    float dust=fbm(band*vec2(1.5,2.6)+vec2(17.,2.)+1.2*puff);
+    float milk=exp2(-30.*off*off)*(.35+.65*smoothstep(-2.,.7,-abs(run+.4)));
+    milk*=.25+1.25*puff*puff*1.9;
+    milk*=1.-.86*smoothstep(.43,.66,dust)*exp2(-90.*pow(off-.015,2.));
+
+    // Many faint stars and few bright ones, thicker in the band.
+    float star=0.;
+    for(int k=0;k<3;k++){
+        float cell=k==0?5.:k==1?9.:23.;
+        vec2 q=at*2048./float(n.x)/cell+float(k)*31.7;
+        vec2 id=floor(q);
+        float pick=hash(id+float(k)*7.1);
+        float many=(k==0?.05+.22*milk:k==1?.07:.10);
+        vec2 spot=(fract(q)-.24-.52*vec2(hash(id+9.),hash(id-8.)))*cell;
+        float size=k==2?1.15:.72;
+        float glow=exp2(-dot(spot,spot)/(size*size));
+        float bright=(k==0?.20:k==1?.42:1.)*(.45+.55*hash(id+77.));
+        star=max(star,step(pick,many)*glow*bright);
+    }
+    // The air near the ground swallows them.
+    star*=smoothstep(.02,.34,h);
+
+    vec2 q=ray.xz/(.16+h)*.62+vec2(.3,5.2);
+    float dens=cloud(q);
+    float thin=cloud(q+p.west*.16);
+    float shine=clamp(.5+1.5*(dens-thin)+.35*(1.-dens),0.,1.);
+    dens*=smoothstep(.01,.12,h);
+    imageStore(target,i,vec4(clamp(milk,0.,1.),dens,shine,star));
+}

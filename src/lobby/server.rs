@@ -114,6 +114,7 @@ fn read(root: &Path, dir: &Path, files: &mut Files) -> Result<()> {
             Some("json") => "application/json",
             Some("wasm") => "application/wasm",
             Some("png") => "image/png",
+            Some("avif") => "image/avif",
             Some("svg") => "image/svg+xml",
             Some("woff2") => "font/woff2",
             _ => "application/octet-stream",

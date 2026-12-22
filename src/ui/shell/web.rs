@@ -48,6 +48,8 @@ enum Step {
     Turn(f32),
     /// The stick, held up or down for this many steps of 20 ms.
     Stick(f32, u32),
+    /// The left stick, pushed right and forward for this many steps of 20 ms.
+    Walk([f32; 2], u32),
     /// An app opens a window, whose ID is the next number.
     Open(&'static str, &'static str, [i32; 2]),
     Resize(Id, [i32; 2]),
@@ -449,6 +451,14 @@ fn play(export: &mut Export, name: &str, steps: Vec<Step>) -> Result<Value> {
                 r.desktop.shell.view.latched = false
             }
             Head(head) => app.server.registry.desktop.shell.head = Some(head),
+            Walk(push, count) => {
+                let d = &mut app.server.registry.desktop;
+                let (head, stands) = (d.shell.head, d.layout.stands());
+                for i in 1..=count {
+                    let now = now + i as f32 * 0.02;
+                    d.shell.theater.stroll(now, 0.02, push, head, stands)
+                }
+            }
             Stick(y, count) => {
                 for i in 1..=count {
                     let shell = &mut app.server.registry.desktop.shell;
@@ -635,9 +645,8 @@ fn cases() -> Vec<(&'static str, Vec<Step>)> {
     // Each room and each of its seats.
     for (name, world) in [
         ("cinema", World::Cinema),
-        ("deck", World::Deck),
-        ("living", World::Living),
-        ("bedroom", World::Bedroom),
+        ("penthouse", World::Penthouse),
+        ("lake", World::Lake),
     ] {
         let mut steps = theater();
         steps.extend([
@@ -660,7 +669,7 @@ fn cases() -> Vec<(&'static str, Vec<Step>)> {
             ]);
             time += 1000
         }
-        if world.in_penthouse() {
+        if world.has_daylight() {
             for (time_of_day, name) in [
                 (TimeOfDay::Day, "day"),
                 (TimeOfDay::Night, "night"),
@@ -671,10 +680,26 @@ fn cases() -> Vec<(&'static str, Vec<Step>)> {
                     At(time + 700),
                     Look(None),
                     At(time + 2000),
-                    Look((world == World::Deck).then_some(name)),
+                    Look((world == World::Penthouse).then_some(name)),
                 ]);
                 time += 2000
             }
+        }
+        if world == World::Penthouse {
+            // Out of the living room onto the deck, and into bed.
+            steps.extend([Press(Btn::Seat(4)), At(time + 1000)]);
+            time += 1000;
+            for (name, push, count) in [
+                ("getting-up", [0., 1.], 20),
+                ("walking", [0., 1.], 60),
+                ("carried", [0., 1.], 100),
+                ("outside", [0.7, -0.1], 60),
+            ] {
+                steps.extend([Walk(push, count), At(time + 2100), Look(Some(name))]);
+                time += 2100
+            }
+            steps.extend([Press(Btn::Seat(seats - 1)), At(time + 90), Look(None)]);
+            steps.extend([At(time + 1000), Look(Some("in-bed"))])
         }
         cases.push((name, steps))
     }
@@ -720,7 +745,7 @@ fn cases() -> Vec<(&'static str, Vec<Step>)> {
     for b in [
         Btn::Curve,
         Btn::Tab(Tab::Rooms),
-        Btn::Scene(Scene::Room(World::Deck)),
+        Btn::Scene(Scene::Room(World::Penthouse)),
         Btn::Open(Panel::Theater),
     ] {
         press(&mut steps, b, None)
@@ -748,8 +773,8 @@ fn cases() -> Vec<(&'static str, Vec<Step>)> {
         Look(None),
         At(8000),
         Look(None),
-        Press(Btn::Seat(5)),
-        Press(Btn::Scene(Scene::Room(World::Bedroom))),
+        Press(Btn::Scene(Scene::Room(World::Penthouse))),
+        Press(Btn::Seat(7)),
         At(8100),
         Look(None),
         At(9000),

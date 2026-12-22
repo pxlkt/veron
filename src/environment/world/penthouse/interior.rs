@@ -2,9 +2,10 @@
 use super::*;
 use std::f32::consts::FRAC_PI_2;
 
-const BACK: f32 = 11.;
+pub(super) const BACK: f32 = 11.;
 const SOFA: f32 = -3.35;
 const BAY: f32 = 7.15;
+/// The middle of the bed.
 const BED: f32 = 4.5;
 const EYE: Point = [BED, -0.06, 9.93];
 /// The middle of the pillows, behind the eyes of whoever lies on them.
@@ -14,7 +15,7 @@ const PILLOW: f32 = 10.08;
 const FORWARD: f32 = 0.48;
 const RISE: f32 = 2.1;
 const REACH: f32 = 0.606;
-pub(in crate::environment::world) fn canopy() -> Screen {
+fn canopy() -> Screen {
     Screen {
         // A 16 degree pillow lift. The normal passes through the middle pillow.
         center: [BED, EYE[1] + RISE, EYE[2] - REACH],
@@ -22,7 +23,7 @@ pub(in crate::environment::world) fn canopy() -> Screen {
         half: [1.37, 1.37 * 9. / 16.],
     }
 }
-pub(in crate::environment::world) const TV: Screen = Screen {
+const TV: Screen = Screen {
     center: [-6.69, 0.59, BAY],
     angles: [-FRAC_PI_2, 0., 0.],
     half: [1.58, 1.58 * 9. / 16.],
@@ -36,46 +37,92 @@ fn rect(x: f32, z: f32, w: f32, d: f32) -> Vec<[f32; 2]> {
         [x - w, z + d],
     ]
 }
-pub(in crate::environment::world) fn living() -> Plan {
-    Plan {
-        outline: rect(-2.5, 7.5, 4.5, 3.5),
+pub(super) fn living() -> Part {
+    let far = ALL[1][0];
+    Part {
+        label: Some(("Living Room", [-0.7, 9.6])),
+        screen: TV,
+        level: false,
         stage: rect(-6.68, BAY, 0.27, 2.1),
-        home: 1,
-        seats: (0..3)
-            .map(|i| {
-                let z = BAY + (1. - i as f32) * 0.94;
-                Seat {
-                    row: 'A',
-                    number: i + 1,
-                    eye: [SOFA - FORWARD, 0.21, z],
-                    shape: rect(SOFA - 0.17, z, 0.53, 0.465),
-                }
-            })
-            .collect(),
+        across: TV.across(),
+        area: [[-far, FRONT], [DIVIDER, far]],
     }
 }
-pub(in crate::environment::world) fn bedroom() -> Plan {
-    Plan {
-        outline: rect(BED, 7.5, 2.5, 3.5),
+pub(super) fn bedroom() -> Part {
+    let far = ALL[1][0];
+    Part {
+        label: Some(("Bed", [BED, 7.7])),
+        screen: canopy(),
+        level: true,
         stage: rect(BED, canopy().center[2], canopy().half[0], 0.18),
-        home: 1,
-        seats: (0..3)
-            .map(|i| {
-                let x = BED + (i as f32 - 1.) * 0.72;
-                Seat {
-                    row: 'A',
-                    number: i + 1,
-                    eye: [x, EYE[1], EYE[2]],
-                    shape: rect(x, PILLOW, 0.35, 0.37),
-                }
-            })
-            .collect(),
+        across: canopy().across(),
+        area: [[DIVIDER, FRONT], [far; 2]],
     }
+}
+/// Those on the sofa, then those in the bed.
+pub(super) fn seats() -> impl Iterator<Item = Seat> {
+    let sofa = (0..3).map(|i| {
+        let z = BAY + (1. - i as f32) * 0.94;
+        Seat {
+            part: super::LIVING,
+            row: 'B',
+            number: i + 1,
+            eye: [SOFA - FORWARD, 0.21, z],
+            shape: rect(SOFA - 0.17, z, 0.53, 0.465),
+        }
+    });
+    let bed = (0..3).map(|i| {
+        let x = BED + (i as f32 - 1.) * 0.72;
+        Seat {
+            part: super::BED,
+            row: 'C',
+            number: i + 1,
+            eye: [x, EYE[1], EYE[2]],
+            shape: rect(x, PILLOW, 0.35, 0.37),
+        }
+    });
+    sofa.chain(bed)
+}
+/// What is in the way of whoever walks through the rooms.
+pub(super) fn walls() -> impl Iterator<Item = Area> {
+    let [front, back] = PASSAGE;
+    let curtain = |x: f32| around([x, 4.2], [0.45, 0.25]);
+    [
+        [[-9., FRONT], [-EDGE + 0.1, BACK]],
+        [[EDGE - 0.1, FRONT], [9., BACK]],
+        [[-9., BACK - 0.12], [9., 12.]],
+        curtain(-6.5),
+        curtain(1.5),
+        curtain(2.5),
+        curtain(6.5),
+        [[DIVIDER - 0.12, FRONT], [DIVIDER + 0.12, front]],
+        [[DIVIDER - 0.12, back], [DIVIDER + 0.2, BACK]],
+        // The television's wall, the sofa and the tables before it.
+        [[-9., BAY - 2.2], [-6.15, BAY + 2.2]],
+        [[SOFA - 0.74, BAY - 1.67], [SOFA + 0.38, BAY + 1.67]],
+        around([-4.86, 7.41], [0.52; 2]),
+        around([-4.66, 6.56], [0.31; 2]),
+        around([-5.94, 9.94], [0.4; 2]),
+        around([1.01, 5.], [0.4; 2]),
+        // Shelves, the way in, and the kitchen with its island and stools.
+        [[-4.6, 10.1], [-2.4, BACK]],
+        [[-2.4, 10.6], [-0.75, BACK]],
+        [[-0.75, 10.12], [DIVIDER, BACK]],
+        [[-0.78, 7.42], [1.54, 8.68]],
+        [[-0.55, 6.77], [1.21, 7.42]],
+        // The bed, what stands beside it and before it.
+        [[BED - 1.28, 8.09], [BED + 1.28, BACK]],
+        [[DIVIDER, 9.92], [EDGE, BACK]],
+        around([6., 5.38], [0.4; 2]),
+        [[6.36, 5.8], [9., 8.4]],
+    ]
+    .into_iter()
 }
 
-pub(super) fn build(b: &mut Builder, world: World) {
-    suite(b, world);
-    lounge_room(b, world);
+#[cfg(test)]
+pub(super) fn build(b: &mut Builder, plan: &Plan) {
+    lounge_room(b, plan);
+    suite(b, plan);
     kitchen(b);
     ceiling(b);
     media_wall(b);
@@ -87,14 +134,15 @@ pub(super) fn build(b: &mut Builder, world: World) {
         b.block(Chalk, [x, 0.7, 7.5], [0.18, 3.4, 7.]);
     }
     // Open pocket door with a deep walnut reveal.
+    let [front, back] = PASSAGE;
     for (y, z, h, d) in [
-        (0.7, 4.56, 3.4, 1.12),
-        (0.7, 8.69, 3.4, 4.62),
-        (2., 5.75, 0.8, 1.26),
+        (0.7, (FRONT + front) / 2., 3.4, front - FRONT),
+        (0.7, (back + BACK) / 2., 3.4, BACK - back),
+        (2., (front + back) / 2., 0.8, back - front),
     ] {
         b.block(Oak, [DIVIDER, y, z], [0.18, h, d]);
     }
-    for z in [5.12, 6.38] {
+    for z in PASSAGE {
         b.block(Bronze, [DIVIDER, 0.3, z], [0.23, 2.63, 0.04]);
     }
     for (x, w) in [(-2.5, 8.72), (BED, 4.72)] {
@@ -135,6 +183,7 @@ pub(super) fn build(b: &mut Builder, world: World) {
 }
 
 // Work in screen coordinates so bezel, rear housing and panel stay parallel.
+#[cfg(test)]
 fn display(b: &mut Builder, s: Screen) {
     let first = b.vertices.len();
     let [w, h] = s.half;
@@ -164,7 +213,8 @@ fn display(b: &mut Builder, s: Screen) {
         }
     }
 }
-fn suite(b: &mut Builder, world: World) {
+#[cfg(test)]
+fn suite(b: &mut Builder, plan: &Plan) {
     display(b, canopy());
     // Twin ceiling plates and pivoting yokes on the VESA rails.
     for x in [BED - 0.72, BED + 0.72] {
@@ -175,13 +225,7 @@ fn suite(b: &mut Builder, world: World) {
     b.rounded(Wool, [BED, -0.98, 9.06], [3.76, 0.04, 3.44], 0.017, 0.);
     b.block(Metal, [BED, -0.87, 9.42], [2.08, 0.23, 2.32]);
     b.rounded(Oak, [BED, -0.73, 9.42], [2.55, 0.17, 2.58], 0.065, 0.);
-    // Resolve the silhouettes nearest the eyes. Through the glass a
-    // coarser arc covers the same curve in a handful of pixels.
-    let bedding = if world == World::Bedroom {
-        Builder::rounded_mesh::<8>
-    } else {
-        Builder::rounded_mesh::<2>
-    };
+    let bedding = Builder::rounded_mesh::<8>;
     bedding(
         b,
         Linen,
@@ -213,7 +257,7 @@ fn suite(b: &mut Builder, world: World) {
     for y in [0.85, 0.92] {
         b.block(Bronze, [BED, y, 10.68], [2.78, 0.02, 0.058]);
     }
-    for seat in &World::Bedroom.plan().seats {
+    for seat in plan.seats.iter().filter(|s| s.part == super::BED) {
         let start = b.indices.len() as u32;
         bedding(
             b,
@@ -231,9 +275,7 @@ fn suite(b: &mut Builder, world: World) {
             0.005,
             0.,
         );
-        if world == World::Bedroom {
-            b.chairs.push(start..b.indices.len() as u32)
-        }
+        b.chairs.push(start..b.indices.len() as u32)
     }
     // The duvet rolls over the sides, with a folded linen cuff and a throw.
     bedding(b, Linen, [BED, -0.383, 8.92], [2.42, 0.25, 1.62], 0.12, 0.);
@@ -314,6 +356,7 @@ fn suite(b: &mut Builder, world: World) {
     b.block(Oak, [2.115, 0.28, 7.42], [0.078, 2.56, 1.33]);
     b.block(Metal, [2.17, 0.13, 7.88], [0.04, 0.53, 0.06]);
 }
+#[cfg(test)]
 fn books(b: &mut Builder, x: f32, y: f32, z: f32) {
     for (i, m) in [Clay, Linen, Jade].into_iter().enumerate() {
         let left = x + i as f32 * 0.012;
@@ -329,17 +372,20 @@ fn books(b: &mut Builder, x: f32, y: f32, z: f32) {
         );
     }
 }
+#[cfg(test)]
 fn vase(b: &mut Builder, x: f32, y: f32, z: f32) {
     drum(b, Clay, [x, y, z], 0.116, 0.22);
     drum(b, Clay, [x, y + 0.22, z], 0.067, 0.105);
     drum(b, Metal, [x, y + 0.325, z], 0.052, 0.002);
 }
+#[cfg(test)]
 fn art(b: &mut Builder, x: f32, y: f32, z: f32, w: f32, h: f32) {
     b.block(Bronze, [x, y, z], [0.073, h, w]);
     b.block(Linen, [x, y, z], [0.081, h - 0.06, w - 0.06]);
     b.block(Print, [x, y, z], [0.09, h - 0.21, w - 0.21]);
 }
-fn lounge_room(b: &mut Builder, world: World) {
+#[cfg(test)]
+fn lounge_room(b: &mut Builder, plan: &Plan) {
     display(b, TV);
     b.block(Oak, [-6.84, 0.65, BAY], [0.12, 3.24, 4.26]);
     b.block(Metal, [-6.755, 0.4, BAY], [0.08, 1.2, 2.1]);
@@ -360,12 +406,8 @@ fn lounge_room(b: &mut Builder, world: World) {
     books(b, -6.5, -0.49, 5.4);
     b.rounded(Wool, [-4.58, -0.977, BAY], [3.68, 0.046, 4.15], 0.021, 0.);
     b.block(Oak, [SOFA - 0.15, -0.86, BAY], [1.07, 0.19, 3.08]);
-    let cushion = if world == World::Living {
-        Builder::rounded_mesh::<6>
-    } else {
-        Builder::rounded_mesh::<2>
-    };
-    for seat in &World::Living.plan().seats {
+    let cushion = Builder::rounded_mesh::<6>;
+    for seat in plan.seats.iter().filter(|s| s.part == super::LIVING) {
         let z = seat.eye[2];
         let start = b.indices.len() as u32;
         cushion(
@@ -392,9 +434,7 @@ fn lounge_room(b: &mut Builder, world: World) {
             0.116,
             0.,
         );
-        if world == World::Living {
-            b.chairs.push(start..b.indices.len() as u32)
-        }
+        b.chairs.push(start..b.indices.len() as u32)
     }
     for side in [-1., 1.] {
         cushion(
@@ -450,6 +490,7 @@ fn lounge_room(b: &mut Builder, world: World) {
     b.block(Oak, [-1.63, 0.25, 10.77], [1.18, 2.5, 0.06]);
     b.block(Bronze, [-1.18, 0.12, 10.69], [0.044, 0.68, 0.11]);
 }
+#[cfg(test)]
 fn kitchen(b: &mut Builder) {
     for i in 0..4 {
         let x = -0.43 + i as f32 * 0.59;
@@ -480,6 +521,7 @@ fn kitchen(b: &mut Builder) {
 }
 // A shallow ceiling rosette above the coffee tables. The suspended
 // rings have a rolled outer lip and an opal diffuser underneath.
+#[cfg(test)]
 fn ceiling(b: &mut Builder) {
     let (x, z) = (-4.12, BAY);
     for (r, y, m) in [
@@ -533,6 +575,7 @@ fn ceiling(b: &mut Builder) {
     }
 }
 
+#[cfg(test)]
 fn remote(b: &mut Builder) {
     let (x, y, z) = (-4.61, -0.444, 7.21);
     b.rounded(Metal, [x, y + 0.018, z], [0.197, 0.036, 0.068], 0.016, 0.);
@@ -560,6 +603,7 @@ fn remote(b: &mut Builder) {
     });
 }
 
+#[cfg(test)]
 fn media_wall(b: &mut Builder) {
     // Fluted panels with brass reveals around the walnut center slab.
     for side in [-1., 1.] {

@@ -16,7 +16,7 @@ import {
   disposeRenderTarget2D,
   linkProgram,
 } from "./gl.ts";
-import { WORLDS } from "./mesh.ts";
+import { WORLDS } from "./worlds.ts";
 
 const UPDATE_INTERVAL_MS = 32;
 const PANO_W = 1024;
@@ -438,7 +438,7 @@ export class BackdropPipeline {
     const immersion = sky.room ? sky.room.amount : 0;
     const effectiveEnv: Environment = immersion >= 1 ? "Black" : sky.environment;
     const timeOfDay =
-      sky.room && WORLDS[sky.room.world].inPenthouse ? sky.room.time : -1;
+      sky.room && WORLDS[sky.room.world].hasDaylight ? sky.room.time : -1;
     const hasGlow = sky.glow !== null;
     const glowAmount = sky.glow ? sky.glow.amount : 0;
     const glowCx = sky.glow ? sky.glow.center[0] : 0;
