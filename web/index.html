@@ -7,15 +7,35 @@
   </head>
   <body>
     <canvas></canvas>
+    <form id="join" hidden>
+      <h1></h1>
+      <input id="name" placeholder="Name" maxlength="24" required autocomplete="nickname" />
+      <input id="password" type="password" placeholder="Password" autocomplete="off" hidden />
+      <button class="primary">Join</button>
+    </form>
+    <section id="start" hidden>
+      <form id="code">
+        <h1>Join a lobby</h1>
+        <div>
+          <input aria-label="First word" autocapitalize="off" autocomplete="off" required />
+          <i></i>
+          <input aria-label="Second word" autocapitalize="off" autocomplete="off" required />
+          <i></i>
+          <input aria-label="Third word" autocapitalize="off" autocomplete="off" required />
+          <i></i>
+          <input aria-label="Fourth word" autocapitalize="off" autocomplete="off" />
+        </div>
+        <button class="primary">Join</button>
+      </form>
+      <button id="open">Open film</button>
+      <button id="pattern">Test pattern</button>
+    </section>
     <nav>
-      <span id="start" hidden>
-        <button id="open">Open film</button>
-        <button id="pattern">Test pattern</button>
-      </span>
+      <button id="menu" hidden>Menu</button>
       <button id="enter" hidden>Enter VR</button>
       <output></output>
     </nav>
-    <input type="file" accept="video/*" hidden />
+    <input id="file" type="file" accept="video/*" hidden />
     <script type="module" src="/src/app/main.ts"></script>
   </body>
 </html>

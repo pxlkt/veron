@@ -567,6 +567,46 @@ Motion is time-based: src/ui/anim.rs has the curves from the mockup's reel,
 and src/ui/stage.rs eases every window to where the layout puts it and
 brings it in and out.
 
+## Lobbies
+
+Friends watch the theater screen together (src/lobby). The host's veron is the
+server, and nothing else is: it listens on 127.0.0.1 alone, and a Cloudflare
+quick tunnel, which `cloudflared` opens without an account, makes that
+reachable. The code friends type is the tunnel's name without its
+`.trycloudflare.com`.
+
+```
+ host                                             guests
+ the screen -> ffmpeg (H.264) -+                  +-> veron: mpv in a window
+ its sound  -> PipeWire (Opus) +-> server -> tunnel
+ room, seats, heads and hands -+   (axum)         +-> browser: web/dist
+```
+
+- **One socket each.** Text messages are JSON: who joined, the room, the seats.
+  Binary ones are pictures, sound, and where everyone's head and hands are
+  (src/lobby/wire.rs). Guests send only their seat, head and hands. The screen
+  is output only, and nothing of theirs reaches the host's apps.
+- **The film** (film.rs) is the window on the theater screen, scaled on the GPU
+  and encoded by the graphics card if it can. Resolution and frame rate are the
+  host's, and set the most bandwidth it takes for each guest: 8 Mbit/s at 1080p
+  and 60. A window that does not change is sent four times a second, and nothing
+  is encoded while nobody watches. A guest who falls behind skips to the next
+  picture that stands on its own, at most two seconds on.
+- **The sound** (sound.rs) is only that of the app on the screen.
+- **The tunnel** (tunnel.rs) has its name before the world does. Whoever asks for
+  it too early is told for a minute that there is none, so the code shows only
+  once Cloudflare's own nameservers all know it, 3 to 15 seconds in.
+- **Guests in veron** (guest.rs) get the film as a window that goes straight to
+  theater. Their room follows the host's and their seat is their own. Closing the
+  window or leaving theater leaves the lobby.
+- **Guests in a browser** get web/dist from the host, so both are always of the
+  same version. Build it with `bun run build` in web; without it no lobby opens.
+- **Everyone** is a grey Tworpian for now (avatar.rs, assets/tworpian.json, made
+  by web/scripts/tworpian.ts): a head, a body that follows it, and arms that
+  reach for the hands.
+
+Name, password and quality are in `~/.config/veron/lobby.json`.
+
 ## Integration
 
 - src/main.rs dispatches Wayland and calloop, polls input and renders.
@@ -669,6 +709,10 @@ apps_outlive_the_headset takes SteamVR and the headset away and brings them
 back, with a stand-in for both, while a client stays open.
 Set `VERON_GAMES` to a file with one `games` event of the companion's to see
 the Games tab of shell_readback with real pictures.
+
+two_verons_watch_together and a_browser_watches_along host a lobby and join it,
+the second with Chrome through web/scripts/guest.ts. Set `VERON_TUNNEL=1` to have
+them go through Cloudflare rather than stay on this computer.
 
 Set `VERON_ART_DIR` to assets/steam when running library_art to draw the
 library pictures again.

@@ -47,6 +47,50 @@ export interface ControllerMesh {
   indexCount: number;
 }
 
+/** A mesh for `model.vert`: position, normal and texture coordinate of each
+ *  vertex, and a row of colors for its skin. */
+export function createMesh(
+  gl: WebGL2RenderingContext,
+  verts: number[],
+  indices: number[],
+  skin: number[],
+): ControllerMesh {
+  const vao = gl.createVertexArray()!;
+  const vbo = gl.createBuffer()!;
+  const ibo = gl.createBuffer()!;
+  gl.bindVertexArray(vao);
+  gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(verts), gl.STATIC_DRAW);
+  gl.enableVertexAttribArray(0);
+  gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 32, 0);
+  gl.enableVertexAttribArray(1);
+  gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 32, 12);
+  gl.enableVertexAttribArray(2);
+  gl.vertexAttribPointer(2, 2, gl.FLOAT, false, 32, 24);
+  gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ibo);
+  gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint16Array(indices), gl.STATIC_DRAW);
+  gl.bindVertexArray(null);
+
+  const skinTex = gl.createTexture()!;
+  gl.bindTexture(gl.TEXTURE_2D, skinTex);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  gl.texImage2D(
+    gl.TEXTURE_2D,
+    0,
+    gl.RGBA8,
+    skin.length / 4,
+    1,
+    0,
+    gl.RGBA,
+    gl.UNSIGNED_BYTE,
+    new Uint8Array(skin),
+  );
+  gl.bindTexture(gl.TEXTURE_2D, null);
+
+  return { vao, vbo, ibo, skinTex, indexCount: indices.length };
+}
+
 export function createControllerMesh(gl: WebGL2RenderingContext): ControllerMesh {
   // Compact stylized VR controller body (handle + ring/head) in meters.
   const verts: number[] = [];
@@ -81,40 +125,7 @@ export function createControllerMesh(gl: WebGL2RenderingContext): ControllerMesh
   addBox(0, -0.025, 0.03, 0.036, 0.095, 0.042);
   addBox(0, 0.02, -0.015, 0.056, 0.034, 0.072);
 
-  const vao = gl.createVertexArray()!;
-  const vbo = gl.createBuffer()!;
-  const ibo = gl.createBuffer()!;
-  gl.bindVertexArray(vao);
-  gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
-  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(verts), gl.STATIC_DRAW);
-  gl.enableVertexAttribArray(0);
-  gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 32, 0);
-  gl.enableVertexAttribArray(1);
-  gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 32, 12);
-  gl.enableVertexAttribArray(2);
-  gl.vertexAttribPointer(2, 2, gl.FLOAT, false, 32, 24);
-  gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ibo);
-  gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint16Array(indices), gl.STATIC_DRAW);
-  gl.bindVertexArray(null);
-
-  const skinTex = gl.createTexture()!;
-  gl.bindTexture(gl.TEXTURE_2D, skinTex);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-  gl.texImage2D(
-    gl.TEXTURE_2D,
-    0,
-    gl.RGBA8,
-    1,
-    1,
-    0,
-    gl.RGBA,
-    gl.UNSIGNED_BYTE,
-    new Uint8Array([200, 205, 215, 255]),
-  );
-  gl.bindTexture(gl.TEXTURE_2D, null);
-
-  return { vao, vbo, ibo, skinTex, indexCount: indices.length };
+  return createMesh(gl, verts, indices, [200, 205, 215, 255]);
 }
 
 export function disposeControllerMesh(gl: WebGL2RenderingContext, m: ControllerMesh): void {

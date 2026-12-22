@@ -560,6 +560,10 @@ impl Server {
                     self.copy(contents);
                     continue;
                 }
+                Command::Paste(to) => {
+                    self.read_clipboard(to);
+                    continue;
+                }
                 Command::Focus(id) => {
                     for (&i, w) in &self.registry.windows {
                         w.shell.set_activated(Some(i) == id);

@@ -5,17 +5,22 @@ pkgrel=1
 pkgdesc='A desktop environment for VR'
 arch=(x86_64)
 license=(MIT Apache-2.0 ISC OFL-1.1)
-depends=(cairo curl fontconfig gcc-libs gdk-pixbuf2 glib2 glibc libpulse libxkbcommon pango
+depends=(cairo cloudflared curl ffmpeg fontconfig gcc-libs gdk-pixbuf2 glib2 glibc libpulse libxkbcommon mpv openssl pango
          pipewire pipewire-audio pipewire-pulse python python-gobject steam swh-plugins vulkan-icd-loader
          xdg-utils xorg-xwayland)
-optdepends=('mpv: capture cards in a window')
-makedepends=(clang cmake rust shaderc spirv-headers vulkan-headers)
+makedepends=(bun clang cmake rust shaderc spirv-headers vulkan-headers vulkan-swrast)
 options=(!lto !debug)
 install=veron.install
 
 build() {
   cd "$startdir/.."
-  CARGO_TARGET_DIR="$srcdir/target" cargo build --release --locked
+  export CARGO_TARGET_DIR="$srcdir/target"
+  cargo build --release --locked
+  # What a lobby's host serves to those who join in a browser.
+  cd web
+  bun install --frozen-lockfile
+  bun run sync
+  bun run build
 }
 
 package() {
@@ -27,6 +32,8 @@ package() {
   install -Dm644 -t "$share/assets/steam" assets/steam/*.png
   install -Dm644 -t "$share/services" services/{audio,capture,desktop,discord,media,microphones,notices,pictures,portal,sharing,steam,t3}.py \
     services/cinema.conf services/room.wav
+  install -dm755 "$share/web"
+  cp -r --no-preserve=ownership web/dist "$share/web/dist"
   install -Dm755 -t "$share/scripts" scripts/steam-install.py scripts/portal.py scripts/speech.py scripts/steam-launch.sh
   install -dm755 "$pkgdir/usr/lib/systemd/user"
   sed 's|@VERON@|/usr/bin/veron|' scripts/veron.service >"$pkgdir/usr/lib/systemd/user/veron.service"

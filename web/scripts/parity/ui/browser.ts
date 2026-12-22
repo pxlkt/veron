@@ -59,6 +59,10 @@ export async function browse(url: string, flags: string[] = []): Promise<Browser
       waiting.get(message.id)?.(message);
       waiting.delete(message.id);
       if (message.method === "Page.loadEventFired") loaded();
+      if (message.method === "Runtime.exceptionThrown") {
+        const { text, exception } = message.params.exceptionDetails;
+        console.error(`in the page: ${exception?.description ?? text}`);
+      }
     };
     const call = (method: string, params: object = {}) =>
       new Promise<any>((resolve, reject) => {
@@ -68,6 +72,7 @@ export async function browse(url: string, flags: string[] = []): Promise<Browser
         socket.send(JSON.stringify({ id: count, method, params }));
       });
     await call("Page.enable");
+    await call("Runtime.enable");
     const there = new Promise<void>((resolve) => (loaded = resolve));
     await call("Page.navigate", { url });
     await there;

@@ -10,6 +10,7 @@ import { type Desktop, type Router, type Sample, type Spec, touch } from "../mod
 import type { Registry } from "../registry.ts";
 import * as activity from "./activity.ts";
 import { UNIT } from "./canvas.ts";
+import * as lobby from "./lobby.ts";
 import * as now from "./now.ts";
 import { Pins } from "./pins.ts";
 import {
@@ -73,6 +74,7 @@ export type Btn =
   | { Activity: activity.Part }
   | "Cinema"
   | "Exit"
+  | { Lobby: lobby.Act }
   | { Close: number }
   /** This small window and theater's screen trade places. */
   | { Swap: number }
@@ -103,7 +105,7 @@ interface View {
 export class Shell {
   /** Hears what the interface asks for. */
   services: ((request: Request) => void) | null = null;
-  /** Theater is all there is: the taskbar has nothing else on it. */
+  /** Theater is all there is: X brings its panel up without a taskbar. */
   guest = false;
   head: Matrix | null = null;
   theater = new theater.Theater();
@@ -117,6 +119,7 @@ export class Shell {
   now = new now.State();
   activity = new activity.State();
   share = new share.State();
+  lobby = new lobby.State();
   pins = new Pins();
   /** What the panorama shows now: the desktop's or the theater's. */
   environment: Environment = ENVIRONMENTS[0]!;
@@ -213,6 +216,7 @@ export function update(r: Registry, time: number): void {
   const s = d.shell;
   look(s.view, d.layout, now_);
   theater.update(r);
+  s.lobby.update(now_);
   share.update(r);
   const open = [...r.windows.values()].map((w): [number, string] => [w.id, chrome.label(w)[0]]);
   open.sort((a, b) => a[0] - b[0]);
@@ -223,6 +227,8 @@ export function update(r: Registry, time: number): void {
     0,
     ...PANELS.filter((p) => p !== "Activity").map((p) => s.progress(now_, p)),
   );
+  // Without a taskbar, the menu is whatever is open.
+  if (s.guest && s.open === null) s.theater.menu = false;
   // The taskbar steps away in theater until X calls it back, and carries the
   // theater button while there.
   const inTheater = s.theater.active();
@@ -255,7 +261,11 @@ export function surfaces(r: Registry): Spec[] {
   const d = r.desktop;
   const s = d.shell;
   const out: Spec[] = [];
-  if (s.bar.show.value(d.now) > 0) out.push(taskbar.draw(r), ...now.draw(d));
+  if (s.bar.show.value(d.now) > 0) {
+    if (!s.guest) out.push(taskbar.draw(r));
+    // The film in a lobby is its host's to play.
+    if (!s.lobby.guest() || !s.guest) out.push(...now.draw(d));
+  }
   for (const [p, draw] of [
     ["Theater", (a) => theater.draw(r, a)],
     ["Share", (a) => share.draw(r, a)],
@@ -312,6 +322,9 @@ export function click(r: Registry, b: Btn): void {
       r.command({ Focus: ids[0]! });
     } else for (const id of ids) r.minimize(id, true);
   } else if ("Answer" in b) theater.answer(r, ...b.Answer);
+  else if ("Lobby" in b) s.send({ lobby: b.Lobby === "Leave" ? "leave" : "join" });
+  // The host has the seats, and says whether this one is free.
+  else if ("Seat" in b && s.lobby.guest()) s.send({ lobby: { seat: b.Seat } });
   else if ("Tab" in b || "Scene" in b || "TimeOfDay" in b || "Seat" in b || "Size" in b)
     s.theater.click(now, b, head);
   else if ("Media" in b) s.send({ media: { id: b.Media[0], action: b.Media[1] } });
@@ -409,6 +422,7 @@ export function shortcuts(router: Router, r: Registry, sample: Sample): void {
     if (left) d.cues.push(["press", 0, left]);
     s.theater.menu = !s.theater.menu;
     if (!s.theater.menu) s.show(now, null);
+    else if (s.guest) s.show(now, "Theater");
   }
 }
 /** Pointer input on shell surfaces. `clients` is how far each laser goes

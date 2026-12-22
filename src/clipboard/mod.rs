@@ -13,8 +13,15 @@ use smithay::wayland::selection::{
         request_data_device_client_selection, set_data_device_selection,
     },
 };
-use std::{collections::BTreeMap, io::Write, os::fd::OwnedFd, sync::Arc};
+use std::{
+    collections::BTreeMap,
+    io::{Read, Write},
+    os::fd::OwnedFd,
+    sync::Arc,
+};
 
+/// The most text veron itself takes from the clipboard.
+const PASTED: u64 = 4096;
 /// Something veron copied itself, by format.
 pub type Contents = BTreeMap<String, Arc<[u8]>>;
 /// Who holds a selection that no Wayland client owns.
@@ -168,6 +175,22 @@ impl Server {
         let formats: Vec<String> = contents.keys().cloned().collect();
         self.hold(formats.clone(), Origin::Own(contents.into()));
         self.offer_host(formats)
+    }
+    /// Send on what text the clipboard has, once whoever copied it has written
+    /// it. Nothing comes if it has none.
+    pub fn read_clipboard(&mut self, to: std::sync::mpsc::Sender<String>) {
+        let Ok((from, write)) = std::io::pipe() else {
+            return;
+        };
+        self.serve("text/plain;charset=utf-8".into(), write.into());
+        std::thread::spawn(move || {
+            let mut bytes = vec![];
+            // More than this is no line of text.
+            let read = from.take(PASTED).read_to_end(&mut bytes);
+            if read.is_ok_and(|n| n > 0) {
+                let _ = to.send(String::from_utf8_lossy(&bytes).into_owned());
+            }
+        });
     }
     fn tell_x11(&mut self) {
         let Some(wm) = &mut self.wm else { return };

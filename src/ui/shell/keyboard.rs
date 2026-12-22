@@ -11,8 +11,8 @@ pub const SPACE: u16 = 57;
 pub const ENTER: u16 = 28;
 pub const SHIFT: u16 = 42;
 pub const CTRL: u16 = 29;
-const LEFT: u16 = 105;
-const RIGHT: u16 = 106;
+pub const LEFT: u16 = 105;
+pub const RIGHT: u16 = 106;
 const WIDTH: f32 = 660.;
 const HEIGHT: f32 = 272.;
 const KEY: [f32; 2] = [45.9, 42.];
@@ -276,8 +276,16 @@ pub fn type_key(r: &mut Registry, b: Btn) {
     r.desktop.shell.keyboard.shift = false;
     tap(r, key, shift.then_some(SHIFT))
 }
-/// Type a character of text, if the layout has a key for it.
+/// Type a character of text, if the layout has a key for it, or into the
+/// lobby's menu while that asks for something.
 pub fn type_char(r: &mut Registry, ch: char) {
+    let lobby = &mut r.desktop.shell.multiplayer;
+    if lobby.field.is_some() {
+        return match ch {
+            ' ' => lobby.key(Btn::Code(SPACE)),
+            _ => lobby.key(Btn::Key(ch)),
+        };
+    }
     let key = if ch == ' ' {
         Some((SPACE, false))
     } else {

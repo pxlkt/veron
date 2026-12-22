@@ -58,6 +58,8 @@ pub enum Command {
     Respond(Id, Mode, bool),
     /// veron puts this on the clipboard, for its windows and the host.
     Copy(crate::clipboard::Contents),
+    /// veron wants the text on the clipboard.
+    Paste(std::sync::mpsc::Sender<String>),
 }
 pub struct Layer {
     pub surface: WlSurface,

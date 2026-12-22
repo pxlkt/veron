@@ -18,6 +18,12 @@ function page([w, h]: Pair) {
     at,
     point: (clientX: number, clientY: number) => send(canvas, "pointermove", { clientX, clientY }),
     key: (type: string, code: string) => send(all, type, { code }),
+    drag: (from: Pair, to: Pair) => {
+      const at = ([clientX, clientY]: Pair) => ({ clientX, clientY, button: 0 });
+      send(canvas, "pointerdown", at(from));
+      send(canvas, "pointermove", at(to));
+      send(all, "pointerup", at(to));
+    },
   };
 }
 const ahead = (m: Matrix) => Pose(m).axis(2).map((v) => -v);
@@ -34,12 +40,37 @@ test("a ray goes through its place on the page", () => {
 });
 test("keys turn the head while they are held", () => {
   const { at, key } = page([1600, 800]);
-  key("keydown", "KeyD");
+  key("keydown", "ArrowRight");
   at.read(0, 0.1);
-  key("keyup", "KeyD");
+  key("keyup", "ArrowRight");
   const [x] = ahead(at.read(0, 0.1).head!);
   expect(x).toBeGreaterThan(0.1);
   expect(ahead(at.read(0, 1).head!)[0]).toBe(x!);
+});
+test("they walk the way they look, and sit down again", () => {
+  const { at, key } = page([1600, 800]);
+  key("keydown", "ArrowRight");
+  at.read(0, Math.PI / 2 / 1.6);
+  key("keyup", "ArrowRight");
+  key("keydown", "KeyW");
+  expect(Pose(at.read(0, 1).head!).origin()).toEqual(CENTER);
+  at.walks = true;
+  const [x, y, z] = Pose(at.read(0, 1).head!).origin();
+  expect(x).toBeCloseTo(CENTER[0] + 2);
+  expect(y).toBeCloseTo(CENTER[1]);
+  expect(z).toBeCloseTo(CENTER[2]);
+  at.sit();
+  expect(Pose(at.read(0, 0).head!).origin()).toEqual(CENTER);
+});
+test("a drag turns the head, and a press does not", () => {
+  const { at, drag } = page([1600, 800]);
+  drag([800, 400], [802, 400]);
+  expect(at.dragged).toBe(false);
+  expect(ahead(at.read(0, 0).head!)[0]).toBeCloseTo(0);
+  // The picture goes along to the right, so they look left.
+  drag([800, 400], [1000, 400]);
+  expect(at.dragged).toBe(true);
+  expect(ahead(at.read(0, 0).head!)[0]).toBeLessThan(-0.1);
 });
 test("controllers come as hands", async () => {
   const pose = (x: number) => ({

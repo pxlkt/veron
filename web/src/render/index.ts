@@ -38,6 +38,7 @@ import {
 } from "./math.ts";
 import { type MeshLoader, RoomCache } from "./mesh.ts";
 import { RoomRenderer } from "./room-pass.ts";
+import { everyPart, skin } from "./people.ts";
 import { SurfaceManager } from "./surfaces.ts";
 import {
   type ControllerMesh,
@@ -45,6 +46,7 @@ import {
   type XrEyeView,
   XrSessionManager,
   createControllerMesh,
+  createMesh,
   disposeControllerMesh,
 } from "./xr.ts";
 
@@ -214,6 +216,7 @@ export function createRenderer(canvas: HTMLCanvasElement): VeronRenderer {
   const backdrop = new BackdropPipeline(gl, emptyVao, caps);
   const surfaces = new SurfaceManager(gl, emptyVao);
   const controllerMesh: ControllerMesh = createControllerMesh(gl);
+  const peopleMeshes = everyPart.map((p) => createMesh(gl, p.vertices, p.indices, skin));
 
   let pageWidth = Math.max(1, canvas.width || 1280);
   let pageHeight = Math.max(1, canvas.height || 720);
@@ -314,6 +317,34 @@ export function createRenderer(canvas: HTMLCanvasElement): VeronRenderer {
     gl.uniform4f(sheetU.look, 0, 0, 0, 0);
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, SHEET_STRIP_VERTS);
     gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+  }
+
+  function beginModels(): void {
+    gl.enable(gl.DEPTH_TEST);
+    gl.depthMask(true);
+    gl.disable(gl.BLEND);
+    gl.disable(gl.CULL_FACE);
+    gl.useProgram(modelProg);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.uniform1i(modelU.skin, 0);
+  }
+
+  function drawModel(
+    mesh: ControllerMesh,
+    viewPose: Matrix,
+    fov: Fov,
+    pose: Matrix,
+    brightness: number,
+  ): void {
+    const shade = PROP_FLOOR + (1 - PROP_FLOOR) * Math.max(0, Math.min(1, brightness));
+    clipMatrix(viewPose, fov, pose, reversedZ, scratchClip, scratchSeen);
+    scratchView.set(scratchSeen);
+    scratchView[3] = scratchView[7] = scratchView[11] = shade;
+    gl.bindTexture(gl.TEXTURE_2D, mesh.skinTex);
+    gl.bindVertexArray(mesh.vao);
+    gl.uniform4fv(modelU.clip, scratchClip);
+    gl.uniform4fv(modelU.view, scratchView);
+    gl.drawElements(gl.TRIANGLES, mesh.indexCount, gl.UNSIGNED_SHORT, 0);
   }
 
   function drawAvatars(viewPose: Matrix, fov: Fov): void {
@@ -465,7 +496,17 @@ export function createRenderer(canvas: HTMLCanvasElement): VeronRenderer {
       gl.bindVertexArray(null);
     }
 
-    // 4. Optional VRM avatars in the three.js scene (stand in the room with depth).
+    // 4. Everyone else in the lobby, and optional VRM avatars in the three.js
+    // scene (both stand in the room with depth).
+    if (frame.people?.length) {
+      beginModels();
+      for (const parts of frame.people) {
+        for (let i = 0; i < parts.length; i++) {
+          drawModel(peopleMeshes[i]!, viewPose, fov, parts[i]!, sky.shade);
+        }
+      }
+      gl.bindVertexArray(null);
+    }
     drawAvatars(viewPose, fov);
 
     // 5. Desktop layer over the room: zero 2nd depth clear via depthRange [0.5, 1.0]!
@@ -517,25 +558,9 @@ export function createRenderer(canvas: HTMLCanvasElement): VeronRenderer {
 
       // 6. Tracked XR controllers.
       if (controllers && controllerCount > 0) {
-        const shade = PROP_FLOOR + (1 - PROP_FLOOR) * Math.max(0, Math.min(1, sky.shade));
-        gl.enable(gl.DEPTH_TEST);
-        gl.depthMask(true);
-        gl.disable(gl.BLEND);
-        gl.disable(gl.CULL_FACE);
-        gl.useProgram(modelProg);
-        gl.activeTexture(gl.TEXTURE0);
-        gl.bindTexture(gl.TEXTURE_2D, controllerMesh.skinTex);
-        gl.uniform1i(modelU.skin, 0);
-        gl.bindVertexArray(controllerMesh.vao);
+        beginModels();
         for (let i = 0; i < controllerCount; i++) {
-          const pose = controllers[i]!.pose;
-          clipMatrix(viewPose, fov, pose, reversedZ, scratchClip, scratchSeen);
-          scratchView[0] = scratchSeen[0]!; scratchView[1] = scratchSeen[1]!; scratchView[2] = scratchSeen[2]!; scratchView[3] = shade;
-          scratchView[4] = scratchSeen[4]!; scratchView[5] = scratchSeen[5]!; scratchView[6] = scratchSeen[6]!; scratchView[7] = shade;
-          scratchView[8] = scratchSeen[8]!; scratchView[9] = scratchSeen[9]!; scratchView[10] = scratchSeen[10]!; scratchView[11] = shade;
-          gl.uniform4fv(modelU.clip, scratchClip);
-          gl.uniform4fv(modelU.view, scratchView);
-          gl.drawElements(gl.TRIANGLES, controllerMesh.indexCount, gl.UNSIGNED_SHORT, 0);
+          drawModel(controllerMesh, viewPose, fov, controllers[i]!.pose, sky.shade);
         }
         gl.bindVertexArray(null);
       }
@@ -845,6 +870,7 @@ export function createRenderer(canvas: HTMLCanvasElement): VeronRenderer {
       backdrop.dispose();
       surfaces.dispose();
       disposeControllerMesh(gl, controllerMesh);
+      for (const mesh of peopleMeshes) disposeControllerMesh(gl, mesh);
       if (pageTarget) disposeEyeTarget(gl, pageTarget);
       if (stereoTarget) disposeEyeTarget(gl, stereoTarget);
       gl.deleteProgram(eyeProg);

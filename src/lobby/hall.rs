@@ -1,0 +1,374 @@
+//! Who is in a lobby and what it shows. The compositor's thread, the encoders
+//! and every guest's connection share one, and none holds it for long.
+use super::wire::{self, Body, HOST, Kind, Player, Refusal, Room, ToGuest};
+use crate::environment::World;
+use std::{
+    sync::{
+        Arc, Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    },
+    time::Instant,
+};
+use tokio::sync::{broadcast, watch};
+
+/// The host and everyone else.
+pub const MOST: usize = 12;
+/// A guest who falls this many messages behind skips to the next picture that
+/// stands on its own. Pictures and sounds together, it is about two seconds.
+const BACKLOG: usize = 256;
+
+/// A message with pictures or sound, for every guest alike.
+#[derive(Clone)]
+pub struct Media {
+    /// Nothing that came before it is needed to show it.
+    pub fresh: bool,
+    /// Follows from the picture before it.
+    pub picture: bool,
+    pub bytes: bytes::Bytes,
+}
+struct State {
+    room: Room,
+    players: Vec<Player>,
+    bodies: Vec<(u16, Body)>,
+    next: u16,
+    /// Which film is on. One that is over may still have a picture on its way.
+    film: u64,
+    /// Why guests see or hear nothing, if something is wrong.
+    trouble: Option<String>,
+    /// What a guest who comes now needs to show the next picture: how they
+    /// are encoded, and those since the last that stands on its own.
+    config: Option<Media>,
+    recent: Vec<Media>,
+}
+pub struct Hall {
+    state: Mutex<State>,
+    password: String,
+    /// Told whenever `room` or `players` is another.
+    changed: watch::Sender<()>,
+    media: broadcast::Sender<Media>,
+    guests: AtomicUsize,
+    closed: AtomicBool,
+    epoch: Instant,
+}
+/// A seat nobody has, as near to `wanted` as there is.
+fn free(world: Option<World>, taken: &[Player], wanted: usize) -> usize {
+    let Some(world) = world else { return wanted };
+    let seats = &world.plan().seats;
+    let place = |seat: usize| {
+        let m = world.seat_frame(seat);
+        [m[0][3], m[1][3], m[2][3]]
+    };
+    let to = place(wanted.min(seats.len() - 1));
+    let far = |seat: usize| {
+        let at = place(seat);
+        (0..3).map(|i| (at[i] - to[i]).powi(2)).sum::<f32>()
+    };
+    (0..seats.len())
+        .filter(|seat| taken.iter().all(|p| p.seat != *seat))
+        .min_by(|a, b| far(*a).total_cmp(&far(*b)))
+        // More people than seats share the last.
+        .unwrap_or(seats.len() - 1)
+}
+impl Hall {
+    pub fn new(name: &str, password: &str, room: Room, seat: usize) -> Arc<Self> {
+        let host = Player {
+            id: HOST,
+            name: wire::name(name),
+            seat,
+        };
+        Arc::new(Self {
+            state: Mutex::new(State {
+                room,
+                players: vec![host],
+                bodies: vec![],
+                next: HOST + 1,
+                film: 0,
+                trouble: None,
+                config: None,
+                recent: vec![],
+            }),
+            password: password.into(),
+            changed: watch::channel(()).0,
+            media: broadcast::channel(BACKLOG).0,
+            guests: AtomicUsize::new(0),
+            closed: AtomicBool::new(false),
+            epoch: Instant::now(),
+        })
+    }
+    fn state(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+    /// The host's clock, which pictures and sound are stamped with.
+    pub fn stamp(&self) -> u64 {
+        self.epoch.elapsed().as_micros() as u64
+    }
+    /// It is over, for everyone in it.
+    pub fn close(&self) {
+        self.closed.store(true, Ordering::Release);
+        self.changed.send_replace(());
+    }
+    pub fn closed(&self) -> bool {
+        self.closed.load(Ordering::Acquire)
+    }
+    pub fn locked(&self) -> bool {
+        !self.password.is_empty()
+    }
+    /// Whether anyone is there to show anything to.
+    pub fn watched(&self) -> bool {
+        self.guests.load(Ordering::Relaxed) > 0
+    }
+    pub fn host(&self) -> String {
+        self.state().players[0].name.clone()
+    }
+    pub fn players(&self) -> Vec<Player> {
+        self.state().players.clone()
+    }
+    /// What everyone is told when any of it changes.
+    pub fn lobby(&self) -> ToGuest {
+        let state = self.state();
+        ToGuest::Lobby {
+            room: state.room,
+            players: state.players.clone(),
+        }
+    }
+    pub fn changes(&self) -> watch::Receiver<()> {
+        self.changed.subscribe()
+    }
+    /// The host has the room like this, and sits here.
+    pub fn arrange(&self, room: Room, seat: usize) {
+        let mut state = self.state();
+        if state.room == room && state.players[0].seat == seat {
+            return;
+        }
+        let moved = state.room.world != room.world;
+        state.room = room;
+        state.players[0].seat = seat;
+        // Whoever sat where the host sits now moves over, and everyone finds
+        // a seat in another room.
+        for i in 1..state.players.len() {
+            let Player { seat: theirs, .. } = state.players[i];
+            if moved || theirs == seat {
+                let near = room
+                    .world
+                    .filter(|_| moved)
+                    .map_or(theirs, |w| w.plan().home);
+                let (before, after) = state.players.split_at(i);
+                let others = if moved {
+                    before.to_vec()
+                } else {
+                    [before, &after[1..]].concat()
+                };
+                state.players[i].seat = free(room.world, &others, near)
+            }
+        }
+        drop(state);
+        self.changed.send_replace(());
+    }
+    pub fn join(&self, name: &str, password: &str) -> Result<u16, Refusal> {
+        if !same(password.as_bytes(), self.password.as_bytes()) {
+            return Err(Refusal::Password);
+        }
+        let mut state = self.state();
+        if state.players.len() >= MOST {
+            return Err(Refusal::Full);
+        }
+        let id = state.next;
+        state.next = state.next.checked_add(1).unwrap_or(HOST + 1);
+        let world = state.room.world;
+        let seat = free(world, &state.players, world.map_or(0, |w| w.plan().home));
+        let name = wire::name(name);
+        state.players.push(Player { id, name, seat });
+        self.guests.fetch_add(1, Ordering::Relaxed);
+        drop(state);
+        self.changed.send_replace(());
+        Ok(id)
+    }
+    pub fn leave(&self, id: u16) {
+        let mut state = self.state();
+        state.players.retain(|p| p.id != id);
+        state.bodies.retain(|b| b.0 != id);
+        self.guests.fetch_sub(1, Ordering::Relaxed);
+        drop(state);
+        self.changed.send_replace(());
+    }
+    /// They take a seat, if it is there and nobody has it.
+    pub fn sit(&self, id: u16, seat: usize) {
+        let mut state = self.state();
+        let Some(world) = state.room.world else {
+            return;
+        };
+        let taken = state.players.iter().any(|p| p.seat == seat);
+        if taken || seat >= world.plan().seats.len() {
+            return;
+        }
+        if let Some(player) = state.players.iter_mut().find(|p| p.id == id) {
+            player.seat = seat
+        }
+        drop(state);
+        self.changed.send_replace(());
+    }
+    pub fn stand(&self, id: u16, body: Body) {
+        let mut state = self.state();
+        match state.bodies.iter_mut().find(|b| b.0 == id) {
+            Some(known) => known.1 = body,
+            None => state.bodies.push((id, body)),
+        }
+    }
+    /// Where everyone but this one is.
+    pub fn others(&self, id: u16) -> Vec<(u16, Body)> {
+        let state = self.state();
+        state.bodies.iter().filter(|b| b.0 != id).copied().collect()
+    }
+    /// The same, as one message.
+    pub fn bodies(&self, id: u16) -> Vec<u8> {
+        let mut out = vec![Kind::Bodies as u8];
+        for (id, body) in self.others(id) {
+            out.extend(id.to_le_bytes());
+            body.write(&mut out)
+        }
+        out
+    }
+    /// What shows the picture there is now, and all that comes after it.
+    pub fn watch(&self) -> (Vec<Media>, broadcast::Receiver<Media>) {
+        let state = self.state();
+        let catch_up = state.config.iter().chain(&state.recent).cloned();
+        (catch_up.collect(), self.media.subscribe())
+    }
+    /// Another film begins. Only what comes with its number is shown.
+    pub fn film(&self) -> u64 {
+        let mut state = self.state();
+        state.film += 1;
+        state.recent.clear();
+        state.config = None;
+        state.trouble = None;
+        state.film
+    }
+    pub fn fail(&self, why: String) {
+        eprintln!("lobby: {why}");
+        self.state().trouble = Some(why)
+    }
+    pub fn trouble(&self) -> Option<String> {
+        self.state().trouble.clone()
+    }
+    pub fn configure(&self, film: u64, size: [u32; 2], config: &[u8]) {
+        let mut bytes = vec![Kind::Config as u8];
+        bytes.extend(size.into_iter().flat_map(|v| (v as u16).to_le_bytes()));
+        bytes.extend(config);
+        let config = Media {
+            fresh: true,
+            picture: false,
+            bytes: bytes.into(),
+        };
+        let mut state = self.state();
+        if film != state.film {
+            return;
+        }
+        state.recent.clear();
+        state.config = Some(config.clone());
+        let _ = self.media.send(config);
+    }
+    pub fn show(&self, film: u64, key: bool, stamp: u64, data: &[u8]) {
+        let media = Media {
+            fresh: key,
+            picture: true,
+            bytes: wire::picture(key, stamp, data).into(),
+        };
+        let mut state = self.state();
+        if film != state.film {
+            return;
+        }
+        if key {
+            state.recent.clear()
+        }
+        if key || !state.recent.is_empty() {
+            state.recent.push(media.clone())
+        }
+        let _ = self.media.send(media);
+    }
+    pub fn sound(&self, stamp: u64, data: &[u8]) {
+        let _ = self.media.send(Media {
+            fresh: true,
+            picture: false,
+            bytes: wire::sound(stamp, data).into(),
+        });
+    }
+}
+/// Whether two are the same, in a time that does not say where they differ.
+fn same(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).fold(0, |all, (a, b)| all | (a ^ b)) == 0
+}
+#[cfg(test)]
+pub mod tests {
+    use super::*;
+    use crate::environment::Environment;
+    pub fn room(world: Option<World>) -> Room {
+        Room {
+            world,
+            environment: Environment::Black,
+            time: 1.,
+            lights: false,
+            glow: true,
+            curve: false,
+            size: 0,
+        }
+    }
+    #[test]
+    fn everyone_has_a_seat_of_their_own() {
+        let home = World::Cinema.plan().home;
+        let hall = Hall::new("Pxl", "", room(Some(World::Cinema)), home);
+        let ids: Vec<_> = (0..4).map(|_| hall.join("a", "").unwrap()).collect();
+        let seats = |hall: &Hall| hall.players().iter().map(|p| p.seat).collect::<Vec<_>>();
+        let apart = |seats: &[usize]| {
+            let mut seats = seats.to_vec();
+            seats.sort();
+            seats.windows(2).all(|v| v[0] != v[1])
+        };
+        assert!(apart(&seats(&hall)), "{:?}", seats(&hall));
+        // A seat someone has is not taken, nor one that is not there.
+        let before = seats(&hall);
+        hall.sit(ids[0], before[2]);
+        hall.sit(ids[0], 999);
+        assert_eq!(seats(&hall), before);
+        // The host takes theirs all the same, and they move over.
+        hall.arrange(room(Some(World::Cinema)), before[1]);
+        assert_eq!(seats(&hall)[0], before[1]);
+        assert!(apart(&seats(&hall)));
+        // Another room has other seats.
+        let deck = World::Deck;
+        hall.arrange(room(Some(deck)), deck.plan().home);
+        let there = seats(&hall);
+        assert!(there.iter().all(|s| *s < deck.plan().seats.len()));
+        hall.leave(ids[1]);
+        assert_eq!(hall.players().len(), 4)
+    }
+    #[test]
+    fn the_password_is_asked_and_the_room_fills() {
+        let hall = Hall::new("Pxl", "paws", room(None), 0);
+        assert_eq!(hall.join("a", ""), Err(Refusal::Password));
+        assert_eq!(hall.join("a", "pawz"), Err(Refusal::Password));
+        assert!(!hall.watched());
+        for _ in 1..MOST {
+            hall.join("a", "paws").unwrap();
+        }
+        assert!(hall.watched());
+        assert_eq!(hall.join("a", "paws"), Err(Refusal::Full))
+    }
+    #[test]
+    fn who_comes_late_starts_at_a_whole_picture() {
+        let hall = Hall::new("Pxl", "", room(None), 0);
+        let film = hall.film();
+        hall.configure(film, [2, 2], &[9]);
+        for (i, key) in [true, false, true, false, false].into_iter().enumerate() {
+            hall.show(film, key, i as u64, &[i as u8])
+        }
+        let (seen, mut next) = hall.watch();
+        let last = |m: &Media| *m.bytes.last().unwrap();
+        assert_eq!(seen.iter().map(last).collect::<Vec<_>>(), [9, 2, 3, 4]);
+        hall.sound(7, &[5]);
+        assert_eq!(last(&next.try_recv().unwrap()), 5);
+        // The one before it has nothing more to show.
+        hall.film();
+        hall.show(film, true, 8, &[6]);
+        assert!(hall.watch().0.is_empty())
+    }
+}

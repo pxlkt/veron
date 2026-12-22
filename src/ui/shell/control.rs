@@ -1,17 +1,18 @@
 //! Control panel, opened from the clock. Its first page has what is used in
-//! passing: Recenter, Passthrough, Do not disturb and quitting veron, which
-//! takes two presses, since every app in it goes along. The desktop's
+//! passing: Recenter, Passthrough, Do not disturb, watching together and
+//! quitting veron, which takes two presses, since every app in it goes along. The desktop's
 //! environment, capture cards, the apps that show what goes on in them below the
 //! taskbar and how dictation writes have a page each. Theater reuses the tiles.
 use super::{services::Access, *};
 const WIDTH: f32 = 330.;
-const HEIGHT: f32 = 410.;
+const HEIGHT: f32 = 468.;
 /// Room round what is on it.
 const EDGE: f32 = 14.;
 const TILT: f32 = 12.;
 /// It stands above the clock, right of the taskbar's middle.
 const RIGHT: f32 = 0.24;
-pub const TILE: [f32; 2] = [145., 82.];
+/// How tall the tiles are.
+const TILE: f32 = 82.;
 const TILE_RADIUS: f32 = 16.;
 const DARKEST: i32 = 9;
 const STEP: f32 = 0.1;
@@ -129,11 +130,18 @@ fn home(c: &mut Canvas, d: &Desktop) {
         [one] => one.name.clone(),
         all => format!("{} connected", all.len()),
     };
-    for (i, (glyph, note, page)) in [
-        (Glyph::Landscape, d.environment.name(), Page::Environment),
-        (Glyph::Hdmi, &*cards, Page::Captures),
-        (Glyph::Widgets, "Discord and T3 Code", Page::Apps),
-        (Glyph::Mic, "Smileys and capitals", Page::Dictation),
+    let page = |page: Page| (page.title(), Btn::Settings(page));
+    let together = ("Multiplayer", Btn::Open(Panel::Lobby));
+    for (i, (glyph, note, (title, b))) in [
+        (Glyph::Group, s.multiplayer.note(), together),
+        (
+            Glyph::Landscape,
+            d.environment.name(),
+            page(Page::Environment),
+        ),
+        (Glyph::Hdmi, &*cards, page(Page::Captures)),
+        (Glyph::Widgets, "Discord and T3 Code", page(Page::Apps)),
+        (Glyph::Mic, "Smileys and capitals", page(Page::Dictation)),
     ]
     .into_iter()
     .enumerate()
@@ -142,15 +150,10 @@ fn home(c: &mut Canvas, d: &Desktop) {
         let [x, y, w, h] = r;
         c.fill(r, TILE_RADIUS, HI);
         c.glyph(glyph, [x + 10., y, 32., h], 24., Ink::Bright);
-        c.line(
-            [x + 54., y + 8., 190., 20.],
-            page.title(),
-            13.5,
-            Ink::Bright,
-        );
+        c.line([x + 54., y + 8., 190., 20.], title, 13.5, Ink::Bright);
         c.line([x + 54., y + 27., 190., 16.], note, 11., Ink::Dim);
         c.glyph(Glyph::Right, [x + w - 34., y, 24., h], 22., Ink::Dim);
-        c.hit(r, TILE_RADIUS, Btn::Settings(page))
+        c.hit(r, TILE_RADIUS, b)
     }
     let quit = [EDGE, HEIGHT - EDGE - 40., WIDTH - 2. * EDGE, 40.];
     if s.control.asking(d.now) {
@@ -300,16 +303,27 @@ fn setting(c: &mut Canvas, i: usize, label: &str, note: &str, control: Control, 
         Control::None => {}
     }
 }
-/// A tile with a title, a value line and, for toggles, a switch at `on`.
-pub fn tile(c: &mut Canvas, [x, y]: [f32; 2], label: &str, value: &str, on: Option<f32>, b: Btn) {
-    let r = [x, y, TILE[0], TILE[1]];
+/// A tile `width` wide with a title, a value line and a switch at `on`.
+pub fn tile(
+    c: &mut Canvas,
+    [x, y]: [f32; 2],
+    width: f32,
+    label: &str,
+    value: &str,
+    on: f32,
+    b: Btn,
+) {
+    let r = [x, y, width, TILE];
     c.fill(r, TILE_RADIUS, HI);
-    if let Some(on) = on {
-        c.fill(r, TILE_RADIUS, [1., 1., 1., (ON[3] - HI[3]) * on as f64]);
-        c.switch(x + TILE[0] - 41., y + 11., on)
-    }
-    c.line([x + 12., y + 34., 129., 21.], label, 13., Ink::Bright);
-    c.line([x + 12., y + 54., 129., 18.], value, 11., Ink::Dim);
+    c.fill(r, TILE_RADIUS, [1., 1., 1., (ON[3] - HI[3]) * on as f64]);
+    c.switch(x + width - 41., y + 11., on);
+    c.line(
+        [x + 12., y + 34., width - 16., 21.],
+        label,
+        13.,
+        Ink::Bright,
+    );
+    c.line([x + 12., y + 54., width - 16., 18.], value, 11., Ink::Dim);
     c.hit(r, TILE_RADIUS, b)
 }
 /// A tile `width` wide that steps a value with chevrons at its ends.
@@ -321,7 +335,7 @@ pub fn step(
     value: &str,
     b: fn(i32) -> Btn,
 ) {
-    c.fill([x, y, width, TILE[1]], TILE_RADIUS, HI);
+    c.fill([x, y, width, TILE], TILE_RADIUS, HI);
     c.line([x + 12., y + 9., width - 24., 24.], label, 13., Ink::Bright);
     c.button([x + 7., y + 40., 34., 34.], Glyph::Left, b(-1));
     c.text([x + 42., y + 40., width - 84., 34.], value, 13.);

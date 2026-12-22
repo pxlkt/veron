@@ -101,6 +101,7 @@ export class BackdropPipeline {
   private videoFrameHandle = 0;
   private lastVideoTime = -1;
   private lastCanvasEl: HTMLCanvasElement | null = null;
+  private lastFrame: VideoFrame | null = null;
   private canvasAlwaysUpload = true;
 
   // 2-pass swatch (16x12 intermediate -> 32x18 RGBA8).
@@ -278,6 +279,7 @@ export class BackdropPipeline {
     if (!pic) {
       this.detachVideoCallback();
       this.lastCanvasEl = null;
+      this.lastFrame = null;
       this.hasScreenPicture = false;
       if (this.filmHasContent) {
         gl.bindFramebuffer(gl.FRAMEBUFFER, this.filmRt.fbo);
@@ -292,7 +294,16 @@ export class BackdropPipeline {
     }
 
     let uploaded = false;
-    if (typeof HTMLVideoElement !== "undefined" && pic instanceof HTMLVideoElement) {
+    if (typeof VideoFrame !== "undefined" && pic instanceof VideoFrame) {
+      this.detachVideoCallback();
+      this.lastCanvasEl = null;
+      if (pic !== this.lastFrame && pic.displayWidth > 0) {
+        this.uploadImageSource(pic, pic.displayWidth, pic.displayHeight, false);
+        uploaded = true;
+      }
+      this.lastFrame = pic;
+      this.hasScreenPicture = true;
+    } else if (typeof HTMLVideoElement !== "undefined" && pic instanceof HTMLVideoElement) {
       this.lastCanvasEl = null;
       this.watchVideo(pic);
       const w = pic.videoWidth;
@@ -365,7 +376,7 @@ export class BackdropPipeline {
   }
 
   private uploadImageSource(
-    source: HTMLVideoElement | HTMLCanvasElement,
+    source: HTMLVideoElement | HTMLCanvasElement | VideoFrame,
     width: number,
     height: number,
     premultiply: boolean,

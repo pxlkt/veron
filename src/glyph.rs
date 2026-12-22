@@ -34,6 +34,7 @@ glyphs! {
     Eye "material/visibility",
     Forward10 "material/forward_10",
     Gamepad "material/stadia_controller",
+    Group "material/group",
     HangUp "material/call_end",
     Headset "material/headset_mic",
     HeadsetOff "material/headset_off",

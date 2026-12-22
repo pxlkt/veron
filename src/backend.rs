@@ -4,10 +4,14 @@
 use crate::{
     capture::Image,
     environment::{Clock, Film, Hall, Lighting, Room, Sky, World},
+    lobby,
     registry::{Id, Registry},
-    scene::{Beam, Quad, Scene, cast},
+    scene::{Beam, Prop, Quad, Scene, cast},
     share::{Stream, Told},
-    ui::{Backdrop, Renderer, Surface, isolate, shell::share::What},
+    ui::{
+        Backdrop, Renderer, Surface, isolate,
+        shell::{self, share::What},
+    },
     vr::headset::Headset,
     vulkan::{Gpu, Texture},
 };
@@ -71,6 +75,10 @@ pub struct Backend {
     /// The windows other apps are shown, by the number of their request,
     /// and which picture of the window they had last.
     streams: BTreeMap<u32, (Arc<Mutex<Stream>>, u64)>,
+    /// What the lobby is shown, and which picture of the screen it had last.
+    lobby: Option<(lobby::film::Film, Arc<lobby::hall::Hall>, (Id, u64))>,
+    /// What everyone in it looks like, once anyone is seen.
+    looks: Option<lobby::avatar::Meshes>,
 }
 impl Backend {
     #[cfg(test)]
@@ -103,6 +111,8 @@ impl Backend {
             last_sky: None,
             spoiled: vec![],
             streams: Default::default(),
+            lobby: None,
+            looks: None,
             gpu,
         })
     }
@@ -157,6 +167,7 @@ impl Backend {
             isolate(render(), &format!("window {id}"))?
         }
         self.share(r);
+        self.project(r);
         // The environment is lit by this frame's windows, and the UI's glass
         // blurs both.
         let screen = (r.desktop.shell.theater.screen)
@@ -258,6 +269,59 @@ impl Backend {
             h.cast(&audience)
         }
     }
+    /// Show the lobby what is on theater's screen.
+    fn project(&mut self, r: &Registry) {
+        let s = &r.desktop.shell;
+        let Some((hall, quality)) = s.multiplayer.link.film() else {
+            self.lobby = None;
+            return;
+        };
+        let film = match self.lobby.take() {
+            Some(film) if film.0.quality == quality && Arc::ptr_eq(&film.1, hall) => film,
+            before => {
+                drop(before);
+                (
+                    lobby::film::Film::new(hall.clone(), quality),
+                    hall.clone(),
+                    (0, 0),
+                )
+            }
+        };
+        let (film, _, shown) = self.lobby.insert(film);
+        let Some(id) = s.theater.screen.filter(|_| s.theater.active()) else {
+            return;
+        };
+        let (Some(w), Some(panel)) = (r.windows.get(&id), self.panels.get(&id)) else {
+            return;
+        };
+        let texture = &panel.surface.texture;
+        if let Some(part) = w.part(texture.size).filter(|_| panel.revision > 0) {
+            let now = (id, panel.revision);
+            let changed = std::mem::replace(shown, now) != now;
+            if let Err(e) = film.feed(&self.gpu, texture, part, changed) {
+                eprintln!("lobby: {e:#}")
+            }
+        }
+    }
+    /// Everyone else in the lobby, part by part.
+    fn people(&mut self, r: &Registry) -> Result<Vec<Prop>> {
+        let people = shell::lobby::people(r);
+        if people.is_empty() {
+            return Ok(vec![]);
+        }
+        let looks = match self.looks.take() {
+            Some(looks) => looks,
+            None => lobby::avatar::Meshes::new(&self.gpu)?,
+        };
+        let meshes = &self.looks.insert(looks).0;
+        let parts = people.iter().flat_map(|poses| poses.iter().zip(meshes));
+        Ok(parts
+            .map(|(&pose, mesh)| Prop {
+                mesh: mesh.clone(),
+                pose,
+            })
+            .collect())
+    }
     /// What the streams have told of themselves since last time.
     pub fn told(&mut self) -> Vec<(u32, [u32; 2], Told)> {
         (self.streams.iter())
@@ -310,6 +374,7 @@ impl Backend {
             sky,
             film: self.film.image(),
             quads,
+            people: self.people(r)?,
             porthole: d.shell.porthole.seen(d.now),
             beams: d.beams.map(|b| b.map(|(ray, length)| Beam { ray, length })),
             aims: d.aims,

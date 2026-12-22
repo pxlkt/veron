@@ -3,7 +3,12 @@
 //! start; wherever it looks, everything drawn and decided is written down.
 //! `bun run sync` in web/ runs it.
 use super::*;
-use crate::{environment::World, geom::pixels, registry::Event};
+use crate::{
+    environment::World,
+    geom::pixels,
+    lobby::{Status, wire::Player},
+    registry::Event,
+};
 use canvas::{Align, Canvas, Item, Weight};
 use serde::{Serialize, Serializer};
 use serde_json::{Value, json};
@@ -51,6 +56,8 @@ enum Step {
     Fullscreen(Id, bool),
     /// An app has what it asked to be shown.
     Live(u32),
+    /// In a lobby as this player, or in none, and who is in it and where.
+    Lobby(Option<u16>, &'static [(&'static str, usize)]),
     /// Everything drawn and decided. `Some` is what its pictures are called.
     Look(Option<&'static str>),
 }
@@ -182,6 +189,7 @@ fn command(c: Command) -> Value {
         Command::Close(id) => json!({ "Close": id }),
         Command::Respond(id, mode, on) => json!({ "Respond": [id, format!("{mode:?}"), on] }),
         Command::Copy(_) => json!("Copy"),
+        Command::Paste(_) => json!("Paste"),
     }
 }
 fn windows(r: &Registry) -> Value {
@@ -466,6 +474,17 @@ fn play(export: &mut Export, name: &str, steps: Vec<Step>) -> Result<Value> {
                 while app.server.registry.windows.contains_key(&id) {
                     serve(&mut app)?
                 }
+            }
+            Lobby(own, seats) => {
+                let link = &mut app.server.registry.desktop.shell.multiplayer.link;
+                link.status = own.map_or(Status::Off, Status::Watching);
+                link.players = (seats.iter().zip(0..))
+                    .map(|(&(name, seat), id)| Player {
+                        id,
+                        name: name.into(),
+                        seat,
+                    })
+                    .collect()
             }
             Fullscreen(id, on) => {
                 (app.server.registry).emit(Event::Requested(id, Mode::Fullscreen, on))
@@ -1025,6 +1044,38 @@ fn cases() -> Vec<(&'static str, Vec<Step>)> {
         Look(None),
     ]);
     cases.push(("windows", steps));
+    // Someone else's lobby, whose host decides about the room.
+    let three: &[_] = &[("Pxl", 18), ("Fox", 17), ("Someone with a long name", 3)];
+    let mut steps = theater();
+    steps.extend([
+        Hover(Some(Btn::Lobby(lobby::Act::Card))),
+        At(6100),
+        At(6300),
+        Look(Some("lobby-button")),
+        Hover(None),
+        Lobby(Some(1), three),
+        At(6310),
+        At(6400),
+        Look(None),
+        At(6500),
+        Look(None),
+        At(7500),
+        Look(Some("lobby-guest")),
+        Press(Btn::Scene(Scene::Ambient(Environment::Black))),
+        At(7510),
+        At(9000),
+        Look(Some("lobby-ambient")),
+        Lobby(Some(1), &[("a", 0); 12]),
+        At(9010),
+        Look(None),
+        Lobby(None, &[]),
+        At(9020),
+        At(9200),
+        Look(None),
+        At(10000),
+        Look(None),
+    ]);
+    cases.push(("lobby", steps));
     // Windows of the desktop pulled down beside the screen, and back again.
     let mut steps = vec![At(0), Open("chat", "Chat", [1000, 700]), At(16), At(900)];
     steps.extend([

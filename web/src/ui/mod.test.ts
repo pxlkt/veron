@@ -6,6 +6,7 @@ import { HOME, HOME_RISE, around } from "./layout.ts";
 import { IDLE, Router, type Sample, prepare } from "./mod.ts";
 import { Registry } from "./registry.ts";
 import * as shell from "./shell/mod.ts";
+import * as theater from "./shell/theater.ts";
 import type { Request } from "./shell/services.ts";
 
 function rig() {
@@ -62,9 +63,7 @@ test("a hand takes a film to theater, moves seat and leaves", () => {
   expect(r.desktop.frame).toEqual([]);
   step({ taskbar: true });
   step({}, 1);
-  expect(r.desktop.frame.map((v) => v.key)).toEqual(["taskbar", "now.screen"]);
-  press({ Open: "Theater" });
-  step({}, 1);
+  expect(r.desktop.frame.map((v) => v.key)).toEqual(["now.screen", "theater"]);
   press({ Seat: 3 });
   expect(s.theater.world(r.desktop.now, r.desktop.layout.stands())!.blink).toBeGreaterThan(0);
   step({}, 1);
@@ -75,10 +74,14 @@ test("a hand takes a film to theater, moves seat and leaves", () => {
   expect(sent.map((v) => ("screen" in v ? "screen" : v))).toEqual(["screen", "screen"]);
 });
 test("a trigger held down presses once", () => {
-  const { s, step, toward } = rig();
+  const { r, s, step, toward } = rig();
+  const id = r.open("film", "Film", [1280, 720]);
   step();
+  theater.answer(r, id, true);
+  step({}, 3);
+  step({ taskbar: true });
   step({}, 1);
-  const poses: Sample["poses"] = [null, toward({ Open: "Theater" })];
+  const poses: Sample["poses"] = [null, toward("Lights")];
   for (let i = 0; i < 5; i++) step({ poses, clicks: [false, true] });
-  expect(s.open).toBe("Theater");
+  expect(s.theater.lights).toBe(true);
 });

@@ -65,7 +65,6 @@ function size(s: Shell, now: number, span: number): Pair {
 export function draw(r: Registry): Spec {
   const d = r.desktop;
   const s = d.shell;
-  if (s.guest) return drawGuest(d);
   const pins = s.pins;
   const extra = PITCH * s.bar.theater.value(d.now);
   const span = pins.span.value(d.now);
@@ -110,20 +109,6 @@ export function draw(r: Registry): Spec {
   c.line([w - 110, 36, 80, 16], localDate(), 12, "Dim");
   c.hit(clock, SLOT_RADIUS, { Open: "Control" });
   c.glyph("Drag", [w - 30, 0, 26, HEIGHT], 24, { Alpha: 0.4 });
-  return c.finish(KEY, pose(d), s.bar.show.value(d.now));
-}
-/** The bar for a guest, who has only theater: its button and the clock, as
- *  they are on the whole one. */
-function drawGuest(d: Desktop): Spec {
-  const s = d.shell;
-  const [edge, clock] = [6, 128];
-  const w = edge + PITCH + clock;
-  const c = new Canvas(w, HEIGHT);
-  c.fill([0, 0, w, HEIGHT], RADIUS, GLASS);
-  tool(c, s, edge, "Theater");
-  c.glyph("Theater", slotRect(edge), 28, "Bright");
-  c.text([w - 122, 11, 98, 23], clockTime(), 19);
-  c.line([w - 104, 36, 80, 16], localDate(), 12, "Dim");
   return c.finish(KEY, pose(d), s.bar.show.value(d.now));
 }
 /** A panel button, lit while its panel is open. */

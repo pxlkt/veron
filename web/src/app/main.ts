@@ -1,6 +1,6 @@
 //! The page: runs the interface with the renderer and gives them a film. All
 //! that a press does goes through `click` of src/ui/shell/mod.ts.
-import code from "../../../assets/gsc.woff2?url";
+import mono from "../../../assets/gsc.woff2?url";
 import italic from "../../../assets/gsc-italic.woff2?url";
 import flex from "../../../assets/gsf.woff2?url";
 import type { Frame } from "../contract.ts";
@@ -13,19 +13,31 @@ import { Router, type Sample, prepare, touch } from "../ui/mod.ts";
 import * as pango from "../ui/pango.ts";
 import { Registry, placement } from "../ui/registry.ts";
 import * as shell from "../ui/shell/mod.ts";
+import * as theater from "../ui/shell/theater.ts";
 import { APP, Clip, type Film, Pattern, act, player } from "./film.ts";
 import { type Hands, Headset, Page } from "./hands.ts";
+import { Lobby } from "./lobby.ts";
+import { Stream } from "./stream.ts";
+import { ABOUT, type About, codeIn, link } from "./wire.ts";
 import "./style.css";
 
 /** The film's window opens within this many pixels. */
 const WINDOW: Pair = [1280, 720];
+/** Where the name they last joined with is kept. */
+const NAME = "name";
 /** After a longer wait than this, in seconds, a frame goes on as from here. */
 const LONGEST = 0.1;
 
 const find = <T extends Element>(what: string) => document.querySelector<T>(what)!;
 const canvas = find<HTMLCanvasElement>("canvas");
 const start = find<HTMLElement>("#start");
-const file = find<HTMLInputElement>("input");
+const file = find<HTMLInputElement>("#file");
+const code = find<HTMLFormElement>("#code");
+const words = [...code.querySelectorAll("input")];
+const join = find<HTMLFormElement>("#join");
+const name = find<HTMLInputElement>("#name");
+const password = find<HTMLInputElement>("#password");
+const menu = find<HTMLButtonElement>("#menu");
 const said = find<HTMLOutputElement>("output");
 const enter = find<HTMLButtonElement>("#enter");
 
@@ -42,6 +54,11 @@ const router = new Router();
 const page = new Page(canvas);
 const clock = new Clock();
 let film: Film | null = null;
+/** As large as the film's window may be. */
+let room: Pair = WINDOW;
+let lobby: Lobby | null = null;
+/** Whether this page is a lobby's, and is only there for it. */
+let about: About | null = null;
 /** The film's window. */
 let id: number | null = null;
 let headset: Headset | null = null;
@@ -55,28 +72,81 @@ s.guest = true;
 s.told({ event: "cinema", unavailable: "" });
 s.services = (request) => {
   if ("media" in request && film) act(film, request.media.action);
+  if (!("lobby" in request)) return;
+  if (request.lobby === "leave") lobby?.leave();
+  else if (request.lobby === "join") void toCode();
+  else lobby?.sit(request.lobby.seat);
 };
 /** As large as goes in `room`. */
 function fit([w, h]: Pair, room: Pair): Pair {
   const scale = Math.min(room[0] / w, room[1] / h);
   return [Math.round(w * scale), Math.round(h * scale)];
 }
-function show(next: Film): void {
+function show(next: Film): number {
+  away();
+  film = next;
+  id = r.open(APP, film.title, fit(film.size, (room = WINDOW)));
+  return id;
+}
+/** The film is over, and its window closes. */
+function away(): void {
   film?.close();
   if (id !== null) r.remove(id);
-  film = next;
-  id = r.open(APP, film.title, fit(film.size, WINDOW));
-  film.playing = true;
+  [film, id] = [null, null];
+}
+function play(next: Film): void {
+  const id = show(next);
+  next.playing = true;
   fullscreen(id);
+}
+/** Go where one says which lobby to join. */
+async function toCode(): Promise<void> {
+  await headset?.session.end();
+  theater.exit(r);
+  words[0]!.focus();
+}
+/** Into the lobby this page is of. */
+function enterLobby(): void {
+  said.value = "";
+  // A press lets it make sound.
+  const context = new AudioContext();
+  void context.resume();
+  const next = new Lobby(d, context, name.value, password.value, {
+    welcome: () => {
+      lobby = next;
+      // Nobody has to be asked whether they mean it.
+      theater.answer(r, show(next.film), true);
+    },
+    over: (why) => {
+      void context.close();
+      said.value = why;
+      waiting(false);
+      if (lobby !== next) return;
+      lobby = null;
+      page.reset();
+      // Why it is over, and the way back in, are on the page.
+      void headset?.session.end();
+      theater.exit(r);
+      away();
+    },
+  });
+}
+function waiting(on: boolean): void {
+  find<HTMLButtonElement>("#join button").disabled = on;
 }
 function fullscreen(id: number): void {
   r.emit({ Requested: [id, "Fullscreen", true] });
 }
+/** The page's pointer let go of the room, and turned nothing. */
+const released = (now: Sample, before: Sample) =>
+  before.clicks[1] && !now.clicks[1] && !page.dragged && !page.still;
 /** A press on the film itself, which is its window's. */
 function press(sample: Sample, before: Sample): void {
   const hand = router.hand();
   const ray = sample.poses[hand];
-  if (!ray || !sample.clicks[hand] || before.clicks[hand] || s.pressed) return;
+  // It counts once let go, or it might have been to look round.
+  const down = headset ? sample.clicks[hand] && !before.clicks[hand] : released(sample, before);
+  if (!ray || !down || s.pressed || lobby) return;
   if (!film || id === null || !r.reachable(id)) return;
   const at = hit(placement(r.windows.get(id)!), ray)?.[0] ?? Infinity;
   if (at >= (touch(d.frame, ray)?.distance ?? Infinity)) return;
@@ -86,32 +156,55 @@ function press(sample: Sample, before: Sample): void {
 function obey(): void {
   for (const command of r.commands.splice(0)) {
     if ("Size" in command && film) {
-      const [id, ...room] = command.Size;
-      r.resize(id, fit(film.size, room));
+      const [, ...size] = command.Size;
+      room = size;
     }
   }
+  // A lobby's host may show something of another shape.
+  if (film && id !== null) r.resize(id, fit(film.size, room));
+}
+/** The room is as its host has it, and we sit where they say. */
+function attend(room: theater.Hosted, now: number): void {
+  // On the page they sit straight, wherever they have walked to.
+  const head = headset ? shell.aside(d) : ([0, 0, 0] as [number, number, number]);
+  s.theater.follow(now, room, head);
+  const seat = s.lobby.players.find((p) => p.id === s.lobby.own)?.seat;
+  if (seat === undefined || seat === s.theater.seat[0].seat) return;
+  s.theater.click(now, { Seat: seat }, head);
+  page.sit();
 }
 function tell(): void {
-  const items = film ? [player(film, s.theater.active())] : [];
+  const items = film && !lobby ? [player(film, s.theater.active())] : [];
   const now = JSON.stringify(items);
   if (now !== known) s.told({ event: "media", items });
   known = now;
 }
-function step(time: number, { head, sample }: Hands): void {
+function step(time: number, since: number, { head, sample }: Hands): void {
   if (head) s.head = head;
   if (moved && head) {
     moved = false;
     shell.click(r, "Recenter");
   }
-  const before = router.last;
+  const [before, open] = [router.last, s.theater.menu];
   router.deliver(r, sample);
+  // Their menu is where they sit.
+  if (s.theater.menu && !open) page.sit();
   press(sample, before);
   tell();
+  if (lobby?.room) attend(lobby.room, time / 1000);
   shell.update(r, time);
+  // They left by the theater's own button.
+  if (lobby && !s.theater.active()) lobby.leave();
   obey();
+  lobby?.update(time, since, headset ? sample.poses : [null, null]);
   prepare(r);
   for (const [cue, hand] of d.cues.splice(0)) headset?.feel(cue, hand);
-  start.hidden = s.theater.active() || s.theater.prompt !== null;
+  const on = s.theater.active();
+  start.hidden = about !== null || on || s.theater.prompt !== null;
+  join.hidden = about === null || lobby !== null;
+  menu.hidden = !on || headset !== null;
+  page.walks = on;
+  page.still = s.pressed;
   canvas.style.cursor = d.highlights.hover ? "pointer" : "";
 }
 function frame(): Frame {
@@ -127,6 +220,7 @@ function frame(): Frame {
       order: 0,
     })),
     // On the page they would start in the eye.
+    people: lobby?.people() ?? [],
     beams: headset ? d.beams.flatMap((b) => (b ? [{ ray: b[0], length: b[1] }] : [])) : [],
   };
 }
@@ -138,7 +232,7 @@ function tick(time: number, xr?: XRFrame): void {
   const dt = Math.min((time - last) / 1000, LONGEST);
   last = time;
   const hands = headset && xr ? headset.read(xr) : page.read(time / 1000, dt);
-  step(time, hands);
+  step(time, dt, hands);
   page.look(d.now, s.theater.active() && s.theater.menu);
   renderer.render(frame(), s.head as Matrix);
 }
@@ -178,16 +272,57 @@ file.addEventListener("change", async () => {
   file.value = "";
   said.value = "";
   try {
-    show(await Clip.open(chosen));
+    play(await Clip.open(chosen));
   } catch (error) {
     console.error(error);
     said.value = `${chosen.name} does not play here`;
   }
 });
-find("#pattern").addEventListener("click", () => show(new Pattern()));
+menu.addEventListener("click", () => {
+  page.tap("KeyX");
+  // The keys are the page's again.
+  menu.blur();
+});
+/** One box for each word: space goes on to the next. */
+for (const [i, box] of words.entries()) {
+  const to = (i: number) => words[Math.min(Math.max(i, 0), words.length - 1)]!.focus();
+  box.addEventListener("keydown", (e) => {
+    if (e.key === "Backspace" && !box.value) to(i - 1);
+    else if (e.key === " " || e.key === "-") {
+      if (box.value) to(i + 1);
+    } else return;
+    e.preventDefault();
+  });
+  box.addEventListener("input", () => {
+    // Touch keyboards say what was typed only here.
+    const [typed = "", ...more] = box.value.toLowerCase().split(/[ -]/);
+    box.value = typed;
+    if (more.length && typed) to(i + 1);
+  });
+  box.addEventListener("paste", (e) => {
+    const parts = codeIn(e.clipboardData?.getData("text") ?? "")?.split("-");
+    if (!parts || parts.length < 2) return;
+    e.preventDefault();
+    for (const [i, word] of words.entries())
+      word.value = i < words.length - 1 ? (parts[i] ?? "") : parts.slice(i).join("-");
+    to(parts.length);
+  });
+}
+code.addEventListener("submit", (e) => {
+  e.preventDefault();
+  const typed = codeIn(words.map((w) => w.value.trim()).filter(Boolean).join("-"));
+  if (typed) location.assign(link(typed));
+});
+join.addEventListener("submit", (e) => {
+  e.preventDefault();
+  localStorage.setItem(NAME, name.value);
+  waiting(true);
+  enterLobby();
+});
+find("#pattern").addEventListener("click", () => play(new Pattern()));
 enter.addEventListener("click", () => void present().catch(console.error));
 window.addEventListener("keydown", (e) => {
-  if (e.code === "Space" && !e.repeat && e.target === document.body && film) act(film, "toggle");
+  if (e.code === "Space" && !e.repeat && e.target === document.body && film && !lobby) act(film, "toggle");
 });
 window.addEventListener("resize", resize);
 
@@ -196,12 +331,29 @@ const previews = import.meta.glob<string>("../../generated/ui/previews/*.png", {
   query: "?url",
   import: "default",
 });
-const name = (path: string) => path.slice(path.lastIndexOf("/") + 1, -".png".length);
+const icon = (path: string) => path.slice(path.lastIndexOf("/") + 1, -".png".length);
 icons.use(
-  new icons.Files({}, Object.fromEntries(Object.entries(previews).map(([p, at]) => [name(p), at]))),
+  new icons.Files({}, Object.fromEntries(Object.entries(previews).map(([p, at]) => [icon(p), at]))),
 );
 resize();
+/** Whose lobby this page is of, if it came from one. */
+async function ask(): Promise<About | null> {
+  const answer = await fetch(ABOUT).catch(() => null);
+  if (!answer?.ok || !answer.headers.get("content-type")?.includes("json")) return null;
+  return answer.json();
+}
+about = await ask();
+if (about) {
+  find("#join h1").textContent = `${about.host}’s lobby`;
+  document.title = `${about.host}’s lobby`;
+  name.value = localStorage.getItem(NAME) ?? "";
+  password.hidden = !about.password;
+  password.required = about.password;
+  if (!Stream.supported()) {
+    said.value = "This browser cannot show the film. Try Chrome or Edge.";
+    waiting(true);
+  }
+}
 enter.hidden = !(await navigator.xr?.isSessionSupported("immersive-vr").catch(() => false));
-await Promise.all([pango.load(flex, code, italic), renderer.prepare(s.theater.room)]);
-start.hidden = false;
+await Promise.all([pango.load(flex, mono, italic), renderer.prepare(s.theater.room)]);
 requestAnimationFrame(tick);

@@ -1,0 +1,97 @@
+//! src/lobby/wire.rs: what a lobby's host and guests say to each other.
+//! Text messages are JSON. Binary ones start with their kind.
+import { type Matrix, type Point, Pose, cross } from "../ui/geom.ts";
+import type { Member } from "../ui/shell/lobby.ts";
+import type { Hosted } from "../ui/shell/theater.ts";
+
+/** Where the WebSocket is, and what tells a page that a lobby serves it. */
+export const PATH = "/lobby";
+export const ABOUT = "/lobby/about";
+
+export interface About {
+  host: string;
+  password: boolean;
+}
+export type ToGuest =
+  | { welcome: number }
+  | { refused: "password" | "full" }
+  | { lobby: { room: Hosted; players: Member[] } };
+export type FromGuest = { join: { name: string; password: string } } | { seat: number };
+
+const [CONFIG, PICTURE, SOUND, BODIES] = [1, 2, 3, 4];
+/** Where someone's head and hands are, from where their seat's eyes are. */
+export interface Body {
+  head: Matrix | null;
+  hands: [Matrix | null, Matrix | null];
+}
+export type Media =
+  /** How the pictures that follow are encoded: an avcC box's contents. */
+  | { config: Uint8Array<ArrayBuffer>; size: [number, number] }
+  /** Stamps are microseconds on the host's clock. */
+  | { picture: Uint8Array<ArrayBuffer>; whole: boolean; stamp: number }
+  | { sound: Uint8Array<ArrayBuffer>; stamp: number }
+  | { bodies: Map<number, Body> };
+/** Up, back and where it is, in singles: the third axis follows. */
+const PART = 9 * 4;
+
+export function read(message: ArrayBuffer): Media | null {
+  const view = new DataView(message);
+  const rest = (from: number) => new Uint8Array(message, from);
+  const stamp = (at: number) => Number(view.getBigUint64(at, true));
+  if (!message.byteLength) return null;
+  switch (view.getUint8(0)) {
+    case CONFIG:
+      return { config: rest(5), size: [view.getUint16(1, true), view.getUint16(3, true)] };
+    case PICTURE:
+      return { picture: rest(10), whole: view.getUint8(1) === 1, stamp: stamp(2) };
+    case SOUND:
+      return { sound: rest(9), stamp: stamp(1) };
+    case BODIES:
+      return { bodies: bodies(view) };
+  }
+  return null;
+}
+function bodies(view: DataView): Map<number, Body> {
+  const all = new Map<number, Body>();
+  let at = 1;
+  while (at < view.byteLength) {
+    const id = view.getUint16(at, true);
+    const bits = view.getUint8(at + 2);
+    at += 3;
+    const [head, left, right] = [0, 1, 2].map((i) => {
+      if (!((bits >> i) & 1)) return null;
+      const v = Array.from({ length: 9 }, (_, k) => view.getFloat32(at + k * 4, true));
+      at += PART;
+      const [up, back, origin] = [v.slice(0, 3), v.slice(3, 6), v.slice(6)] as [Point, Point, Point];
+      const out = cross(up, back);
+      return [0, 1, 2].map((k) => [out[k], up[k], back[k], origin[k]]) as Matrix;
+    });
+    all.set(id, { head: head!, hands: [left!, right!] });
+  }
+  return all;
+}
+export function body({ head, hands }: Body): Uint8Array<ArrayBuffer> {
+  const parts = [head, ...hands];
+  const there = parts.filter((p) => p !== null);
+  const view = new DataView(new ArrayBuffer(2 + there.length * PART));
+  view.setUint8(0, BODIES!);
+  view.setUint8(1, parts.reduce((bits, p, i) => bits | (p ? 1 << i : 0), 0));
+  let at = 2;
+  for (const part of there) {
+    for (const v of [1, 2, 3].flatMap((axis) => Pose(part).axis(axis))) {
+      view.setFloat32(at, v, true);
+      at += 4;
+    }
+  }
+  return new Uint8Array(view.buffer);
+}
+/** What a tunnel is named with: this many words, with dashes between. */
+export const WORDS = 4;
+const DOMAIN = ".trycloudflare.com";
+/** The code in what someone pasted or typed: a code, or a whole address. */
+export function codeIn(text: string): string | null {
+  const [host = ""] = text.trim().toLowerCase().replace(/^.*:\/\//, "").split(/[/?#]/);
+  const code = host.endsWith(DOMAIN) ? host.slice(0, -DOMAIN.length) : host;
+  return /^[a-z0-9-]{1,63}$/.test(code) ? code : null;
+}
+export const link = (code: string) => `https://${code}${DOMAIN}/`;

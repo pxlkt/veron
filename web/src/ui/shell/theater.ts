@@ -1,6 +1,7 @@
 //! src/ui/shell/theater.rs: a fullscreen window becomes a big screen,
 //! everything else steps away and the room goes dark. Its panel picks the
-//! environment and the screen's size, curve, lights and glow.
+//! environment and the screen's size, curve, lights and glow, and has the
+//! lobby's card.
 import type { Glow } from "../../contract.ts";
 import { PANEL as PANEL_TIME, Tween } from "../anim.ts";
 import * as chrome from "../chrome.ts";
@@ -43,12 +44,12 @@ import {
   type Color,
   GLASS,
   HI,
-  type Ink,
   type Rect,
   type Seg,
   WHITE,
 } from "./canvas.ts";
 import * as control from "./control.ts";
+import * as lobby from "./lobby.ts";
 import { type Btn, aside, stance } from "./mod.ts";
 import type { Cinema } from "./services.ts";
 import * as taskbar from "./taskbar.ts";
@@ -92,17 +93,32 @@ const PULL = 0.6;
  *  the room is swapped. */
 const BLINK = 0.36;
 const SHUT = 0.4;
-/** The panel: the picker and the ticket side by side. */
-const PANEL: Pair = [692, 264];
-const PICKER = 250;
-const TICKET = 260;
+/** The panel: the picker, the ticket and the lobby's card side by side. A
+ *  guest has no picker. */
+const HEIGHT = lobby.HEIGHT;
+const PICKER = 206;
+const TICKET = 236;
+const GAP = 10;
 const TILT = 10;
+/** A seat someone else has, in the color of the screen on the plan. */
+const TAKEN: Color = [1, 0.85, 0.6, 0.6];
 
 export type Tab = "Rooms" | "Ambient";
 export type Scene = { Ambient: Environment } | { Room: World };
 export type { Glow } from "../../contract.ts";
 export type TimeOfDay = "Day" | "Sunset" | "Night";
 const phase = (time: TimeOfDay): number => ["Day", "Sunset", "Night"].indexOf(time);
+/** `Room` in src/lobby/wire.rs: what a lobby's host has chosen. */
+export interface Hosted {
+  /** Without a room it is the environment. */
+  world: World | null;
+  environment: Environment;
+  time: number;
+  lights: boolean;
+  glow: boolean;
+  curve: boolean;
+  size: number;
+}
 /** The screen's window and a mini one flying to each other's place. */
 interface Trade {
   /** Each window, where it was and how wide. */
@@ -227,6 +243,20 @@ export class Theater {
   }
   width(now: number): number {
     return WIDTH + this.zoom.value(now) * STEP;
+  }
+  /** Have the room as the host of a lobby has it. */
+  follow(now: number, to: Hosted, head: Point): void {
+    const world = this.immersion.target() > 0 ? this.room : null;
+    const click = (b: Btn) => this.click(now, b, head);
+    if (to.world) {
+      if (world !== to.world) click({ Scene: { Room: to.world } });
+    } else if (world || this.environment !== to.environment)
+      click({ Scene: { Ambient: to.environment } });
+    if (this.lights !== to.lights) click("Lights");
+    if (this.glow !== to.glow) click("Glow");
+    if (this.curve !== to.curve) click("Curve");
+    if (this.size !== to.size) click({ Size: to.size - this.size });
+    this.daylight.set(now, clamp(to.time, 0, 2), 1.5, "InOut");
   }
   houseLights(now: number): number {
     const left = LIGHTS_DOWN + (LIGHTS_UP - LIGHTS_DOWN) * this.house.value(now);
@@ -575,31 +605,36 @@ export function extras(r: Registry, out: Spec[]): void {
 export function draw(r: Registry, a: number): Spec {
   const d = r.desktop;
   const s = d.shell;
-  const t = s.theater;
-  const c = new Canvas(...PANEL);
-  picker(c, t);
-  c.fill([TICKET, 0, PANEL[0] - TICKET, PANEL[1]], 22, GLASS);
-  const on = (v: Tween) => clamp(v.value(d.now), 0, 1);
-  if (t.immersion.target() > 0) {
-    ticket(c, t, d.now);
-  } else {
-    const [left, right, top, bottom] = [327, 480, 45, 136];
-    const size = `${tenths(sum(WIDTH, single(t.size * single(STEP))))} m`;
-    control.step(c, [left, top], control.TILE[0], "Size", size, (n) => ({ Size: n }));
-    const curve = t.curve ? "Curved" : "Flat";
-    control.tile(c, [right, top], "Curve", curve, on(t.bend), "Curve");
-    const state = (v: boolean) => (v ? "On" : "Off");
-    const lights = state(t.lights);
-    control.tile(c, [left, bottom], "Room lights", lights, on(t.house), "Lights");
-    const glow = state(t.glow);
-    control.tile(c, [right, bottom], "Screen glow", glow, on(t.spill), "Glow");
+  const [t, m] = [s.theater, s.lobby];
+  const guest = m.guest();
+  const room = t.immersion.target() > 0;
+  const ticketAt = guest ? 0 : PICKER + GAP;
+  // Without a room, a guest has nothing to choose.
+  const cardAt = guest && !room ? 0 : ticketAt + TICKET + GAP;
+  const c = new Canvas(cardAt + lobby.width(m, d.now), HEIGHT);
+  if (!guest) picker(c, t, d.now);
+  if (cardAt > 0) {
+    c.fill([ticketAt, 0, TICKET, HEIGHT], 22, GLASS);
+    if (room) ticket(c, t, m, ticketAt);
+    else screen(c, t, ticketAt + 14, d.now);
   }
-  return c.finish("theater", s.above(d, "Theater", PANEL[1], TILT), a);
+  lobby.draw(c, m, cardAt, d.now);
+  return c.finish("theater", s.above(d, "Theater", HEIGHT, TILT), a);
 }
-/** Top left: theater environments, as Rooms and Ambient tabs. */
-function picker(c: Canvas, t: Theater): void {
-  c.fill([0, 0, PICKER, PANEL[1]], 22, GLASS);
-  const card = (i: number): Rect => [14 + (i % 2) * 114, 38 + Math.floor(i / 2) * 74, 108, 52];
+/** Without a room: the screen's size and curve. */
+function screen(c: Canvas, t: Theater, left: number, now: number): void {
+  const wide = TICKET - 28;
+  c.line([left, 11, wide, 16], "Screen", 11.5, "Dim");
+  const size = `${tenths(sum(WIDTH, single(t.size * single(STEP))))} m`;
+  control.step(c, [left, 40], wide, "Size", size, (n) => ({ Size: n }));
+  const [curve, on] = [t.curve ? "Curved" : "Flat", clamp(t.bend.value(now), 0, 1)];
+  control.tile(c, [left, 130], wide, "Curve", curve, on, "Curve");
+}
+/** Left: theater environments, as Rooms and Ambient tabs, and the light in
+ *  them. */
+function picker(c: Canvas, t: Theater, now: number): void {
+  c.fill([0, 0, PICKER, HEIGHT], 22, GLASS);
+  const card = (i: number): Rect => [12 + (i % 2) * 94, 38 + Math.floor(i / 2) * 74, 88, 52];
   const name = ([x, y, w, h]: Rect): Rect => [x, y + h, w, 20];
   for (const [i, [tab, label]] of (
     [
@@ -629,16 +664,40 @@ function picker(c: Canvas, t: Theater): void {
       c.text(name([x, y, w, h]), nameOf(room), 11);
       c.hit(card(i), BUTTON_RADIUS, { Scene: { Room: room } });
     }
+    if (t.immersion.target() > 0 && inPenthouse(t.room)) daylight(c, t);
+  }
+  for (const [i, [label, on, b]] of (
+    [
+      ["Lights", t.house, "Lights"],
+      ["Glow", t.spill, "Glow"],
+    ] as [string, Tween, Btn][]
+  ).entries()) {
+    const [x, y, w, h] = [12 + i * 94, HEIGHT - 44, 88, 32];
+    c.fill([x, y, w, h], BUTTON_RADIUS, HI);
+    c.line([x + 9, y, 44, h], label, 11.5, "Bright");
+    c.switch(x + 51, y + 7, clamp(on.value(now), 0, 1));
+    c.hit([x, y, w, h], BUTTON_RADIUS, b);
   }
 }
-/** Top right in a room: a booking ticket. The room's own plan, with its
- *  screen up, on which a seat is taken by pressing it, and a stub. */
-function ticket(c: Canvas, t: Theater, now: number): void {
-  const PLAN: Rect = [TICKET + 28, 30, 232, 222];
+/** The time of day, in a room that has windows. */
+function daylight(c: Canvas, t: Theater): void {
+  for (const [i, time] of (["Day", "Sunset", "Night"] as TimeOfDay[]).entries()) {
+    const r: Rect = [12 + i * 62, HEIGHT - 82, 58, 30];
+    const selected = t.daylight.target() === phase(time);
+    c.fill(r, 10, selected ? WHITE : HI);
+    c.label(r, time, 11.5, selected ? "Dark" : "Bright");
+    c.hit(r, 10, { TimeOfDay: time });
+  }
+}
+/** In a room: its own plan, with its screen up, on which a seat is taken by
+ *  pressing it. Seats that others in the lobby have are not there to be
+ *  taken. */
+function ticket(c: Canvas, t: Theater, m: lobby.State, at: number): void {
+  const area: Rect = [at + 27, 40, 194, HEIGHT - 54];
   const plan = planOf(t.room);
-  const left = TICKET + 14;
+  const left = at + 14;
   const title = `${nameOf(t.room)} · Pick a seat`;
-  c.line([left, 8, 250, 16], title, 11.5, "Dim");
+  c.line([left, 11, 210, 16], title, 11.5, "Dim");
   // Rotate the plan to put the screen at the top, even on a side wall.
   const picture: Screen = screenOf(t.room);
   const [sin, cos] = [Math.sin(picture.angles[0]), Math.cos(picture.angles[0])];
@@ -646,12 +705,12 @@ function ticket(c: Canvas, t: Theater, now: number): void {
   const axis = (i: number) => plan.outline.map((p) => rotate(p)[i]!);
   const low: Pair = [Math.min(...axis(0)), Math.min(...axis(1))];
   const high: Pair = [Math.max(...axis(0)), Math.max(...axis(1))];
-  const scale = Math.min(PLAN[2] / (high[0] - low[0]), PLAN[3] / (high[1] - low[1]));
+  const scale = Math.min(area[2] / (high[0] - low[0]), area[3] / (high[1] - low[1]));
   const spot = (point: Pair): Pair => {
     const [x, z] = rotate(point);
     return [
-      PLAN[0] + PLAN[2] / 2 + (x - (low[0] + high[0]) / 2) * scale,
-      PLAN[1] + (z - low[1]) * scale,
+      area[0] + area[2] / 2 + (x - (low[0] + high[0]) / 2) * scale,
+      area[1] + (z - low[1]) * scale,
     ];
   };
   const on = (line: Pair[]) => line.map(spot);
@@ -673,50 +732,13 @@ function ticket(c: Canvas, t: Theater, now: number): void {
     const [x, y] = [of(0, Math.min), of(1, Math.min)];
     const size: Pair = [of(0, Math.max) - x, of(1, Math.max) - y];
     if (row !== seat.row) {
-      const at: Rect = [PLAN[0] - 16, y, 12, size[1]];
+      const at: Rect = [area[0] - 16, y, 12, size[1]];
       c.label(at, seat.row, 9.5, "Dim");
     }
     row = seat.row;
-    const color: Color = t.seat[0].seat === i ? WHITE : [1, 1, 1, 0.24];
+    const taken = m.taken(i);
+    const color: Color = t.seat[0].seat === i ? WHITE : taken ? TAKEN : [1, 1, 1, 0.24];
     c.shape(shape, color);
-    c.hit([x, y, size[0], size[1]], 3, { Seat: i });
-  }
-  const [stub, top] = [561, 22];
-  c.fill([stub - 16, 14, 2, PANEL[1] - 28], 1, HI);
-  const seat = plan.seats[t.seat[0].seat]!;
-  for (const [x, label, value] of [
-    [stub, "Row", seat.row],
-    [stub + 58, "Seat", `${seat.number}`],
-  ] as [number, string, string][]) {
-    c.line([x, top, 44, 16], label, 11.5, "Dim");
-    c.line([x, top + 18, 52, 42], value, 34, "Bright");
-  }
-  if (inPenthouse(t.room)) {
-    for (const [i, [time, label]] of (
-      [
-        ["Day", "Day"],
-        ["Sunset", "Sunset"],
-        ["Night", "Night"],
-      ] as [TimeOfDay, string][]
-    ).entries()) {
-      const rect: Rect = [stub, 79 + i * 27, 121, 25];
-      const selected = t.daylight.target() === phase(time);
-      c.fill(rect, 10, selected ? WHITE : HI);
-      const ink: Ink = selected ? "Dark" : "Bright";
-      c.label(rect, label, 12, ink);
-      c.hit(rect, 10, { TimeOfDay: time });
-    }
-  }
-  for (const [i, [label, on, b]] of (
-    [
-      ["Room lights", t.house, "Lights"],
-      ["Screen glow", t.spill, "Glow"],
-    ] as [string, Tween, Btn][]
-  ).entries()) {
-    const r: Rect = [stub, 166 + i * 44, 121, 36];
-    c.fill(r, BUTTON_RADIUS, HI);
-    c.line([r[0] + 9, r[1], 72, r[3]], label, 11.5, "Bright");
-    c.switch(r[0] + 84, r[1] + 9, clamp(on.value(now), 0, 1));
-    c.hit(r, BUTTON_RADIUS, b);
+    if (!taken) c.hit([x, y, size[0], size[1]], 3, { Seat: i });
   }
 }

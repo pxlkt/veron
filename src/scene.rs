@@ -105,6 +105,8 @@ pub struct Scene {
     /// The theater screen's picture, as the light it casts.
     pub film: Arc<Image>,
     pub quads: Vec<Quad>,
+    /// Everyone else in the room, behind the desktop as its walls are.
+    pub people: Vec<Prop>,
     pub porthole: Option<Porthole>,
     pub beams: [Option<Beam>; 2],
     /// Where each hand pointed when the beams were worked out.
@@ -216,9 +218,8 @@ fn paint(
         }
     });
     let shade = PROP_FLOOR + (1. - PROP_FLOOR) * sky.shade.clamp(0., 1.);
-    let meshes: Vec<_> = props
-        .iter()
-        .map(|prop| {
+    let solid = |props: &[Prop]| -> Vec<_> {
+        let draw = |prop: &Prop| {
             let (clip, view) = view.clip(prop.pose);
             Draw {
                 mesh: prop.mesh.clone(),
@@ -226,8 +227,10 @@ fn paint(
                 view,
                 shade,
             }
-        })
-        .collect();
+        };
+        props.iter().map(draw).collect()
+    };
+    let (people, meshes) = (solid(&scene.people), solid(props));
     // Farthest first, so what is see-through shows what is behind it. Where
     // two are as far, and on one plane, their order says which is in front.
     let eye = Pose(view.pose).origin();
@@ -284,6 +287,7 @@ fn paint(
         }),
         iris: iris.as_ref().map(|v| &v[..]),
         fixed: &fixed,
+        people: &people,
         meshes: &meshes,
         sheets: &sheets,
         guard,
@@ -457,6 +461,7 @@ pub mod tests {
             sky,
             film: film.clone(),
             quads,
+            people: vec![],
             porthole: None,
             beams: [None; 2],
             aims: [None; 2],

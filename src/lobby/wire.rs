@@ -1,0 +1,219 @@
+//! What a lobby's host and guests say to each other over one WebSocket. The
+//! browser's side of it is web/src/app/lobby.ts. Text messages are JSON.
+//! Binary ones start with their `Kind`.
+use crate::{
+    environment::{Environment, World},
+    geom::{Matrix, Pose},
+};
+use serde::{Deserialize, Serialize};
+
+/// Where the WebSocket is, and what tells a page that a lobby serves it.
+pub const PATH: &str = "/lobby";
+pub const ABOUT: &str = "/lobby/about";
+/// The host is always this one of the players.
+pub const HOST: u16 = 0;
+
+/// What the host has chosen for everyone to see.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Room {
+    /// Without a room it is the environment.
+    pub world: Option<World>,
+    pub environment: Environment,
+    /// Day, sunset and night at 0, 1 and 2.
+    pub time: f32,
+    pub lights: bool,
+    pub glow: bool,
+    pub curve: bool,
+    pub size: i32,
+}
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Player {
+    pub id: u16,
+    pub name: String,
+    /// By its place in the room's plan.
+    pub seat: usize,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Refusal {
+    Password,
+    Full,
+}
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ToGuest {
+    /// They are in, as this player.
+    Welcome(u16),
+    Refused(Refusal),
+    Lobby {
+        room: Room,
+        players: Vec<Player>,
+    },
+}
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FromGuest {
+    /// Before anything else.
+    Join {
+        name: String,
+        password: String,
+    },
+    Seat(usize),
+}
+/// The first byte of a binary message.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Kind {
+    /// How the pictures that follow are encoded: their width and height (two
+    /// bytes each), and an avcC box's contents.
+    Config = 1,
+    /// Whether it stands on its own (one byte), when it was shown (`STAMP`),
+    /// and an H.264 picture, each of its parts after its length.
+    Picture = 2,
+    /// When it was heard (`STAMP`), and 20 ms of Opus.
+    Sound = 3,
+    /// From the host, everyone else's id (two bytes) and `Body`, one after
+    /// another. From a guest, their own `Body`.
+    Bodies = 4,
+}
+impl Kind {
+    pub fn of(message: &[u8]) -> Option<(Self, &[u8])> {
+        let (first, rest) = message.split_first()?;
+        let kinds = [Self::Config, Self::Picture, Self::Sound, Self::Bodies];
+        Some((*kinds.iter().find(|k| **k as u8 == *first)?, rest))
+    }
+}
+/// Microseconds on the host's clock, little endian.
+const STAMP: usize = 8;
+pub fn picture(key: bool, stamp: u64, data: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(2 + STAMP + data.len());
+    out.extend([Kind::Picture as u8, key as u8]);
+    out.extend(stamp.to_le_bytes());
+    out.extend(data);
+    out
+}
+pub fn sound(stamp: u64, data: &[u8]) -> Vec<u8> {
+    let mut out = vec![Kind::Sound as u8];
+    out.extend(stamp.to_le_bytes());
+    out.extend(data);
+    out
+}
+/// The stamp at the start of these bytes, and what follows it.
+pub fn stamp(bytes: &[u8]) -> Option<(u64, &[u8])> {
+    let (stamp, rest) = bytes.split_first_chunk::<STAMP>()?;
+    Some((u64::from_le_bytes(*stamp), rest))
+}
+/// Where someone's head and hands are, from where their seat's eyes are. A
+/// hand that is not tracked is not there.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Body {
+    pub head: Option<Matrix>,
+    pub hands: [Option<Matrix>; 2],
+}
+/// Nobody gets this far from their seat, in meters.
+const FARTHEST: f32 = 50.;
+/// Up, back and where it is: the third axis follows from these.
+const PART: usize = 9 * 4;
+impl Body {
+    /// A byte that says which of head, left and right hand follow, then each.
+    pub fn write(&self, out: &mut Vec<u8>) {
+        let parts = [self.head, self.hands[0], self.hands[1]];
+        let bits = (0..3).map(|i| (parts[i].is_some() as u8) << i).sum();
+        out.push(bits);
+        for part in parts.into_iter().flatten() {
+            for axis in 1..4 {
+                for v in Pose(part).axis(axis) {
+                    out.extend(v.to_le_bytes())
+                }
+            }
+        }
+    }
+    /// Take one off the front. `None` for what no body could be: this comes
+    /// from strangers.
+    pub fn read(from: &mut &[u8]) -> Option<Self> {
+        let (bits, mut rest) = from.split_first()?;
+        let mut parts = [None; 3];
+        for (i, part) in parts.iter_mut().enumerate() {
+            if bits >> i & 1 == 0 {
+                continue;
+            }
+            let (bytes, after) = rest.split_first_chunk::<PART>()?;
+            rest = after;
+            *part = Some(placed(bytes)?)
+        }
+        *from = rest;
+        let [head, left, right] = parts;
+        Some(Self {
+            head,
+            hands: [left, right],
+        })
+    }
+}
+fn placed(bytes: &[u8; PART]) -> Option<Matrix> {
+    let v: Vec<f32> = (bytes.as_chunks::<4>().0.iter())
+        .map(|v| f32::from_le_bytes(*v))
+        .collect();
+    let at = |axis: usize| [v[axis * 3], v[axis * 3 + 1], v[axis * 3 + 2]];
+    let [up, back, origin] = [at(0), at(1), at(2)];
+    let length = |v: [f32; 3]| crate::geom::dot(v, v).sqrt();
+    let across = length(crate::geom::cross(up, back));
+    let sound = (0.5..2.).contains(&length(up))
+        && (0.5..2.).contains(&length(back))
+        && across > 0.1
+        && length(origin) < FARTHEST;
+    sound.then(|| Pose(std::array::from_fn(|i| [0., up[i], back[i], origin[i]])).squared())
+}
+/// How long a name may be.
+pub const NAME: usize = 24;
+/// A name as it is shown: one line, with something in it.
+pub fn name(given: &str) -> String {
+    let words = given.split(|c: char| c.is_whitespace() || c.is_control());
+    let words: Vec<_> = words.filter(|w| !w.is_empty()).collect();
+    let name: String = words.join(" ").chars().take(NAME).collect();
+    if name.is_empty() {
+        "Guest".into()
+    } else {
+        name
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn a_body_crosses_whole_and_nonsense_does_not() {
+        let head = Pose::aimed([0.1, -0.2, 0.3], 0.7, 0.4);
+        let hand = Pose::aimed([-0.3, -0.5, -0.2], -1., 1.);
+        let body = Body {
+            head: Some(head),
+            hands: [None, Some(hand)],
+        };
+        let mut bytes = vec![];
+        body.write(&mut bytes);
+        Body::default().write(&mut bytes);
+        let mut rest = &bytes[..];
+        let read = Body::read(&mut rest).unwrap();
+        let near = |a: Matrix, b: Matrix| {
+            (a.as_flattened().iter().zip(b.as_flattened())).all(|(a, b)| (a - b).abs() < 1e-5)
+        };
+        assert!(near(read.head.unwrap(), head) && near(read.hands[1].unwrap(), hand));
+        assert_eq!(read.hands[0], None);
+        assert_eq!(Body::read(&mut rest), Some(Body::default()));
+        assert!(rest.is_empty() && Body::read(&mut rest).is_none());
+        // Cut short, flat, not a number, or a world away.
+        assert!(Body::read(&mut &bytes[..20]).is_none());
+        for (at, value) in [(1, f32::NAN), (1 + 24, f32::INFINITY), (1 + 24, 1e6)] {
+            let mut bad = bytes.clone();
+            bad[at..at + 4].copy_from_slice(&value.to_le_bytes());
+            assert!(Body::read(&mut &bad[..]).is_none(), "{value}")
+        }
+        let mut flat = vec![1];
+        flat.extend([0; PART]);
+        assert!(Body::read(&mut &flat[..]).is_none())
+    }
+    #[test]
+    fn names_are_one_line() {
+        assert_eq!(name("  Fuzzy\n\tFox  "), "Fuzzy Fox");
+        assert_eq!(name("\u{7}  "), "Guest");
+        assert_eq!(name(&"é".repeat(90)).chars().count(), NAME)
+    }
+}

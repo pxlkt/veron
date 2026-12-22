@@ -19,8 +19,7 @@ impl Texture {
         )
     }
 }
-#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
-#[cfg_attr(test, derive(serde::Serialize))]
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
 #[repr(u32)]
 pub enum Environment {
     #[default]

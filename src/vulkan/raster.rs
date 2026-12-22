@@ -500,6 +500,8 @@ pub struct Picture<'a> {
     /// Sheets the world's own things may stand in front of. The world hides
     /// nothing of what is drawn after them.
     pub fixed: &'a [Sheet],
+    /// Meshes that stand among the world's own things.
+    pub people: &'a [Draw],
     pub meshes: &'a [Draw],
     pub sheets: &'a [Sheet],
     /// Keeps all but `iris` and `Fill::Real` from being taken for the real world: how far
@@ -595,6 +597,7 @@ impl Viewport {
             sky,
             iris,
             fixed,
+            people,
             meshes,
             sheets,
             guard,
@@ -619,7 +622,7 @@ impl Viewport {
                     .iter()
                     .map(|w| w.film)
                     .chain(sky.iter().map(|s| s.1))
-                    .chain(meshes.iter().map(|v| &v.mesh.skin))
+                    .chain(people.iter().chain(*meshes).map(|v| &v.mesh.skin))
                     .chain(pictures)
                     .chain([&blank]),
             )?;
@@ -720,7 +723,24 @@ impl Viewport {
                     }
                     Ok(())
                 };
+                let solid = |meshes: &[Draw]| -> Result<()> {
+                    if !meshes.is_empty() {
+                        bind(p.model)
+                    }
+                    for draw in meshes {
+                        let mut words = draw.clip.as_flattened().to_vec();
+                        for row in draw.view {
+                            words.extend(row);
+                            words.push(draw.shade)
+                        }
+                        show(&draw.mesh.skin);
+                        d.cmd_push_constants(cmd, p.layout, STAGES, 0, &constants(&bits(&words))?);
+                        draw.mesh.geometry.draw(d, cmd)
+                    }
+                    Ok(())
+                };
                 paint(fixed)?;
+                solid(people)?;
                 if world.is_some() {
                     let depth = vk::ClearAttachment::default()
                         .aspect_mask(vk::ImageAspectFlags::DEPTH)
@@ -728,19 +748,7 @@ impl Viewport {
                     let all = vk::ClearRect::default().rect(area).layer_count(1);
                     d.cmd_clear_attachments(cmd, &[depth], &[all])
                 }
-                if !meshes.is_empty() {
-                    bind(p.model)
-                }
-                for draw in *meshes {
-                    let mut words = draw.clip.as_flattened().to_vec();
-                    for row in draw.view {
-                        words.extend(row);
-                        words.push(draw.shade)
-                    }
-                    show(&draw.mesh.skin);
-                    d.cmd_push_constants(cmd, p.layout, STAGES, 0, &constants(&bits(&words))?);
-                    draw.mesh.geometry.draw(d, cmd)
-                }
+                solid(meshes)?;
                 paint(sheets)?;
                 d.cmd_next_subpass(cmd, vk::SubpassContents::INLINE);
                 bind(p.resolve);
@@ -765,7 +773,9 @@ impl Viewport {
             Ok(())
         })?;
         self.world = world.as_ref().map(|w| w.geometry.clone());
-        self.drawn = meshes.iter().map(|v| v.mesh.clone()).collect();
+        self.drawn = (people.iter().chain(*meshes))
+            .map(|v| v.mesh.clone())
+            .collect();
         Ok(())
     }
 }

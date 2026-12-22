@@ -2711,3 +2711,282 @@ fn a_game_opens_in_theater_and_game_mode() -> Result<()> {
     assert!(r.windows.len() == 1 && r.shown(other));
     Ok(())
 }
+/// One veron hosts a lobby and another joins it: the film comes up on its
+/// screen, each sees the other in their seat, and either can end it. Set
+/// `VERON_TUNNEL` to have it go through Cloudflare, and `VERON_SCENE_DIR` to
+/// keep the pictures.
+#[test]
+#[ignore = "needs Vulkan, PyGObject, GTK4, ffmpeg, mpv and web/dist"]
+fn two_verons_watch_together() -> Result<()> {
+    use crate::lobby::{Status, guest::APP};
+    use geom::Pose;
+    use scene::{
+        View,
+        tests::{eye, png},
+    };
+    use ui::shell::{
+        Btn, Panel, click,
+        lobby::{Act, Field},
+        theater,
+    };
+    use vulkan::{Raster, Viewport};
+    let mut times = [0; 2];
+    let mut apps = [headless()?, headless()?];
+    let _client = gtk4(&apps[0])?;
+    let film = first_window(&mut apps[0], &mut times[0])?;
+    for (app, name) in apps.iter_mut().zip(["Pxl", "Fox"]) {
+        app.server.initial_size = Some(layout::DEFAULT);
+        let d = &mut app.server.registry.desktop;
+        let link = &mut d.shell.multiplayer.link;
+        link.local = std::env::var_os("VERON_TUNNEL").is_none();
+        link.settings.name = name.into();
+        link.display = Some(app.socket.socket_name().unwrap().into())
+    }
+    apps[0]
+        .server
+        .registry
+        .desktop
+        .shell
+        .multiplayer
+        .link
+        .settings
+        .password = "paws".into();
+    let mut run = |apps: &mut [App; 2], what: &str, done: &dyn Fn(&[App; 2]) -> bool| {
+        let start = Instant::now();
+        while !done(apps) {
+            anyhow::ensure!(start.elapsed() < Duration::from_secs(40), "never {what}");
+            for (app, time) in apps.iter_mut().zip(&mut times) {
+                // Their hands, held up a little before them.
+                let head = eye([0.1, 1.2, 0.2], 0.3, 0.);
+                let hand = |x| Some(Pose(head).translate_local(x, -0.3, -0.35));
+                let hands = [hand(-0.2), hand(0.2)];
+                let sample = input::Sample {
+                    poses: hands,
+                    hands,
+                    ..Default::default()
+                };
+                *time += 16;
+                let t = *time;
+                app.tick(t, |server, pointer| {
+                    server.registry.desktop.shell.head = Some(head);
+                    pointer.deliver(server, sample, t);
+                    Ok(())
+                })?
+            }
+        }
+        Ok(())
+    };
+    let rest = |ms: u64| {
+        let until = Instant::now() + Duration::from_millis(ms);
+        move |_: &[App; 2]| Instant::now() > until
+    };
+    let size = [1600, 1000];
+    let gpus = [&apps[0], &apps[1]].map(|a| a.backend.gpu.clone());
+    let mut viewports = vec![];
+    for gpu in &gpus {
+        viewports.push(Viewport::new(&Raster::new(gpu, size)?)?)
+    }
+    let mut look = |apps: &[App; 2], of: usize, name: &str, [yaw, pitch, wide]: [f32; 3]| {
+        let scene = apps[of].backend.world();
+        let head = Pose(scene.sky.frame).then(eye([0.; 3], yaw, pitch));
+        let tall = wide * 0.625;
+        let view = View {
+            pose: head,
+            fov: [-wide, wide, tall, -tall],
+        };
+        let viewport = &mut viewports[of];
+        scene::draw(viewport, &view, &scene, 3., &[], &[])?;
+        png(name, size, &viewport.texture.pixels()?)
+    };
+    let panel = [0., -0.35, 0.55];
+    fn press(app: &mut App, b: Btn) {
+        click(&mut app.server.registry, b)
+    }
+    fn shell(app: &App) -> &ui::shell::Shell {
+        &app.server.registry.desktop.shell
+    }
+    // The host, in theater, opens its menu from the button.
+    theater::show(&mut apps[0].server.registry, film);
+    run(&mut apps, "rested", &rest(1500))?;
+    apps[0].server.registry.desktop.shell.theater.menu = true;
+    press(&mut apps[0], Btn::Open(Panel::Theater));
+    run(&mut apps, "rested", &rest(800))?;
+    look(&apps, 0, "lobby-button", panel)?;
+    press(&mut apps[0], Btn::Lobby(Act::Card));
+    run(&mut apps, "rested", &rest(800))?;
+    look(&apps, 0, "lobby-menu", panel)?;
+    press(&mut apps[0], Btn::Lobby(Act::Host));
+    run(&mut apps, "open", &|a| {
+        shell(&a[0]).multiplayer.link.status != Status::Opening
+    })?;
+    let Status::Hosting(code) = shell(&apps[0]).multiplayer.link.status.clone() else {
+        panic!("{:?}", shell(&apps[0]).multiplayer.link.trouble)
+    };
+    // The guest is asked for the password, and types it.
+    press(&mut apps[1], Btn::Open(Panel::Lobby));
+    press(&mut apps[1], Btn::Lobby(Act::Type(Field::Code)));
+    for c in "Seasonal deck organ".chars() {
+        press(
+            &mut apps[1],
+            match c {
+                ' ' => Btn::Code(57),
+                c => Btn::Key(c),
+            },
+        )
+    }
+    run(&mut apps, "rested", &rest(600))?;
+    look(&apps, 1, "lobby-typing", [0., -0.55, 0.65])?;
+    let link = &mut apps[1].server.registry.desktop.shell.multiplayer;
+    link.join(&code);
+    run(&mut apps, "asked", &|a| {
+        shell(&a[1]).multiplayer.field == Some(Field::Key)
+    })?;
+    assert_eq!(shell(&apps[0]).multiplayer.link.players.len(), 1);
+    for c in "paws".chars() {
+        press(&mut apps[1], Btn::Key(c))
+    }
+    press(&mut apps[1], Btn::Lobby(Act::Done));
+    run(&mut apps, "the film", &|a| {
+        let r = &a[1].server.registry;
+        let screen = r.desktop.shell.theater.screen;
+        screen.is_some_and(|id| chrome::label(&r.windows[&id]).0 == APP)
+    })?;
+    run(&mut apps, "seen", &|a| {
+        a.iter().all(|a| {
+            let link = &shell(a).multiplayer.link;
+            link.players.len() == 2 && link.others.iter().any(|o| o.body.head.is_some())
+        })
+    })?;
+    run(&mut apps, "rested", &rest(5000))?;
+    look(&apps, 0, "lobby-host", panel)?;
+    look(&apps, 0, "lobby-host-beside", [1.2, -0.2, 1.])?;
+    look(&apps, 0, "lobby-host-other-side", [-1.2, -0.2, 1.])?;
+    look(&apps, 1, "lobby-guest", [0., 0., 1.2])?;
+    let [host, guest] = [0, 1].map(|i| shell(&apps[i]).theater.seat());
+    assert_ne!(host, guest);
+    // The guest looks at their panel, and takes another seat there.
+    apps[1].server.registry.desktop.shell.theater.menu = true;
+    press(&mut apps[1], Btn::Open(Panel::Theater));
+    press(&mut apps[1], Btn::Seat(host));
+    press(&mut apps[1], Btn::Seat(3));
+    run(&mut apps, "moved", &|a| shell(&a[1]).theater.seat() == 3)?;
+    run(&mut apps, "rested", &rest(1000))?;
+    look(&apps, 1, "lobby-guest-panel", panel)?;
+    // The host's room is everyone's.
+    press(&mut apps[0], Btn::Lights);
+    let deck = theater::Scene::Room(environment::World::Deck);
+    press(&mut apps[0], Btn::Scene(deck));
+    run(&mut apps, "followed", &|a| {
+        let [host, guest] = [0, 1].map(|i| shell(&a[i]).theater.room());
+        host == guest
+    })?;
+    run(&mut apps, "rested", &rest(1500))?;
+    look(&apps, 1, "lobby-deck", [0., 0., 1.2])?;
+    look(&apps, 1, "lobby-deck-beside", [1.2, -0.2, 1.])?;
+    look(&apps, 1, "lobby-deck-other-side", [-1.2, -0.2, 1.])?;
+    // It closes, and the guest is back on their desktop.
+    press(&mut apps[0], Btn::Lobby(Act::Leave));
+    run(&mut apps, "over", &|a| {
+        let r = &a[1].server.registry;
+        !r.desktop.shell.theater.active() && r.windows.is_empty()
+    })?;
+    let link = &shell(&apps[1]).multiplayer.link;
+    assert_eq!(link.status, Status::Off);
+    assert_eq!(link.trouble.as_deref(), Some("The lobby has closed"));
+    assert!(shell(&apps[0]).theater.active());
+    Ok(())
+}
+/// A browser joins a lobby, takes another seat, and is told when it closes.
+/// Set `VERON_TUNNEL` to have it come through Cloudflare, and
+/// `VERON_SCENE_DIR` to keep the pictures.
+#[test]
+#[ignore = "needs Vulkan, mpv, ffmpeg, Chrome, bun and web/dist"]
+fn a_browser_watches_along() -> Result<()> {
+    use crate::lobby::{self, Status};
+    use ui::shell::{Btn, click, lobby::Act, theater};
+    let mut time = 0;
+    let mut app = headless()?;
+    app.server.initial_size = Some(layout::DEFAULT);
+    // Something that moves, and hums so low that nobody hears it.
+    let _film = scopeguard::guard(
+        Command::new("mpv")
+            .args(["--no-config", "--no-terminal", "--volume=20"])
+            .arg("--audio-file=av://lavfi:sine=f=440:d=600")
+            .arg("av://lavfi:testsrc2=s=1280x720:r=60:d=600")
+            .env("WAYLAND_DISPLAY", app.socket.socket_name().unwrap())
+            .env_remove("DISPLAY")
+            .spawn()?,
+        |mut c| {
+            let _ = c.kill();
+            let _ = c.wait();
+        },
+    );
+    let film = first_window(&mut app, &mut time)?;
+    let tunnel = std::env::var_os("VERON_TUNNEL").is_some();
+    let link = &mut app.server.registry.desktop.shell.multiplayer.link;
+    link.local = !tunnel;
+    link.settings.name = "Pxl".into();
+    link.settings.password = "paws".into();
+    theater::show(&mut app.server.registry, film);
+    click(&mut app.server.registry, Btn::Lobby(Act::Host));
+    let mut step = |app: &mut App| {
+        std::thread::sleep(Duration::from_millis(8));
+        time += 16;
+        app.tick(time, |server, pointer| {
+            let head = scene::tests::eye([0.1, 1.2, 0.2], 0.3, 0.);
+            server.registry.desktop.shell.head = Some(head);
+            pointer.deliver(server, input::Sample::default(), time);
+            Ok(())
+        })
+    };
+    let start = Instant::now();
+    let code = loop {
+        let link = &app.server.registry.desktop.shell.multiplayer.link;
+        match &link.status {
+            Status::Hosting(code) => break code.clone(),
+            Status::Off => anyhow::bail!("no lobby: {:?}", link.trouble),
+            _ => {}
+        }
+        anyhow::ensure!(start.elapsed() < Duration::from_secs(40), "no tunnel");
+        step(&mut app)?
+    };
+    let address = match tunnel {
+        true => lobby::link(&code),
+        false => format!("http://{code}/"),
+    };
+    let mut browser = scopeguard::guard(
+        Command::new("bun")
+            .args(["scripts/guest.ts", &address, "paws"])
+            .args(std::env::var_os("VERON_SCENE_DIR"))
+            .current_dir("web")
+            .spawn()?,
+        |mut c| {
+            let _ = c.kill();
+            let _ = c.wait();
+        },
+    );
+    let start = Instant::now();
+    let mut seats = std::collections::BTreeSet::new();
+    let mut came = None;
+    let ended = loop {
+        anyhow::ensure!(start.elapsed() < Duration::from_secs(150), "it hangs");
+        step(&mut app)?;
+        let link = &app.server.registry.desktop.shell.multiplayer.link;
+        if let Some(them) = link.players.iter().find(|p| p.name == "Fox") {
+            came.get_or_insert_with(Instant::now);
+            seats.insert(them.seat);
+        }
+        // It has seen everything by now.
+        if came.is_some_and(|v| v.elapsed() > Duration::from_secs(28)) && link.status != Status::Off
+        {
+            assert!(link.others.iter().any(|o| o.body.head.is_some()));
+            click(&mut app.server.registry, Btn::Lobby(Act::Leave))
+        }
+        if let Some(ended) = browser.try_wait()? {
+            break ended;
+        }
+    };
+    assert!(ended.success());
+    assert_eq!(seats.len(), 2, "they stayed in their seat");
+    Ok(())
+}

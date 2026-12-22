@@ -33,8 +33,7 @@ impl Screen {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-#[cfg_attr(test, derive(serde::Serialize))]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
 pub enum World {
     Cinema,
     Deck,
@@ -126,6 +125,8 @@ pub struct Plan {
 }
 pub struct Seat {
     pub row: char,
+    /// What it is called along with its row, by tests and who writes them.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub number: u8,
     /// Where the eyes of someone in it are.
     pub eye: Point,

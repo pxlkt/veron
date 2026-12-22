@@ -11,6 +11,7 @@ pub mod games;
 mod grab;
 mod keyboard;
 mod launcher;
+pub mod lobby;
 mod notifications;
 pub mod now;
 pub mod pins;
@@ -61,17 +62,20 @@ pub enum Panel {
     Control,
     Theater,
     Share,
+    /// Watching together, without theater's panel beside it.
+    Lobby,
     /// What was selected on the now bar.
     Activity,
 }
 impl Panel {
-    const ALL: [Self; 7] = [
+    const ALL: [Self; 8] = [
         Self::Launcher,
         Self::Keyboard,
         Self::Notifications,
         Self::Control,
         Self::Theater,
         Self::Share,
+        Self::Lobby,
         Self::Activity,
     ];
     /// Its surface's key.
@@ -83,6 +87,7 @@ impl Panel {
             Self::Control => "control",
             Self::Theater => "theater",
             Self::Share => "share",
+            Self::Lobby => "lobby",
             Self::Activity => "activity",
         }
     }
@@ -160,6 +165,7 @@ pub enum Btn {
     Capitals,
     Cinema,
     Exit,
+    Lobby(lobby::Act),
     /// End veron, after asking.
     Quit,
     Close(Id),
@@ -221,6 +227,7 @@ pub struct Shell {
     pub now: now::State,
     pub activity: activity::State,
     pub share: share::State,
+    pub multiplayer: lobby::State,
     launcher: launcher::State,
     pub pins: pins::Pins,
     keyboard: keyboard::State,
@@ -254,6 +261,14 @@ impl Shell {
         if p != Some(Panel::Launcher) {
             self.launcher.search = false
         }
+        self.multiplayer.field = None
+    }
+    /// Whether a panel is there to be used. The keyboard is there beside one
+    /// that asks for something to be typed, unless another is out.
+    fn up(&self, p: Panel) -> bool {
+        let types =
+            p == Panel::Keyboard && self.multiplayer.field.is_some() && !self.keyboard.apart.open();
+        self.open == Some(p) || types
     }
     fn motion(&self, p: Panel) -> &Tween {
         &self.panels[p as usize]
@@ -388,6 +403,7 @@ pub fn update(r: &mut Registry, time: u32) {
     }
     games::update(r);
     theater::update(r);
+    lobby::update(r, since);
     screenshot::update(r);
     game::update(&mut r.desktop);
     share::update(r);
@@ -418,6 +434,9 @@ pub fn update(r: &mut Registry, time: u32) {
         })
         .fold(radial * DIM_WINDOWS, f32::max);
     s.keyboard.update(now, s.now.any());
+    // What asks for something to be typed brings the keyboard along.
+    let up = s.up(Panel::Keyboard);
+    s.panels[Panel::Keyboard as usize].toggle(now, up, PANEL, Ease::Out);
     // The taskbar steps away in theater until X calls it back, and carries
     // the theater button while there.
     let in_theater = s.theater.active();
@@ -459,6 +478,7 @@ pub fn surfaces(r: &Registry) -> Vec<Spec> {
             Panel::Control => control::draw(d, a),
             Panel::Theater => theater::draw(r, a),
             Panel::Share => share::draw(r, a),
+            Panel::Lobby => lobby::draw(d, a),
             Panel::Activity => activity::draw(d, a),
         };
         // Beneath its buttons, the whole panel is a handle.
@@ -471,7 +491,7 @@ pub fn surfaces(r: &Registry) -> Vec<Spec> {
             },
         );
         // On its way out it is no longer in the way.
-        if s.open != Some(p) {
+        if !s.up(p) {
             spec.regions.clear();
             spec.solid = false
         }
@@ -578,7 +598,10 @@ pub(crate) fn click(r: &mut Registry, b: Btn) {
         Btn::Symbols => s.keyboard.symbols = !s.keyboard.symbols,
         Btn::Tilt => s.keyboard.upright = !s.keyboard.upright,
         Btn::Key(_) | Btn::Code(_) => {
-            if s.launcher.search {
+            if s.multiplayer.field.is_some() {
+                s.keyboard.shift = false;
+                s.multiplayer.key(b)
+            } else if s.launcher.search {
                 s.launcher.edit(b)
             } else {
                 keyboard::type_key(r, b)
@@ -604,6 +627,9 @@ pub(crate) fn click(r: &mut Registry, b: Btn) {
             games::quit(r);
             theater::exit(r)
         }
+        Btn::Lobby(act) => lobby::click(r, act),
+        // The host has the seats, and says whether this one is free.
+        Btn::Seat(seat) if s.multiplayer.guest() => s.multiplayer.link.sit(seat),
         Btn::Quit => s.quitting |= s.control.quit(now),
         Btn::Tab(_)
         | Btn::Scene(_)

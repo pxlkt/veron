@@ -57,7 +57,7 @@ export interface Placement {
 /** The film: whatever is on theater's screen. */
 export interface Screen {
   /** Null while nothing plays. */
-  picture: HTMLVideoElement | HTMLCanvasElement | null;
+  picture: HTMLVideoElement | HTMLCanvasElement | VideoFrame | null;
   place: Placement;
   alpha: number;
 }
@@ -91,6 +91,9 @@ export interface Frame {
   screen: Screen | null;
   surfaces: Surface[];
   beams: Beam[];
+  /** Everyone else in the room: where each part of src/render/people.ts
+   *  stands. */
+  people?: Matrix[][];
 }
 /** How far up the page shows, for each meter ahead. */
 export const PAGE_VIEW = 0.72;

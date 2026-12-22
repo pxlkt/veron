@@ -1,0 +1,316 @@
+//! The host's side of a lobby: a web server on this computer alone, which the
+//! tunnel makes reachable. It hands out the browser's Veron and speaks `wire`
+//! with everyone who joins.
+use super::{
+    hall::{Hall, Media},
+    wire::{self, Body, FromGuest, Kind, Refusal, ToGuest},
+};
+use anyhow::{Context, Result};
+use axum::{
+    Json, Router,
+    extract::{
+        State, WebSocketUpgrade,
+        ws::{Message, WebSocket},
+    },
+    http::{HeaderMap, StatusCode, Uri, header},
+    response::{IntoResponse, Response},
+    routing::get,
+};
+use std::{collections::HashMap, path::Path, sync::Arc, time::Duration};
+use tokio::{
+    sync::{Semaphore, broadcast::error::RecvError},
+    time::{Instant, MissedTickBehavior, interval, sleep, timeout},
+};
+
+/// Where everyone is goes out this often, and comes in as often.
+pub const BODIES: Duration = Duration::from_millis(33);
+/// A connection that says nothing for this long is over. Every `PING` it is
+/// asked to.
+const SILENCE: Duration = Duration::from_secs(30);
+const PING: Duration = Duration::from_secs(10);
+/// How long one has to say who they are, and to take a message.
+const PATIENCE: Duration = Duration::from_secs(15);
+/// A wrong password is answered only after this.
+const WRONG: Duration = Duration::from_secs(1);
+/// Guests have only short things to say.
+const LONGEST: usize = 4096;
+/// Connections at a time, those that have yet to join too.
+const CONNECTIONS: usize = 48;
+
+type Files = HashMap<String, (&'static str, bytes::Bytes)>;
+#[derive(Clone)]
+struct Shared {
+    hall: Arc<Hall>,
+    files: Arc<Files>,
+    open: Arc<Semaphore>,
+}
+pub struct Server {
+    pub port: u16,
+    runtime: Option<tokio::runtime::Runtime>,
+}
+impl Server {
+    /// `page` is the directory with the browser's Veron, built.
+    pub fn start(hall: Arc<Hall>, page: &Path) -> Result<Self> {
+        let mut files = Files::new();
+        read(page, page, &mut files)
+            .with_context(|| format!("the browser's Veron is not in {}", page.display()))?;
+        let shared = Shared {
+            hall,
+            files: Arc::new(files),
+            open: Arc::new(Semaphore::new(CONNECTIONS)),
+        };
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .thread_name("lobby")
+            .enable_all()
+            .build()?;
+        let listener = runtime.block_on(tokio::net::TcpListener::bind(("127.0.0.1", 0)))?;
+        let port = listener.local_addr()?.port();
+        let app = Router::new()
+            .route(wire::PATH, get(connect))
+            .route(wire::ABOUT, get(about))
+            .fallback(get(file))
+            .with_state(shared);
+        runtime.spawn(async move {
+            if let Err(e) = axum::serve(listener, app).await {
+                eprintln!("lobby: {e}")
+            }
+        });
+        Ok(Self {
+            port,
+            runtime: Some(runtime),
+        })
+    }
+}
+impl Drop for Server {
+    fn drop(&mut self) {
+        if let Some(runtime) = self.runtime.take() {
+            runtime.shutdown_background()
+        }
+    }
+}
+/// All files under `dir`, by their paths on the server.
+fn read(root: &Path, dir: &Path, files: &mut Files) -> Result<()> {
+    for entry in std::fs::read_dir(dir)? {
+        let path = entry?.path();
+        if path.is_dir() {
+            read(root, &path, files)?;
+            continue;
+        }
+        let kind = match path.extension().and_then(|v| v.to_str()) {
+            Some("html") => "text/html; charset=utf-8",
+            Some("js") => "text/javascript",
+            Some("css") => "text/css",
+            Some("json") => "application/json",
+            Some("wasm") => "application/wasm",
+            Some("png") => "image/png",
+            Some("svg") => "image/svg+xml",
+            Some("woff2") => "font/woff2",
+            _ => "application/octet-stream",
+        };
+        // Browsers ask for a space like this.
+        let name = path.strip_prefix(root)?.to_string_lossy();
+        let name = name.replace(' ', "%20");
+        files.insert(format!("/{name}"), (kind, std::fs::read(&path)?.into()));
+    }
+    Ok(())
+}
+async fn file(State(shared): State<Shared>, uri: Uri) -> Response {
+    let path = match uri.path() {
+        "/" => "/index.html",
+        path => path,
+    };
+    let Some((kind, bytes)) = shared.files.get(path) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    // What is under assets has its contents in its name.
+    let cache = if path.starts_with("/assets/") {
+        "public, max-age=31536000, immutable"
+    } else {
+        "no-cache"
+    };
+    let headers = [
+        (header::CONTENT_TYPE, *kind),
+        (header::CACHE_CONTROL, cache),
+        (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+    ];
+    (headers, bytes.clone()).into_response()
+}
+/// Whose lobby it is, and whether it asks for a password.
+async fn about(State(shared): State<Shared>) -> impl IntoResponse {
+    let about = serde_json::json!({
+        "host": shared.hall.host(), "password": shared.hall.locked(),
+    });
+    ([(header::CACHE_CONTROL, "no-store")], Json(about))
+}
+/// Whether a page of this very server asks, or something that is no page.
+fn own(headers: &HeaderMap) -> bool {
+    let text = |name| headers.get(name).and_then(|v| v.to_str().ok());
+    let Some(origin) = text(header::ORIGIN) else {
+        return true;
+    };
+    let from = origin.split_once("://").map(|(_, host)| host);
+    from.is_some() && from == text(header::HOST)
+}
+async fn connect(
+    State(shared): State<Shared>,
+    headers: HeaderMap,
+    upgrade: WebSocketUpgrade,
+) -> Response {
+    if !own(&headers) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let Ok(place) = shared.open.clone().try_acquire_owned() else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+    upgrade
+        .max_message_size(LONGEST)
+        .max_frame_size(LONGEST)
+        .on_upgrade(move |mut socket| async move {
+            let _place = place;
+            let hall = shared.hall;
+            let Some(id) = enter(&mut socket, &hall).await else {
+                return;
+            };
+            // Whatever ends the connection, they are gone from the list.
+            let _gone = scopeguard::guard(hall.clone(), |hall| hall.leave(id));
+            attend(&mut socket, &hall, id).await;
+        })
+}
+async fn say(socket: &mut WebSocket, message: Message) -> Option<()> {
+    timeout(PATIENCE, socket.send(message)).await.ok()?.ok()
+}
+async fn tell(socket: &mut WebSocket, what: &ToGuest) -> Option<()> {
+    say(
+        socket,
+        Message::Text(serde_json::to_string(what).ok()?.into()),
+    )
+    .await
+}
+/// Wait for someone to say who they are and let them in.
+async fn enter(socket: &mut WebSocket, hall: &Hall) -> Option<u16> {
+    let first = timeout(PATIENCE, socket.recv()).await.ok()??.ok()?;
+    let Ok(FromGuest::Join { name, password }) = serde_json::from_str(first.to_text().ok()?) else {
+        return None;
+    };
+    match hall.join(&name, &password) {
+        Ok(id) => match tell(socket, &ToGuest::Welcome(id)).await {
+            Some(()) => Some(id),
+            None => {
+                hall.leave(id);
+                None
+            }
+        },
+        Err(why) => {
+            if why == Refusal::Password {
+                sleep(WRONG).await
+            }
+            tell(socket, &ToGuest::Refused(why)).await;
+            None
+        }
+    }
+}
+/// Pass everything on to a guest, and take what they say, until they go.
+async fn attend(socket: &mut WebSocket, hall: &Hall, id: u16) -> Option<()> {
+    let mut changes = hall.changes();
+    tell(socket, &hall.lobby()).await?;
+    let (seen, mut media) = hall.watch();
+    for Media { bytes, .. } in seen {
+        say(socket, Message::Binary(bytes)).await?
+    }
+    // Pictures were missed, and those that follow from them show nothing.
+    let mut lost = false;
+    let mut told = vec![];
+    let mut bodies = interval(BODIES);
+    bodies.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    let mut ping = interval(PING);
+    let mut heard = Instant::now();
+    loop {
+        tokio::select! {
+            message = socket.recv() => {
+                heard = Instant::now();
+                match message?.ok()? {
+                    Message::Text(text) => {
+                        if let Ok(FromGuest::Seat(seat)) = serde_json::from_str(&text) {
+                            hall.sit(id, seat)
+                        }
+                    }
+                    Message::Binary(bytes) => {
+                        if let Some((Kind::Bodies, mut rest)) = Kind::of(&bytes)
+                            && let Some(body) = Body::read(&mut rest)
+                        {
+                            hall.stand(id, body)
+                        }
+                    }
+                    Message::Close(_) => return None,
+                    _ => {}
+                }
+            }
+            changed = changes.changed() => {
+                changed.ok()?;
+                if hall.closed() {
+                    return say(socket, Message::Close(None)).await;
+                }
+                tell(socket, &hall.lobby()).await?
+            }
+            next = media.recv() => match next {
+                Ok(Media { fresh, picture, bytes }) => {
+                    lost &= !(fresh && picture);
+                    if !(lost && picture) {
+                        say(socket, Message::Binary(bytes)).await?
+                    }
+                }
+                Err(RecvError::Lagged(_)) => lost = true,
+                Err(RecvError::Closed) => return None,
+            },
+            _ = bodies.tick() => {
+                let now = hall.bodies(id);
+                if now != told {
+                    say(socket, Message::Binary(now.clone().into())).await?;
+                    told = now
+                }
+            }
+            _ = ping.tick() => {
+                if heard.elapsed() > SILENCE {
+                    return None;
+                }
+                say(socket, Message::Ping(Default::default())).await?
+            }
+        }
+    }
+}
+#[test]
+fn hands_out_the_page() -> Result<()> {
+    use std::io::{Read, Write};
+    const CLOSE: &str = "Connection: close\r\n";
+    let dir = scopeguard::guard(
+        std::env::temp_dir().join(format!("veron-page-{}", std::process::id())),
+        |dir| {
+            let _ = std::fs::remove_dir_all(dir);
+        },
+    );
+    std::fs::create_dir_all(dir.join("assets"))?;
+    std::fs::write(dir.join("index.html"), "the page")?;
+    std::fs::write(dir.join("assets/Living Room.png"), "a room")?;
+    let room = super::hall::tests::room(None);
+    let server = Server::start(Hall::new("Pxl", "paws", room, 0), &dir)?;
+    let ask = |path: &str, more: &str| -> Result<String> {
+        let mut socket = std::net::TcpStream::connect(("127.0.0.1", server.port))?;
+        write!(socket, "GET {path} HTTP/1.1\r\nHost: here\r\n{more}\r\n")?;
+        socket.set_read_timeout(Some(Duration::from_secs(2)))?;
+        let mut answer = vec![];
+        // One that stays open has said all it will.
+        let _ = socket.read_to_end(&mut answer);
+        Ok(String::from_utf8_lossy(&answer).into_owned())
+    };
+    assert!(ask("/", CLOSE)?.ends_with("the page"));
+    assert!(ask("/assets/Living%20Room.png", CLOSE)?.ends_with("a room"));
+    assert!(ask("/../Cargo.toml", CLOSE)?.starts_with("HTTP/1.1 404"));
+    let about = ask(wire::ABOUT, CLOSE)?;
+    assert!(about.contains(r#""host":"Pxl""#) && about.contains(r#""password":true"#));
+    // Pages of others may not connect.
+    let socket = "Connection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\n\
+                  Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nOrigin: https://elsewhere\r\n";
+    assert!(ask(wire::PATH, socket)?.starts_with("HTTP/1.1 403"));
+    Ok(())
+}

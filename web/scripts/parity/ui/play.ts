@@ -20,6 +20,7 @@ type Step =
   | { Shut: number }
   | { Fullscreen: [number, boolean] }
   | { Live: number }
+  | { Lobby: [number | null, [string, number][]] }
   | { Look: string | null };
 /** What there is to see, as Rust wrote it down. */
 // biome-ignore lint: read from JSON, and compared as a whole
@@ -76,6 +77,10 @@ export function* play(
     else if ("Fullscreen" in step) {
       const [id, on] = step.Fullscreen;
       r.emit({ Requested: [id, "Fullscreen", on] });
+    } else if ("Lobby" in step) {
+      const [own, players] = step.Lobby;
+      d.shell.lobby.own = own;
+      d.shell.lobby.players = players.map(([name, seat], id) => ({ id, name, seat }));
     } else share.ready(r, step.Live);
   }
 }
