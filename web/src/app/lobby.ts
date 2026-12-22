@@ -70,8 +70,8 @@ export class Lobby {
       this.hush(localStorage.getItem(MUTED) === "true", false);
     } else if ("lobby" in message) {
       this.room = message.lobby.room;
-      lobby.players = message.lobby.players;
-      this.voice.keep(new Set(lobby.players.map((p) => p.id)));
+      lobby.members = message.lobby.members;
+      this.voice.keep(new Set(lobby.members.map((p) => p.id)));
     } else if ("caption" in message) {
       lobby.said.push(message.caption);
     } else this.end(message.refused === "full" ? "The lobby is full" : "The password is another");
@@ -84,7 +84,7 @@ export class Lobby {
     this.voice.close();
     Object.assign(this.d.shell.lobby, {
       own: null,
-      players: [],
+      members: [],
       bodies: new Map(),
       levels: new Map(),
       said: [],

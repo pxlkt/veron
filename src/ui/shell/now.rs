@@ -176,7 +176,7 @@ fn going_on(r: &Registry) -> Vec<View> {
             title: title.to_string(),
             player: s.now.players.iter().find(|p| p.screen).cloned(),
             cinema: s.theater.cinema.clone(),
-            out: s.multiplayer.together() && !s.multiplayer.guest(),
+            out: s.lobby.together() && !s.lobby.guest(),
         })
     } else if s.theater.active() {
         out.push(View::Empty)

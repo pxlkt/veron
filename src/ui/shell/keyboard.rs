@@ -279,7 +279,7 @@ pub fn type_key(r: &mut Registry, b: Btn) {
 /// Type a character of text, if the layout has a key for it, or into the
 /// lobby's menu while that asks for something.
 pub fn type_char(r: &mut Registry, ch: char) {
-    let lobby = &mut r.desktop.shell.multiplayer;
+    let lobby = &mut r.desktop.shell.lobby;
     if lobby.field.is_some() {
         return match ch {
             ' ' => lobby.key(Btn::Code(SPACE)),

@@ -1,6 +1,6 @@
 //! Who is in a lobby and what it shows. The compositor's thread, the encoders
 //! and every guest's connection share one, and none holds it for long.
-use super::wire::{self, Body, Caption, HOST, Kind, Player, Refusal, Room, ToGuest};
+use super::wire::{self, Body, Caption, HOST, Kind, Member, Refusal, Room, ToGuest};
 use crate::environment::World;
 use std::{
     sync::{
@@ -37,7 +37,7 @@ pub enum Talk {
 const SPOKEN: usize = 512;
 struct State {
     room: Room,
-    players: Vec<Player>,
+    members: Vec<Member>,
     bodies: Vec<(u16, Body)>,
     next: u16,
     /// Which film is on. One that is over may still have a picture on its way.
@@ -52,7 +52,7 @@ struct State {
 pub struct Hall {
     state: Mutex<State>,
     password: String,
-    /// Told whenever `room` or `players` is another.
+    /// Told whenever `room` or `members` is another.
     changed: watch::Sender<()>,
     media: broadcast::Sender<Media>,
     talk: broadcast::Sender<Talk>,
@@ -61,7 +61,7 @@ pub struct Hall {
     epoch: Instant,
 }
 /// A seat nobody has, as near to `wanted` as there is.
-fn free(world: Option<World>, taken: &[Player], wanted: usize) -> usize {
+fn free(world: Option<World>, taken: &[Member], wanted: usize) -> usize {
     let Some(world) = world else { return wanted };
     let seats = &world.plan().seats;
     let place = |seat: usize| {
@@ -81,7 +81,7 @@ fn free(world: Option<World>, taken: &[Player], wanted: usize) -> usize {
 }
 impl Hall {
     pub fn new(name: &str, password: &str, room: Room, seat: usize) -> Arc<Self> {
-        let host = Player {
+        let host = Member {
             id: HOST,
             name: wire::name(name),
             seat,
@@ -90,7 +90,7 @@ impl Hall {
         Arc::new(Self {
             state: Mutex::new(State {
                 room,
-                players: vec![host],
+                members: vec![host],
                 bodies: vec![],
                 next: HOST + 1,
                 film: 0,
@@ -130,17 +130,17 @@ impl Hall {
         self.guests.load(Ordering::Relaxed) > 0
     }
     pub fn host(&self) -> String {
-        self.state().players[0].name.clone()
+        self.state().members[0].name.clone()
     }
-    pub fn players(&self) -> Vec<Player> {
-        self.state().players.clone()
+    pub fn members(&self) -> Vec<Member> {
+        self.state().members.clone()
     }
     /// What everyone is told when any of it changes.
     pub fn lobby(&self) -> ToGuest {
         let state = self.state();
         ToGuest::Lobby {
             room: state.room,
-            players: state.players.clone(),
+            members: state.members.clone(),
         }
     }
     pub fn changes(&self) -> watch::Receiver<()> {
@@ -149,28 +149,28 @@ impl Hall {
     /// The host has the room like this, and sits here.
     pub fn arrange(&self, room: Room, seat: usize) {
         let mut state = self.state();
-        if state.room == room && state.players[0].seat == seat {
+        if state.room == room && state.members[0].seat == seat {
             return;
         }
         let moved = state.room.world != room.world;
         state.room = room;
-        state.players[0].seat = seat;
+        state.members[0].seat = seat;
         // Whoever sat where the host sits now moves over, and everyone finds
         // a seat in another room.
-        for i in 1..state.players.len() {
-            let Player { seat: theirs, .. } = state.players[i];
+        for i in 1..state.members.len() {
+            let Member { seat: theirs, .. } = state.members[i];
             if moved || theirs == seat {
                 let near = room
                     .world
                     .filter(|_| moved)
                     .map_or(theirs, |w| w.plan().home);
-                let (before, after) = state.players.split_at(i);
+                let (before, after) = state.members.split_at(i);
                 let others = if moved {
                     before.to_vec()
                 } else {
                     [before, &after[1..]].concat()
                 };
-                state.players[i].seat = free(room.world, &others, near)
+                state.members[i].seat = free(room.world, &others, near)
             }
         }
         drop(state);
@@ -181,15 +181,15 @@ impl Hall {
             return Err(Refusal::Password);
         }
         let mut state = self.state();
-        if state.players.len() >= MOST {
+        if state.members.len() >= MOST {
             return Err(Refusal::Full);
         }
         let id = state.next;
         state.next = state.next.checked_add(1).unwrap_or(HOST + 1);
         let world = state.room.world;
-        let seat = free(world, &state.players, world.map_or(0, |w| w.plan().home));
+        let seat = free(world, &state.members, world.map_or(0, |w| w.plan().home));
         let name = wire::name(name);
-        state.players.push(Player {
+        state.members.push(Member {
             id,
             name,
             seat,
@@ -202,7 +202,7 @@ impl Hall {
     }
     pub fn leave(&self, id: u16) {
         let mut state = self.state();
-        state.players.retain(|p| p.id != id);
+        state.members.retain(|p| p.id != id);
         state.bodies.retain(|b| b.0 != id);
         self.guests.fetch_sub(1, Ordering::Relaxed);
         drop(state);
@@ -214,22 +214,22 @@ impl Hall {
         let Some(world) = state.room.world else {
             return;
         };
-        let taken = state.players.iter().any(|p| p.seat == seat);
+        let taken = state.members.iter().any(|p| p.seat == seat);
         if taken || seat >= world.plan().seats.len() {
             return;
         }
-        if let Some(player) = state.players.iter_mut().find(|p| p.id == id) {
-            player.seat = seat
+        if let Some(member) = state.members.iter_mut().find(|p| p.id == id) {
+            member.seat = seat
         }
         drop(state);
         self.changed.send_replace(());
     }
     pub fn mute(&self, id: u16, muted: bool) {
         let mut state = self.state();
-        let Some(player) = state.players.iter_mut().find(|p| p.id == id) else {
+        let Some(member) = state.members.iter_mut().find(|p| p.id == id) else {
             return;
         };
-        if std::mem::replace(&mut player.muted, muted) != muted {
+        if std::mem::replace(&mut member.muted, muted) != muted {
             drop(state);
             self.changed.send_replace(());
         }
@@ -357,7 +357,7 @@ pub mod tests {
         let home = World::Cinema.plan().home;
         let hall = Hall::new("Pxl", "", room(Some(World::Cinema)), home);
         let ids: Vec<_> = (0..4).map(|_| hall.join("a", "").unwrap()).collect();
-        let seats = |hall: &Hall| hall.players().iter().map(|p| p.seat).collect::<Vec<_>>();
+        let seats = |hall: &Hall| hall.members().iter().map(|p| p.seat).collect::<Vec<_>>();
         let apart = |seats: &[usize]| {
             let mut seats = seats.to_vec();
             seats.sort();
@@ -379,7 +379,7 @@ pub mod tests {
         let there = seats(&hall);
         assert!(there.iter().all(|s| *s < deck.plan().seats.len()));
         hall.leave(ids[1]);
-        assert_eq!(hall.players().len(), 4)
+        assert_eq!(hall.members().len(), 4)
     }
     #[test]
     fn the_password_is_asked_and_the_room_fills() {
@@ -415,7 +415,7 @@ pub mod tests {
         assert!(talk.try_recv().is_err());
         hall.mute(id, true);
         hall.mute(99, true);
-        assert_eq!(hall.players().iter().filter(|p| p.muted).count(), 1)
+        assert_eq!(hall.members().iter().filter(|p| p.muted).count(), 1)
     }
     #[test]
     fn who_comes_late_starts_at_a_whole_picture() {

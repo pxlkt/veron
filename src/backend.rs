@@ -280,7 +280,7 @@ impl Backend {
     /// Show the lobby what is on theater's screen.
     fn project(&mut self, r: &Registry) {
         let s = &r.desktop.shell;
-        let Some((hall, quality)) = s.multiplayer.link.film() else {
+        let Some((hall, quality)) = s.lobby.link.film() else {
             self.lobby = None;
             return;
         };

@@ -6,7 +6,7 @@ use super::*;
 use crate::{
     environment::World,
     geom::pixels,
-    lobby::{Status, wire::Player},
+    lobby::{Status, wire::Member},
     registry::Event,
 };
 use canvas::{Align, Canvas, Item, Weight};
@@ -56,7 +56,7 @@ enum Step {
     Fullscreen(Id, bool),
     /// An app has what it asked to be shown.
     Live(u32),
-    /// In a lobby as this player, or in none, and who is in it and where.
+    /// In a lobby as this member, or in none, and who is in it and where.
     Lobby(Option<u16>, &'static [(&'static str, usize)]),
     /// Where others in it have their heads, from their seats, and how loud who
     /// of them speaks.
@@ -483,10 +483,10 @@ fn play(export: &mut Export, name: &str, steps: Vec<Step>) -> Result<Value> {
                 }
             }
             Lobby(own, seats) => {
-                let link = &mut app.server.registry.desktop.shell.multiplayer.link;
+                let link = &mut app.server.registry.desktop.shell.lobby.link;
                 link.status = own.map_or(Status::Off, Status::Watching);
-                link.players = (seats.iter().zip(0..))
-                    .map(|(&(name, seat), id)| Player {
+                link.members = (seats.iter().zip(0..))
+                    .map(|(&(name, seat), id)| Member {
                         id,
                         name: name.into(),
                         seat,
@@ -495,17 +495,17 @@ fn play(export: &mut Export, name: &str, steps: Vec<Step>) -> Result<Value> {
                     .collect()
             }
             Others(heads, levels) => {
-                let link = &mut app.server.registry.desktop.shell.multiplayer.link;
+                let link = &mut app.server.registry.desktop.shell.lobby.link;
                 link.pretend(heads, levels)
             }
             Say(id, text) => {
-                let link = &mut app.server.registry.desktop.shell.multiplayer.link;
+                let link = &mut app.server.registry.desktop.shell.lobby.link;
                 let text = text.into();
                 link.said.push(crate::lobby::wire::Caption { id, text })
             }
             Mute(id) => {
-                let link = &mut app.server.registry.desktop.shell.multiplayer.link;
-                link.players[id as usize].muted = true
+                let link = &mut app.server.registry.desktop.shell.lobby.link;
+                link.members[id as usize].muted = true
             }
             Fullscreen(id, on) => {
                 (app.server.registry).emit(Event::Requested(id, Mode::Fullscreen, on))

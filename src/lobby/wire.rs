@@ -12,7 +12,7 @@ pub const PATH: &str = "/lobby";
 pub const ABOUT: &str = "/lobby/about";
 /// How a room sounds is there, by its name and as a WAV file.
 pub const ACOUSTICS: &str = "/lobby/acoustics/";
-/// The host is always this one of the players.
+/// The host is always this one of the members.
 pub const HOST: u16 = 0;
 
 /// What the host has chosen for everyone to see.
@@ -29,7 +29,7 @@ pub struct Room {
     pub size: i32,
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Player {
+pub struct Member {
     pub id: u16,
     pub name: String,
     /// By its place in the room's plan.
@@ -54,12 +54,12 @@ pub enum Refusal {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ToGuest {
-    /// They are in, as this player.
+    /// They are in, as this member.
     Welcome(u16),
     Refused(Refusal),
     Lobby {
         room: Room,
-        players: Vec<Player>,
+        members: Vec<Member>,
     },
     Caption(Caption),
 }

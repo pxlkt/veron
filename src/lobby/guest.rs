@@ -4,7 +4,7 @@ use super::{
     matroska::Writer,
     tunnel::{DOMAIN, bound},
     voice::Ears,
-    wire::{self, Body, Caption, FromGuest, Kind, Player, Refusal, Room, ToGuest, stamp},
+    wire::{self, Body, Caption, FromGuest, Kind, Member, Refusal, Room, ToGuest, stamp},
 };
 use anyhow::{Context, Result};
 use bytes::Bytes;
@@ -34,7 +34,7 @@ const WAITING: usize = 512;
 
 pub enum Told {
     Welcome(u16),
-    Lobby(Room, Vec<Player>),
+    Lobby(Room, Vec<Member>),
     /// Where everyone else is.
     Bodies(Vec<(u16, Body)>),
     Caption(Caption),
@@ -188,8 +188,8 @@ async fn attend(
                             return Ok("");
                         }
                         ToGuest::Refused(Refusal::Full) => return Ok("The lobby is full"),
-                        ToGuest::Lobby { room, players } => {
-                            let _ = tell.send(Told::Lobby(room, players));
+                        ToGuest::Lobby { room, members } => {
+                            let _ = tell.send(Told::Lobby(room, members));
                         }
                         ToGuest::Caption(caption) => {
                             let _ = tell.send(Told::Caption(caption));

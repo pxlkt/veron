@@ -131,9 +131,9 @@ fn home(c: &mut Canvas, d: &Desktop) {
         all => format!("{} connected", all.len()),
     };
     let page = |page: Page| (page.title(), Btn::Settings(page));
-    let together = ("Multiplayer", Btn::Open(Panel::Lobby));
+    let together = ("Watch together", Btn::Open(Panel::Lobby));
     for (i, (glyph, note, (title, b))) in [
-        (Glyph::Group, s.multiplayer.note(), together),
+        (Glyph::Group, s.lobby.note(), together),
         (
             Glyph::Landscape,
             d.environment.name(),

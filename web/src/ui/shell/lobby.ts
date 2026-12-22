@@ -43,9 +43,9 @@ export interface Caption {
   text: string;
 }
 export class State {
-  /** Which of the players we are, while in a lobby. */
+  /** Which of the members we are, while in a lobby. */
   own: number | null = null;
-  players: Member[] = [];
+  members: Member[] = [];
   /** Our microphone is off, or there is none. */
   muted = false;
   silent = false;
@@ -65,7 +65,7 @@ export class State {
   update(now: number, since: number): void {
     this.out.toggle(now, this.guest(), PANEL, "Out");
     const before = this.people;
-    this.people = this.players.flatMap(({ id, name, muted }) => {
+    this.people = this.members.flatMap(({ id, name, muted }) => {
       const body = id === this.own ? undefined : this.bodies.get(id);
       if (!body) return [];
       const person = before.find((p) => p.id === id) ?? new tags.Person(id, body);
@@ -77,7 +77,7 @@ export class State {
   }
   /** Whether someone else sits there. */
   taken(seat: number): boolean {
-    return this.players.some((p) => p.id !== (this.own ?? 0) && p.seat === seat);
+    return this.members.some((p) => p.id !== (this.own ?? 0) && p.seat === seat);
   }
 }
 /** The button at `x`, or what has come out of the card. Says how wide it
@@ -99,9 +99,9 @@ export function draw(c: Canvas, s: State, x: number, now: number): void {
 }
 function card(c: Canvas, s: State, x: number): void {
   const left = x + EDGE;
-  c.line([left + 2, 12, 200, 26], s.guest() ? "Players here" : "Multiplayer", 16, "Bright");
+  c.line([left + 2, 12, 200, 26], s.guest() ? "People here" : "Watch together", 16, "Bright");
   if (!s.guest()) return;
-  players(c, s, left);
+  members(c, s, left);
   const half = (INNER - 8) / 2;
   mic(c, s, [left, FOOT, half, LAST]);
   c.button([left + half + 8, FOOT, half, LAST], { Text: "Leave" }, { Lobby: "Leave" });
@@ -119,26 +119,26 @@ function mic(c: Canvas, s: State, r: Rect): void {
   c.hit(r, BUTTON_RADIUS, { Lobby: "Mic" });
 }
 /** Everyone, the host first, and how many they are. */
-function players(c: Canvas, s: State, left: number): void {
-  const all = s.players;
+function members(c: Canvas, s: State, left: number): void {
+  const all = s.members;
   c.tail([left + INNER - 42, 12, 40, 26], `${all.length}`, 14, "Dim");
   const columns = all.length > ROWS ? 2 : 1;
   const each = INNER / columns;
-  for (const [i, player] of all.slice(0, ROWS * columns).entries()) {
+  for (const [i, member] of all.slice(0, ROWS * columns).entries()) {
     const x = left + Math.floor(i / ROWS) * each;
     const y = 48 + (i % ROWS) * ROW;
-    row(c, s, player, i === 0 && columns === 1, [x, y, each, ROW]);
+    row(c, s, member, i === 0 && columns === 1, [x, y, each, ROW]);
   }
 }
 /** Someone's picture and name, a ring round it while they speak, and a mark if
  *  their microphone is off. */
-function row(c: Canvas, s: State, player: Member, host: boolean, [x, y, w, h]: Rect): void {
+function row(c: Canvas, s: State, member: Member, host: boolean, [x, y, w, h]: Rect): void {
   const picture: Pair = [x + 3, y + (h - PICTURE) / 2];
   tags.face(c, picture, PICTURE);
-  if (s.levels.has(player.id)) tags.ring(c, picture, PICTURE);
+  if (s.levels.has(member.id)) tags.ring(c, picture, PICTURE);
   const from = PICTURE + 14;
   let end = w - 2;
-  if (player.muted) {
+  if (member.muted) {
     end -= 20;
     c.glyph("MicOff", [x + end, y, 18, h], 17, "Dim");
   }
@@ -146,7 +146,7 @@ function row(c: Canvas, s: State, player: Member, host: boolean, [x, y, w, h]: R
     end -= 36;
     c.line([x + end, y, 34, h], "Host", 12, "Dim");
   }
-  c.line([x + from, y, end - from - 4, h], player.name, 14, "Bright");
+  c.line([x + from, y, end - from - 4, h], member.name, 14, "Bright");
 }
 /** Where a seat's eyes are, or where someone stands without a room. */
 function stand(room: [World, Matrix] | null, d: Desktop, seat: number, beside: number): Matrix {
@@ -164,13 +164,13 @@ export function own(d: Desktop): Matrix {
 }
 /** Everyone else and where they sit, while in theater. */
 export function others(d: Desktop): [tags.Person, Matrix][] {
-  const { own, players, people } = d.shell.lobby;
+  const { own, members, people } = d.shell.lobby;
   if (!people.length || d.shell.theater.amount(d.now) < 0.5) return [];
   const room = place(d);
-  const me = players.findIndex((p) => p.id === own);
+  const me = members.findIndex((p) => p.id === own);
   return people.flatMap((person): [tags.Person, Matrix][] => {
-    const i = players.findIndex((p) => p.id === person.id);
-    return i < 0 ? [] : [[person, stand(room, d, players[i]!.seat, i - Math.max(me, 0))]];
+    const i = members.findIndex((p) => p.id === person.id);
+    return i < 0 ? [] : [[person, stand(room, d, members[i]!.seat, i - Math.max(me, 0))]];
   });
 }
 /** Where their heads are. */

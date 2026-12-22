@@ -234,7 +234,7 @@ pub struct Shell {
     pub now: now::State,
     pub activity: activity::State,
     pub share: share::State,
-    pub multiplayer: lobby::State,
+    pub lobby: lobby::State,
     launcher: launcher::State,
     pub pins: pins::Pins,
     keyboard: keyboard::State,
@@ -268,13 +268,13 @@ impl Shell {
         if p != Some(Panel::Launcher) {
             self.launcher.search = false
         }
-        self.multiplayer.field = None
+        self.lobby.field = None
     }
     /// Whether a panel is there to be used. The keyboard is there beside one
     /// that asks for something to be typed, unless another is out.
     fn up(&self, p: Panel) -> bool {
         let types =
-            p == Panel::Keyboard && self.multiplayer.field.is_some() && !self.keyboard.apart.open();
+            p == Panel::Keyboard && self.lobby.field.is_some() && !self.keyboard.apart.open();
         self.open == Some(p) || types
     }
     fn motion(&self, p: Panel) -> &Tween {
@@ -607,9 +607,9 @@ pub(crate) fn click(r: &mut Registry, b: Btn) {
         Btn::Symbols => s.keyboard.symbols = !s.keyboard.symbols,
         Btn::Tilt => s.keyboard.upright = !s.keyboard.upright,
         Btn::Key(_) | Btn::Code(_) => {
-            if s.multiplayer.field.is_some() {
+            if s.lobby.field.is_some() {
                 s.keyboard.shift = false;
-                s.multiplayer.key(b)
+                s.lobby.key(b)
             } else if s.launcher.search {
                 s.launcher.edit(b)
             } else {
@@ -632,7 +632,7 @@ pub(crate) fn click(r: &mut Registry, b: Btn) {
         Btn::Brightness(d) => s.control.step(now, d),
         Btn::Recenter => recenter(&mut r.desktop),
         Btn::Answer(id, yes) => theater::answer(r, id, yes),
-        Btn::Exit if s.multiplayer.together() => s.show(now, Some(Panel::Leave)),
+        Btn::Exit if s.lobby.together() => s.show(now, Some(Panel::Leave)),
         Btn::Exit => {
             games::quit(r);
             theater::exit(r)
@@ -640,7 +640,7 @@ pub(crate) fn click(r: &mut Registry, b: Btn) {
         Btn::TakeOut => theater::take_out(r),
         Btn::Lobby(act) => lobby::click(r, act),
         // The host has the seats, and says whether this one is free.
-        Btn::Seat(seat) if s.multiplayer.guest() => s.multiplayer.link.sit(seat),
+        Btn::Seat(seat) if s.lobby.guest() => s.lobby.link.sit(seat),
         Btn::Quit => s.quitting |= s.control.quit(now),
         Btn::Tab(_)
         | Btn::Scene(_)

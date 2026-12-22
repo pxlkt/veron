@@ -23,7 +23,7 @@ use std::{
     time::{Duration, Instant},
 };
 use voice::{Scene, Voice};
-use wire::{Body, Caption, HOST, Player, Room};
+use wire::{Body, Caption, HOST, Member, Room};
 
 /// Whether this could be the name of a tunnel.
 fn is_code(text: &str) -> bool {
@@ -80,7 +80,7 @@ pub enum Status {
     /// Guests come in with this code.
     Hosting(String),
     Joining,
-    /// In someone else's lobby, as this player.
+    /// In someone else's lobby, as this member.
     Watching(u16),
 }
 /// How long a closed lobby's guests have to be told.
@@ -127,7 +127,7 @@ pub struct Lobby {
     /// The lobby asks for a password, and has not had the right one.
     pub locked: bool,
     /// Everyone, the host first.
-    pub players: Vec<Player>,
+    pub members: Vec<Member>,
     /// What the host has chosen, for a guest.
     pub room: Option<Room>,
     pub others: Vec<Other>,
@@ -165,7 +165,7 @@ impl Lobby {
     pub fn watching(&self) -> bool {
         matches!(self.status, Status::Watching(_))
     }
-    /// Which of the players we are.
+    /// Which of the members we are.
     pub fn own(&self) -> u16 {
         match self.status {
             Status::Watching(id) => id,
@@ -186,7 +186,7 @@ impl Lobby {
         });
         match started {
             Ok((tunnel, server)) => {
-                self.players = hall.players();
+                self.members = hall.members();
                 self.voice = Some(self.speak(&hall));
                 self.status = match tunnel {
                     Some(_) => Status::Opening,
@@ -283,7 +283,7 @@ impl Lobby {
         self.status = Status::Off;
         self.trouble = None;
         self.room = None;
-        self.players.clear();
+        self.members.clear();
         self.others.clear()
     }
     fn over(&mut self, why: impl Into<String>) {
@@ -328,7 +328,7 @@ impl Lobby {
                     hall.fail("The captions stopped".into());
                     self.settings.captions = false
                 }
-                self.players = hall.players();
+                self.members = hall.members();
                 bodies = Some(hall.others(HOST))
             }
         }
@@ -344,9 +344,9 @@ impl Lobby {
                     }
                 }
                 guest::Told::Caption(caption) => self.said.push(caption),
-                guest::Told::Lobby(room, players) => {
+                guest::Told::Lobby(room, members) => {
                     self.room = Some(room);
-                    self.players = players
+                    self.members = members
                 }
                 guest::Told::Bodies(all) => bodies = Some(all),
                 guest::Told::Locked => self.locked = true,
@@ -357,8 +357,8 @@ impl Lobby {
             self.stand(&bodies)
         }
         // Who has left is no longer seen.
-        let players = &self.players;
-        self.others.retain(|o| players.iter().any(|p| p.id == o.id))
+        let members = &self.members;
+        self.others.retain(|o| members.iter().any(|p| p.id == o.id))
     }
     /// Have everyone here now, and speak this loud, without a lobby.
     #[cfg(test)]
@@ -374,10 +374,10 @@ impl Lobby {
     /// Everyone is here now.
     fn stand(&mut self, bodies: &[(u16, Body)]) {
         for &(id, body) in bodies {
-            let Some(place) = self.players.iter().position(|p| p.id == id) else {
+            let Some(place) = self.members.iter().position(|p| p.id == id) else {
                 continue;
             };
-            let seat = self.players[place].seat;
+            let seat = self.members[place].seat;
             match self.others.iter_mut().find(|o| o.id == id) {
                 Some(o) => {
                     // In another seat, they are not carried there.

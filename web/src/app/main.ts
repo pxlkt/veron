@@ -169,7 +169,7 @@ function attend(room: theater.Hosted, now: number): void {
   // On the page they sit straight, wherever they have walked to.
   const head = headset ? shell.aside(d) : ([0, 0, 0] as [number, number, number]);
   s.theater.follow(now, room, head);
-  const seat = s.lobby.players.find((p) => p.id === s.lobby.own)?.seat;
+  const seat = s.lobby.members.find((p) => p.id === s.lobby.own)?.seat;
   if (seat === undefined || seat === s.theater.seat[0].seat) return;
   s.theater.click(now, { Seat: seat }, head);
   page.sit();

@@ -81,9 +81,9 @@ export function* play(
       const [id, on] = step.Fullscreen;
       r.emit({ Requested: [id, "Fullscreen", on] });
     } else if ("Lobby" in step) {
-      const [own, players] = step.Lobby;
+      const [own, members] = step.Lobby;
       d.shell.lobby.own = own;
-      d.shell.lobby.players = players.map(([name, seat], id) => ({ id, name, seat, muted: false }));
+      d.shell.lobby.members = members.map(([name, seat], id) => ({ id, name, seat, muted: false }));
     } else if ("Others" in step) {
       const [heads, levels] = step.Others;
       d.shell.lobby.bodies = new Map(heads.map(([id, head]) => [id, { head, hands: [null, null] }]));
@@ -92,7 +92,7 @@ export function* play(
       const [id, text] = step.Say;
       d.shell.lobby.said.push({ id, text });
     } else if ("Mute" in step) {
-      d.shell.lobby.players[step.Mute]!.muted = true;
+      d.shell.lobby.members[step.Mute]!.muted = true;
     } else share.ready(r, step.Live);
   }
 }

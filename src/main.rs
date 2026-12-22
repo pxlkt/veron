@@ -107,7 +107,7 @@ fn main() -> Result<()> {
     if let Some(path) = files::config("game.json") {
         app.server.registry.desktop.shell.game.load(path)
     }
-    let lobby = &mut app.server.registry.desktop.shell.multiplayer.link;
+    let lobby = &mut app.server.registry.desktop.shell.lobby.link;
     lobby.display = Some(name.into());
     if let Some(path) = files::config("lobby.json") {
         lobby.load(path)

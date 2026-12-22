@@ -2754,7 +2754,7 @@ fn two_verons_watch_together() -> Result<()> {
     let film = first_window(&mut apps[0], &mut times[0])?;
     for (app, name) in apps.iter_mut().zip(["Pxl", "Fox"]) {
         let d = &mut app.server.registry.desktop;
-        let link = &mut d.shell.multiplayer.link;
+        let link = &mut d.shell.lobby.link;
         link.local = std::env::var_os("VERON_TUNNEL").is_none();
         link.settings.name = name.into();
         link.display = Some(app.socket.socket_name().unwrap().into())
@@ -2764,14 +2764,14 @@ fn two_verons_watch_together() -> Result<()> {
         .registry
         .desktop
         .shell
-        .multiplayer
+        .lobby
         .link
         .settings
         .password = "paws".into();
     // Both talk, and what they hear is kept.
     let says = std::sync::Arc::new(crate::lobby::voice::speech());
     for app in &mut apps {
-        let link = &mut app.server.registry.desktop.shell.multiplayer.link;
+        let link = &mut app.server.registry.desktop.shell.lobby.link;
         link.stage.says = says.clone();
         link.settings.captions = std::env::var_os("VERON_SPEECH_SAMPLE").is_some()
     }
@@ -2851,10 +2851,10 @@ fn two_verons_watch_together() -> Result<()> {
     look(&apps, 0, "lobby-menu", panel)?;
     press(&mut apps[0], Btn::Lobby(Act::Host));
     run(&mut apps, "open", &|a| {
-        shell(&a[0]).multiplayer.link.status != Status::Opening
+        shell(&a[0]).lobby.link.status != Status::Opening
     })?;
-    let Status::Hosting(code) = shell(&apps[0]).multiplayer.link.status.clone() else {
-        panic!("{:?}", shell(&apps[0]).multiplayer.link.trouble)
+    let Status::Hosting(code) = shell(&apps[0]).lobby.link.status.clone() else {
+        panic!("{:?}", shell(&apps[0]).lobby.link.trouble)
     };
     // The guest is asked for the password, and types it.
     press(&mut apps[1], Btn::Open(Panel::Lobby));
@@ -2870,12 +2870,12 @@ fn two_verons_watch_together() -> Result<()> {
     }
     run(&mut apps, "rested", &rest(600))?;
     look(&apps, 1, "lobby-typing", [0., -0.55, 0.65])?;
-    let link = &mut apps[1].server.registry.desktop.shell.multiplayer;
+    let link = &mut apps[1].server.registry.desktop.shell.lobby;
     link.join(&code);
     run(&mut apps, "asked", &|a| {
-        shell(&a[1]).multiplayer.field == Some(Field::Key)
+        shell(&a[1]).lobby.field == Some(Field::Key)
     })?;
-    assert_eq!(shell(&apps[0]).multiplayer.link.players.len(), 1);
+    assert_eq!(shell(&apps[0]).lobby.link.members.len(), 1);
     for c in "paws".chars() {
         press(&mut apps[1], Btn::Key(c))
     }
@@ -2887,27 +2887,27 @@ fn two_verons_watch_together() -> Result<()> {
     })?;
     run(&mut apps, "seen", &|a| {
         a.iter().all(|a| {
-            let link = &shell(a).multiplayer.link;
-            link.players.len() == 2 && link.others.iter().any(|o| o.body.head.is_some())
+            let link = &shell(a).lobby.link;
+            link.members.len() == 2 && link.others.iter().any(|o| o.body.head.is_some())
         })
     })?;
     run(&mut apps, "rested", &rest(5000))?;
     // They hear each other, from the side the other sits on.
     let speaks = |a: &[App; 2], i: usize| {
-        let link = &shell(&a[i]).multiplayer.link;
+        let link = &shell(&a[i]).lobby.link;
         link.level(1 - i as u16).is_some()
     };
     run(&mut apps, "heard", &|a| speaks(a, 0) && speaks(a, 1))?;
     if std::env::var_os("VERON_SPEECH_SAMPLE").is_some() {
         run(&mut apps, "written down", &|a| {
             a.iter().all(|a| {
-                let people = &shell(a).multiplayer.people;
+                let people = &shell(a).lobby.people;
                 people[0].said().split(' ').count() > 5
             })
         })?
     }
     for app in &apps {
-        let link = &shell(app).multiplayer.link;
+        let link = &shell(app).lobby.link;
         let played = link.stage.played.lock().unwrap().clone();
         let loud = |part: &[[f32; 2]], i: usize| part.iter().map(|v| v[i] * v[i]).sum::<f32>();
         // Not in a pause.
@@ -2969,8 +2969,8 @@ fn two_verons_watch_together() -> Result<()> {
     // Muted, the other sees it.
     press(&mut apps[1], Btn::Lobby(Act::Mic));
     run(&mut apps, "muted", &|a| {
-        let link = &shell(&a[0]).multiplayer.link;
-        link.players[1].muted && link.level(1).is_none()
+        let link = &shell(&a[0]).lobby.link;
+        link.members[1].muted && link.level(1).is_none()
     })?;
     run(&mut apps, "rested", &rest(800))?;
     look(&apps, 0, "lobby-muted", [-1.2, -0.2, 1.])?;
@@ -2988,7 +2988,7 @@ fn two_verons_watch_together() -> Result<()> {
         let r = &a[1].server.registry;
         !r.desktop.shell.theater.active() && r.windows.is_empty()
     })?;
-    let link = &shell(&apps[1]).multiplayer.link;
+    let link = &shell(&apps[1]).lobby.link;
     assert_eq!(link.status, Status::Off);
     assert_eq!(link.trouble.as_deref(), Some("The lobby has closed"));
     assert!(!shell(&apps[0]).theater.active());
@@ -3021,7 +3021,7 @@ fn a_browser_watches_along() -> Result<()> {
     );
     let film = first_window(&mut app, &mut time)?;
     let tunnel = std::env::var_os("VERON_TUNNEL").is_some();
-    let link = &mut app.server.registry.desktop.shell.multiplayer.link;
+    let link = &mut app.server.registry.desktop.shell.lobby.link;
     link.local = !tunnel;
     link.settings.name = "Pxl".into();
     link.settings.password = "paws".into();
@@ -3042,7 +3042,7 @@ fn a_browser_watches_along() -> Result<()> {
     };
     let start = Instant::now();
     let code = loop {
-        let link = &app.server.registry.desktop.shell.multiplayer.link;
+        let link = &app.server.registry.desktop.shell.lobby.link;
         match &link.status {
             Status::Hosting(code) => break code.clone(),
             Status::Off => anyhow::bail!("no lobby: {:?}", link.trouble),
@@ -3072,13 +3072,13 @@ fn a_browser_watches_along() -> Result<()> {
     let ended = loop {
         anyhow::ensure!(start.elapsed() < Duration::from_secs(150), "it hangs");
         step(&mut app)?;
-        let link = &app.server.registry.desktop.shell.multiplayer.link;
-        if let Some(them) = link.players.iter().find(|p| p.name == "Fox") {
+        let link = &app.server.registry.desktop.shell.lobby.link;
+        if let Some(them) = link.members.iter().find(|p| p.name == "Fox") {
             came.get_or_insert_with(Instant::now);
             seats.insert(them.seat);
             heard |= link.level(them.id).is_some();
             muted |= them.muted;
-            let people = &app.server.registry.desktop.shell.multiplayer.people;
+            let people = &app.server.registry.desktop.shell.lobby.people;
             said |= people.iter().any(|p| p.said().split(' ').count() > 5);
         }
         // It has seen everything by now.

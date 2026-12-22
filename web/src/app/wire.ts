@@ -18,7 +18,7 @@ export interface About {
 export type ToGuest =
   | { welcome: number }
   | { refused: "password" | "full" }
-  | { lobby: { room: Hosted; players: Member[] } }
+  | { lobby: { room: Hosted; members: Member[] } }
   | { caption: Caption };
 export type FromGuest =
   | { join: { name: string; password: string } }
@@ -33,7 +33,7 @@ export type Media =
   | { picture: Uint8Array<ArrayBuffer>; whole: boolean; stamp: number }
   | { sound: Uint8Array<ArrayBuffer>; stamp: number }
   | { bodies: Map<number, Body> }
-  /** 20 ms of what this player says, as Opus. */
+  /** 20 ms of what they say, as Opus. */
   | { voice: Uint8Array<ArrayBuffer>; id: number };
 /** Up, back and where it is, in singles: the third axis follows. */
 const PART = 9 * 4;

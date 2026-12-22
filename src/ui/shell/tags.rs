@@ -206,7 +206,7 @@ fn tag(p: &Person, now: f32) -> Canvas {
 }
 /// Over everyone's head, for whoever looks from `d`'s.
 pub fn draw(d: &Desktop, out: &mut Vec<Spec>) {
-    let m = &d.shell.multiplayer;
+    let m = &d.shell.lobby;
     let up = Pose(lobby::own(d)).axis(1);
     let viewer = Pose(d.shell.head.unwrap_or_else(|| lobby::own(d))).origin();
     let there = d.shell.theater.amount(d.now);

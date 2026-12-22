@@ -7,7 +7,7 @@ use crate::lobby::{
     self,
     avatar::{self, PARTS},
     voice::Scene,
-    wire::{Body, Player},
+    wire::{Body, Member},
 };
 use std::sync::mpsc;
 /// The card, a host's with both of its sides, and the button in its place
@@ -223,7 +223,7 @@ impl State {
 pub fn click(r: &mut Registry, act: Act) {
     let now = r.desktop.now;
     let s = &mut r.desktop.shell;
-    let m = &mut s.multiplayer;
+    let m = &mut s.lobby;
     match act {
         Act::Card => m.card = !m.card,
         Act::Type(field) => m.edit(field),
@@ -280,7 +280,7 @@ pub fn click(r: &mut Registry, act: Act) {
 }
 /// The lobby we were in is over: theater ends with its film.
 fn end(r: &mut Registry) {
-    let film = r.desktop.shell.multiplayer.film.take();
+    let film = r.desktop.shell.lobby.film.take();
     if film.is_some() && r.desktop.shell.theater.screen == film {
         theater::exit(r)
     }
@@ -311,16 +311,16 @@ pub fn update(r: &mut Registry, since: f32) {
         hands: d.aims.map(|a| a.map(within)),
     };
     let s = &mut d.shell;
-    let was = s.multiplayer.link.guest();
-    s.multiplayer.link.poll();
-    if std::mem::take(&mut s.multiplayer.link.locked) {
+    let was = s.lobby.link.guest();
+    s.lobby.link.poll();
+    if std::mem::take(&mut s.lobby.link.locked) {
         // Wherever they went while it was asked.
         if !matches!(s.open, Some(Panel::Theater | Panel::Lobby)) {
             s.show(now, Some(Panel::Lobby))
         }
-        s.multiplayer.edit(Field::Key)
+        s.lobby.edit(Field::Key)
     }
-    let m = &mut s.multiplayer;
+    let m = &mut s.lobby;
     if let Some(text) = m.pasted.as_ref().and_then(|p| p.try_recv().ok()) {
         m.pasted = None;
         // A code is all there is, whatever was typed before.
@@ -343,8 +343,8 @@ pub fn update(r: &mut Registry, since: f32) {
             people.push(tags::Person::new(o.id, o.body));
             people.len() - 1
         });
-        if let Some(player) = link.players.iter().find(|p| p.id == o.id) {
-            people[i].call(&player.name, player.muted)
+        if let Some(member) = link.members.iter().find(|p| p.id == o.id) {
+            people[i].call(&member.name, member.muted)
         }
         people[i].update(now, since, o.body, link.level(o.id))
     }
@@ -355,7 +355,7 @@ pub fn update(r: &mut Registry, since: f32) {
     }
     listen(d);
     let s = &mut d.shell;
-    let m = &mut s.multiplayer;
+    let m = &mut s.lobby;
     let (room, seat) = (s.theater.room(), s.theater.seat());
     let guest = m.link.guest();
     let screen = s.theater.screen.filter(|_| s.theater.active());
@@ -372,8 +372,8 @@ pub fn update(r: &mut Registry, since: f32) {
         s.theater.follow(now, room, head)
     }
     let me = m.link.own();
-    if let Some(player) = m.link.players.iter().find(|p| p.id == me) {
-        s.theater.click(now, Btn::Seat(player.seat), head)
+    if let Some(member) = m.link.members.iter().find(|p| p.id == me) {
+        s.theater.click(now, Btn::Seat(member.seat), head)
     }
     let known = m.film.filter(|id| r.windows.contains_key(id));
     let ours = |w: &crate::registry::Window| chrome::label(w).0 == lobby::guest::APP;
@@ -381,7 +381,7 @@ pub fn update(r: &mut Registry, since: f32) {
         // Its window opens once, and theater begins.
         (None, _) => {
             if let Some(id) = r.windows.iter().find(|(_, w)| ours(w)).map(|v| *v.0) {
-                r.desktop.shell.multiplayer.film = Some(id);
+                r.desktop.shell.lobby.film = Some(id);
                 theater::show(r, id)
             }
         }
@@ -402,14 +402,14 @@ fn listen(d: &mut Desktop) {
         speakers: heads(d),
         ..Scene::in_room(Some(&d.shell.theater.room()))
     };
-    d.shell.multiplayer.link.listen(scene)
+    d.shell.lobby.link.listen(scene)
 }
 /// Everyone else and where they sit, while in theater.
 fn others(d: &Desktop) -> impl Iterator<Item = (&tags::Person, Pose)> {
-    let m = &d.shell.multiplayer;
+    let m = &d.shell.lobby;
     let there = d.shell.theater.amount(d.now) >= 0.5;
     let place = frame(d);
-    let me = m.link.players.iter().position(|p| p.id == m.link.own());
+    let me = m.link.members.iter().position(|p| p.id == m.link.own());
     (m.link.others.iter())
         .filter(move |_| there)
         .filter_map(move |o| {
@@ -432,7 +432,7 @@ pub fn people(r: &Registry) -> Vec<[Matrix; PARTS]> {
 }
 /// The card on its own, or the one to type on.
 pub fn draw(d: &Desktop, a: f32) -> Spec {
-    let m = &d.shell.multiplayer;
+    let m = &d.shell.lobby;
     let c = if m.field.is_some() {
         typing(m)
     } else {
@@ -448,7 +448,7 @@ pub fn ask(d: &Desktop, a: f32) -> Spec {
     let [w, h] = ASK;
     let mut c = Canvas::new(w, h);
     c.fill([0., 0., w, h], 22., GLASS);
-    let guest = d.shell.multiplayer.guest();
+    let guest = d.shell.lobby.guest();
     let (title, note) = if guest {
         ("Leave the lobby?", "Exiting theater takes you out of it.")
     } else {
@@ -479,8 +479,8 @@ pub fn card(c: &mut Canvas, m: &State, x: f32, closes: bool, now: f32) {
     let left = x + EDGE;
     let title = match m.link.status {
         lobby::Status::Opening | lobby::Status::Hosting(_) => "Host Settings",
-        lobby::Status::Watching(_) => "Players here",
-        _ => "Multiplayer",
+        lobby::Status::Watching(_) => "People here",
+        _ => "Watch together",
     };
     heading(c, left, title);
     let off = m.link.status == lobby::Status::Off;
@@ -502,13 +502,13 @@ pub fn card(c: &mut Canvas, m: &State, x: f32, closes: bool, now: f32) {
                 0.,
                 HI,
             );
-            heading(c, left, "Players here");
+            heading(c, left, "People here");
             let wide = HOSTING - 2. * EDGE - SETTINGS - APART;
-            players(c, m, left, wide);
+            members(c, m, left, wide);
             mic(c, m, [left, FOOT, wide, LAST])
         }
         lobby::Status::Watching(_) => {
-            players(c, m, left, INNER);
+            members(c, m, left, INNER);
             let half = (INNER - 8.) / 2.;
             mic(c, m, [left, FOOT, half, LAST]);
             let leave = [left + half + 8., FOOT, half, LAST];
@@ -629,29 +629,29 @@ fn host(c: &mut Canvas, m: &State, left: f32, code: &str, now: f32) {
     c.button(last, "Close lobby", Btn::Lobby(Act::Leave))
 }
 /// Everyone, the host first, and how many they are.
-fn players(c: &mut Canvas, m: &State, left: f32, wide: f32) {
-    let all = &m.link.players;
+fn members(c: &mut Canvas, m: &State, left: f32, wide: f32) {
+    let all = &m.link.members;
     let count = [left + wide - 42., 12., 40., 26.];
     c.tail(count, all.len().to_string(), 14., Ink::Dim);
     let columns = if all.len() > ROWS { 2 } else { 1 };
     let each = wide / columns as f32;
-    for (i, player) in all.iter().enumerate().take(ROWS * columns) {
+    for (i, member) in all.iter().enumerate().take(ROWS * columns) {
         let x = left + (i / ROWS) as f32 * each;
         let y = 48. + (i % ROWS) as f32 * ROW;
-        row(c, m, player, i == 0 && columns == 1, [x, y, each, ROW])
+        row(c, m, member, i == 0 && columns == 1, [x, y, each, ROW])
     }
 }
 /// Someone's picture and name, a ring round it while they speak, and a mark
 /// if their microphone is off.
-fn row(c: &mut Canvas, m: &State, player: &Player, host: bool, [x, y, w, h]: Rect) {
+fn row(c: &mut Canvas, m: &State, member: &Member, host: bool, [x, y, w, h]: Rect) {
     let picture = [x + 3., y + (h - PICTURE) / 2.];
     tags::face(c, picture, PICTURE);
-    if m.link.level(player.id).is_some() {
+    if m.link.level(member.id).is_some() {
         tags::ring(c, picture, PICTURE)
     }
     let from = PICTURE + 14.;
     let mut end = w - 2.;
-    if player.muted {
+    if member.muted {
         end -= 20.;
         c.glyph(Glyph::MicOff, [x + end, y, 18., h], 17., Ink::Dim)
     }
@@ -661,7 +661,7 @@ fn row(c: &mut Canvas, m: &State, player: &Player, host: bool, [x, y, w, h]: Rec
     }
     c.line(
         [x + from, y, end - from - 4., h],
-        &*player.name,
+        &*member.name,
         14.,
         Ink::Bright,
     )

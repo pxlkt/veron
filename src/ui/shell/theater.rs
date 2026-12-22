@@ -533,7 +533,7 @@ fn clear(r: &mut Registry) {
 /// theater.
 pub fn emptied(r: &mut Registry) {
     let s = &r.desktop.shell;
-    if s.multiplayer.together() && s.theater.active() {
+    if s.lobby.together() && s.theater.active() {
         clear(r)
     } else {
         exit(r)
@@ -679,7 +679,7 @@ pub fn unmapped(r: &mut Registry, id: Id) {
 /// Finish transitions that have run out.
 pub fn update(r: &mut Registry) {
     let s = &r.desktop.shell;
-    if s.theater.screen.is_none() && !s.multiplayer.together() {
+    if s.theater.screen.is_none() && !s.lobby.together() {
         // The lobby closed, and nobody is left to watch nothing.
         exit(r)
     }
@@ -909,7 +909,7 @@ pub fn extras(r: &Registry, out: &mut Vec<Spec>) {
 pub fn draw(r: &Registry, a: f32) -> Spec {
     let d = &r.desktop;
     let s = &d.shell;
-    let (t, m) = (&s.theater, &s.multiplayer);
+    let (t, m) = (&s.theater, &s.lobby);
     let pose = s.above(d, Panel::Theater, HEIGHT, TILT);
     if m.field.is_some() {
         let pose = s.above(d, Panel::Theater, lobby::TYPING[1], TILT);
@@ -1102,7 +1102,7 @@ fn ticket(c: &mut Canvas, t: &Theater, m: &lobby::State, at: f32) {
             c.label(at, seat.row.to_string(), 9.5, Ink::Dim)
         }
         let own = m.link.own();
-        let taken = (m.link.players.iter()).any(|p| p.id != own && p.seat == i);
+        let taken = (m.link.members.iter()).any(|p| p.id != own && p.seat == i);
         let color = if t.seat[0].seat == i {
             WHITE
         } else if taken {
