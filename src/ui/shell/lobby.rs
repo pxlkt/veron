@@ -268,7 +268,7 @@ impl State {
     /// With others, or about to be.
     pub fn together(&self) -> bool {
         use lobby::Status::*;
-        matches!(self.link.status, Opening | Hosting(_) | Watching(_))
+        matches!(self.link.status, Opening | Late | Hosting(_) | Watching(_))
     }
     /// The code of our own lobby, while it is open.
     pub fn hosting(&self) -> Option<&str> {
@@ -665,6 +665,23 @@ pub fn card(c: &mut Canvas, m: &State, dressing: &dressing::State, x: f32) {
     match &m.link.status {
         lobby::Status::Off => menu(c, m, left),
         lobby::Status::Opening => wait(c, last, "Opening a tunnel…", "Cancel"),
+        lobby::Status::Late => {
+            wait(c, last, "Waiting for Cloudflare…", "Cancel");
+            for (i, line) in [
+                "It can take some minutes today.",
+                "Starting over takes longer.",
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                c.label(
+                    [left, 170. + 22. * i as f32, INNER, 20.],
+                    line,
+                    13.,
+                    Ink::Dim,
+                )
+            }
+        }
         lobby::Status::Joining => wait(c, last, "Joining…", "Cancel"),
         lobby::Status::Hosting(_) | lobby::Status::Watching(_) => {
             members(c, m, left);

@@ -83,6 +83,8 @@ pub enum Status {
     Off,
     /// The tunnel is being made.
     Opening,
+    /// It is made, and Cloudflare takes its time to make its name known.
+    Late,
     /// Guests come in with this code.
     Hosting(String),
     Joining,
@@ -317,6 +319,7 @@ impl Lobby {
             let hall = host.hall.clone();
             while let Some(told) = self.tunnel().and_then(tunnel::Tunnel::told) {
                 match told {
+                    tunnel::Told::Late => self.status = Status::Late,
                     tunnel::Told::Open(code) => self.status = Status::Hosting(code),
                     tunnel::Told::Closed(_) => self.over("Cloudflare gave no tunnel"),
                 }

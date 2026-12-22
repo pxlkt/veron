@@ -6,7 +6,11 @@ use std::{
     net::{SocketAddr, ToSocketAddrs, UdpSocket},
     os::unix::process::CommandExt,
     process::{Child, Command, Stdio},
-    sync::mpsc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering::Relaxed},
+        mpsc,
+    },
     time::{Duration, Instant},
 };
 
@@ -15,14 +19,21 @@ pub const DOMAIN: &str = ".trycloudflare.com";
 /// Who knows that domain's names first. Whoever else is asked for one before
 /// it is known says for a minute that there is none, so nobody may be.
 const KNOWS: &str = "kevin.ns.cloudflare.com:53";
-/// They are asked this often, and for no longer than this.
+/// They are asked this often at first, and later this often.
 const ASK: Duration = Duration::from_millis(250);
-const KNOWN: Duration = Duration::from_secs(30);
+const ASK_LATER: Duration = Duration::from_secs(2);
+/// Most names are known by now. The others are late, by minutes on Cloudflare's
+/// worse days, but they do come. Another tunnel would have to wait as long again.
+const LATE: Duration = Duration::from_secs(20);
+/// If they have not answered at all by now, they cannot be reached from here.
+const SILENT: Duration = Duration::from_secs(30);
 /// They are many computers behind one address, which do not hear of it at the
 /// same time. This many yeses in a row are taken to be from all of them.
 const SURE: usize = 8;
 #[derive(Debug, Clone, PartialEq)]
 pub enum Told {
+    /// It is there, but Cloudflare takes its time to make its name known.
+    Late,
     /// It can be reached, under this name.
     Open(String),
     /// It has ended, for this reason if it gave one.
@@ -31,6 +42,7 @@ pub enum Told {
 pub struct Tunnel {
     child: Option<Child>,
     told: mpsc::Receiver<Told>,
+    ended: Arc<AtomicBool>,
 }
 /// Have it end with this process, whatever ends that.
 pub fn bound(command: &mut Command) -> &mut Command {
@@ -73,31 +85,67 @@ fn answered(answer: &[u8]) -> Option<bool> {
         _ => None,
     }
 }
-/// Wait until the tunnel of this name can be found, as well as can be told.
-fn findable(name: &str) -> Result<()> {
+/// What they have said so far.
+#[derive(Default)]
+struct Heard {
+    any: bool,
+    /// Yeses since the last no.
+    sure: usize,
+}
+impl Heard {
+    /// Whether the name can be told, given one more answer, or None while that is
+    /// to be waited for.
+    fn enough(&mut self, answer: Option<bool>, waited: Duration) -> Option<Result<()>> {
+        self.any |= answer.is_some();
+        match answer {
+            Some(true) => self.sure += 1,
+            Some(false) => self.sure = 0,
+            None => {}
+        }
+        if self.sure == SURE {
+            return Some(Ok(()));
+        }
+        let silent = !self.any && waited > SILENT;
+        silent.then(|| Err(anyhow::anyhow!("the nameserver does not say")))
+    }
+}
+/// Ask once whether they know a name. Which of them answers goes by the port that
+/// asks.
+fn ask(to: SocketAddr, question: &[u8]) -> Option<bool> {
+    let socket = UdpSocket::bind(("0.0.0.0", 0)).ok()?;
+    socket.connect(to).ok()?;
+    socket.set_read_timeout(Some(ASK * 2)).ok()?;
+    socket.send(question).ok()?;
+    let mut answer = [0; 512];
+    let size = socket.recv(&mut answer).ok()?;
+    answered(&answer[..size])
+}
+/// Wait until the tunnel of this name can be found, for as long as it is open.
+/// Fails if there is no telling.
+fn findable(name: &str, ended: &AtomicBool, late: impl FnOnce()) -> Result<()> {
     let to: SocketAddr = KNOWS
         .to_socket_addrs()?
         .find(SocketAddr::is_ipv4)
         .context("no nameserver")?;
     let question = question(&format!("{name}{DOMAIN}"));
-    let (start, mut sure) = (Instant::now(), 0);
-    while start.elapsed() < KNOWN {
-        // Which of them answers goes by the port that asks.
-        let socket = UdpSocket::bind(("0.0.0.0", 0))?;
-        socket.connect(to)?;
-        socket.set_read_timeout(Some(ASK * 2))?;
-        socket.send(&question)?;
-        let mut answer = [0; 512];
-        if let Ok(size) = socket.recv(&mut answer) {
-            let known = answered(&answer[..size]).context("the nameserver does not say")?;
-            sure = if known { sure + 1 } else { 0 };
-            if sure == SURE {
-                return Ok(());
-            }
+    let (start, mut heard, mut late) = (Instant::now(), Heard::default(), Some(late));
+    while !ended.load(Relaxed) {
+        let answer = ask(to, &question);
+        let waited = start.elapsed();
+        if let Some(enough) = heard.enough(answer, waited) {
+            return enough;
         }
-        std::thread::sleep(ASK)
+        if waited > LATE
+            && heard.any
+            && let Some(late) = late.take()
+        {
+            eprintln!("lobby: Cloudflare has not made {name} known yet");
+            late()
+        }
+        let often = waited < LATE || heard.sure > 0;
+        std::thread::sleep(if often { ASK } else { ASK_LATER })
     }
-    anyhow::bail!("{name} is not known yet")
+    Ok(())
 }
 impl Tunnel {
     pub fn open(port: u16) -> Result<Self> {
@@ -120,6 +168,8 @@ impl Tunnel {
             .context("cloudflared does not start")?;
         let output = child.stderr.take().context("cloudflared's output")?;
         let (tell, told) = mpsc::channel();
+        let ended = Arc::new(AtomicBool::new(false));
+        let over = ended.clone();
         std::thread::spawn(move || {
             let (mut name, mut open, mut trouble) = (None, false, String::new());
             // Read to the end, or it would wait for room to say more.
@@ -136,20 +186,23 @@ impl Tunnel {
                     && let Some(name) = &name
                     && !std::mem::replace(&mut open, true)
                 {
-                    let (tell, name) = (tell.clone(), name.clone());
+                    let (tell, name, over) = (tell.clone(), name.clone(), over.clone());
                     std::thread::spawn(move || {
-                        if let Err(e) = findable(&name) {
+                        let late = || drop(tell.send(Told::Late));
+                        if let Err(e) = findable(&name, &over, late) {
                             eprintln!("lobby: {e:#}")
                         }
                         let _ = tell.send(Told::Open(name));
                     });
                 }
             }
+            over.store(true, Relaxed);
             let _ = tell.send(Told::Closed(trouble));
         });
         Ok(Self {
             child: Some(child),
             told,
+            ended,
         })
     }
     pub fn told(&self) -> Option<Told> {
@@ -158,6 +211,7 @@ impl Tunnel {
 }
 impl Drop for Tunnel {
     fn drop(&mut self) {
+        self.ended.store(true, Relaxed);
         let Some(mut child) = self.child.take() else {
             return;
         };
@@ -182,4 +236,24 @@ fn asks_for_an_address() {
     assert_eq!(answer(0, 2), Some(true));
     assert_eq!([answer(0, 0), answer(3, 0)], [Some(false); 2]);
     assert_eq!([answer(5, 0), answered(&[])], [None; 2]);
+}
+#[test]
+fn a_late_name_is_waited_for() {
+    let minutes = |m: u64| Duration::from_secs(60 * m);
+    let mut heard = Heard::default();
+    assert!(heard.enough(Some(false), minutes(0)).is_none());
+    // However long that takes, and however many of them do not answer.
+    assert!(heard.enough(Some(false), minutes(9)).is_none());
+    assert!(heard.enough(None, minutes(9)).is_none());
+    // Not all of them know it yet.
+    assert!(heard.enough(Some(true), minutes(9)).is_none());
+    assert!(heard.enough(Some(false), minutes(9)).is_none());
+    for _ in 1..SURE {
+        assert!(heard.enough(Some(true), minutes(9)).is_none())
+    }
+    assert!(heard.enough(Some(true), minutes(9)).unwrap().is_ok());
+    // Where nobody can be asked, there is nothing to wait for.
+    let mut heard = Heard::default();
+    assert!(heard.enough(None, minutes(0)).is_none());
+    assert!(heard.enough(None, minutes(1)).unwrap().is_err())
 }

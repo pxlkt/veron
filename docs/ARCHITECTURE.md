@@ -780,7 +780,9 @@ reachable. The code friends type is the tunnel's name without its
   larger, so they can be read from any seat.
 - **The tunnel** (tunnel.rs) has its name before the world does. Whoever asks for
   it too early is told for a minute that there is none, so the code shows only
-  once Cloudflare's own nameservers all know it, 3 to 15 seconds in.
+  once Cloudflare's own nameservers all know it, 3 to 15 seconds in. On some
+  days that takes them minutes. The menu says so, and veron keeps waiting: the
+  name does come, and another tunnel would wait as long again.
 - **Guests in veron** (guest.rs) get the film as a window of veron's own
   (player.rs) that goes straight to theater. The graphics card decodes it, and
   its pictures reach the compositor without being copied. Their room follows the

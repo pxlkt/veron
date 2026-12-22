@@ -3041,7 +3041,10 @@ fn two_verons_watch_together() -> Result<()> {
     look(&apps, 0, "lobby-menu", panel)?;
     press(&mut apps[0], Btn::Lobby(Act::Host));
     run(&mut apps, "open", &|a| {
-        shell(&a[0]).lobby.link.status != Status::Opening
+        !matches!(
+            shell(&a[0]).lobby.link.status,
+            Status::Opening | Status::Late
+        )
     })?;
     let Status::Hosting(code) = shell(&apps[0]).lobby.link.status.clone() else {
         panic!("{:?}", shell(&apps[0]).lobby.link.trouble)
