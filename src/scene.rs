@@ -298,6 +298,9 @@ fn paint(
     };
     let (fixed, standing): (Vec<_>, Vec<_>) =
         (standing.into_iter()).partition(|v| v.3 == ZOrder::Room);
+    let (words, standing): (Vec<_>, Vec<_>) =
+        (standing.into_iter()).partition(|v| v.3 == ZOrder::Word);
+    let words: Vec<_> = words.into_iter().map(sheet).collect();
     let fixed: Vec<_> = fixed.into_iter().map(sheet).collect();
     let mut sheets: Vec<_> = standing.into_iter().map(sheet).collect();
     // Lasers are light: they hide nothing, and end at what they point at.
@@ -338,6 +341,7 @@ fn paint(
         hands: &hands,
         meshes: &meshes,
         sheets: &sheets,
+        words: &words,
         guard,
         cut: false,
         drained: sky.room.map_or(0., |r| r.drained * r.amount),

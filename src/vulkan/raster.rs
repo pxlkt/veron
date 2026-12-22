@@ -39,6 +39,8 @@ pub(super) struct Pipelines {
     sheet: [vk::Pipeline; 2],
     real: vk::Pipeline,
     resolve: vk::Pipeline,
+    /// Sheets over what has been resolved.
+    word: vk::Pipeline,
 }
 /// What a pipeline draws.
 #[derive(Clone, Copy, PartialEq)]
@@ -65,6 +67,8 @@ enum Shape {
     Real,
     /// The samples of each pixel, made one.
     Resolve,
+    /// A sheet over that, which nothing hides.
+    Word,
 }
 /// Pictures of its own that a world may have besides the film.
 const VIEWS: usize = 6;
@@ -106,12 +110,13 @@ impl Pipelines {
                 depth,
                 real,
                 resolve,
+                word,
                 sheet: [glow, solid],
                 figure: [worn, clear],
                 ..
             } = self;
             let others = [
-                sky, iris, model, cabin, depth, real, resolve, glow, solid, worn, clear,
+                sky, iris, model, cabin, depth, real, resolve, glow, solid, worn, clear, word,
             ];
             for p in others.into_iter().chain(worlds) {
                 d.destroy_pipeline(p, None)
@@ -292,6 +297,7 @@ impl Pipelines {
             let sheet = [glow?, solid?];
             let real = pipeline(spv!("sheet.vert"), spv!("sheet.frag"), Shape::Real)?;
             let resolve = pipeline(spv!("eye.vert"), spv!("resolve.frag"), Shape::Resolve)?;
+            let word = pipeline(spv!("sheet.vert"), spv!("sheet.frag"), Shape::Word)?;
             let skins = d.create_sampler(
                 &vk::SamplerCreateInfo::default()
                     .mag_filter(vk::Filter::LINEAR)
@@ -313,6 +319,7 @@ impl Pipelines {
                 sheet,
                 real,
                 resolve,
+                word,
                 layout: ScopeGuard::into_inner(layout),
                 set: ScopeGuard::into_inner(set),
                 pass: ScopeGuard::into_inner(pass),
@@ -411,7 +418,7 @@ impl Pipelines {
                     .vertex_binding_descriptions(&buffers)
                     .vertex_attribute_descriptions(&attributes)
             }
-            let sheet = matches!(shape, Shape::Sheet { .. } | Shape::Real);
+            let sheet = matches!(shape, Shape::Sheet { .. } | Shape::Real | Shape::Word);
             let behind = matches!(shape, Shape::Sky | Shape::Iris);
             // Pictures are premultiplied.
             let blend = [vk::PipelineColorBlendAttachmentState::default()
@@ -451,15 +458,15 @@ impl Pipelines {
                     vk::CullModeFlags::NONE
                 })
                 .line_width(1.);
-            let resolve = shape == Shape::Resolve;
+            let resolved = matches!(shape, Shape::Resolve | Shape::Word);
             let multisample = vk::PipelineMultisampleStateCreateInfo::default()
-                .rasterization_samples(if resolve {
+                .rasterization_samples(if resolved {
                     vk::SampleCountFlags::TYPE_1
                 } else {
                     SAMPLES
                 });
             let depth = vk::PipelineDepthStencilStateCreateInfo::default()
-                .depth_test_enable(!behind && !resolve)
+                .depth_test_enable(!behind && !resolved)
                 .depth_write_enable(matches!(
                     shape,
                     Shape::Room(_)
@@ -489,7 +496,7 @@ impl Pipelines {
                 .dynamic_state(&dynamic)
                 .layout(layout)
                 .render_pass(pass)
-                .subpass(resolve as u32);
+                .subpass(resolved as u32);
             Ok(
                 d.create_graphics_pipelines(vk::PipelineCache::null(), &[info], None)
                     .map_err(|(_, e)| e)?[0],
@@ -771,6 +778,8 @@ pub struct Picture<'a> {
     pub hands: &'a [Figure],
     pub meshes: &'a [Draw],
     pub sheets: &'a [Sheet],
+    /// Sheets over all of that, which keep their color when `drained`.
+    pub words: &'a [Sheet],
     /// Keeps all but `iris` and `Fill::Real` from being taken for the real world: how far
     /// green may be above red and blue, in linear light, or 0 for no limit.
     pub guard: f32,
@@ -874,6 +883,7 @@ impl Viewport {
             hands,
             meshes,
             sheets,
+            words,
             guard,
             cut,
             drained,
@@ -888,10 +898,15 @@ impl Viewport {
         self.texture.record(|t, cmd| {
             let g = t.gpu.clone();
             let (d, p) = (&g.device, g.raster()?);
-            let pictures = fixed.iter().chain(*sheets).filter_map(|s| match &s.fill {
-                Fill::Picture(image) => Some(image),
-                _ => None,
-            });
+            let pictures =
+                fixed
+                    .iter()
+                    .chain(*sheets)
+                    .chain(*words)
+                    .filter_map(|s| match &s.fill {
+                        Fill::Picture(image) => Some(image),
+                        _ => None,
+                    });
             t.sample(
                 cmd,
                 world
@@ -999,10 +1014,11 @@ impl Viewport {
                     d.cmd_push_constants(cmd, p.layout, STAGES, 0, bytes);
                     d.cmd_draw(cmd, 3, 1, 0, 0);
                 }
-                let paint = |sheets: &[Sheet]| -> Result<()> {
+                let paint = |sheets: &[Sheet], over: bool| -> Result<()> {
                     let mut bound = None;
                     for sheet in sheets {
                         let pipeline = match sheet.fill {
+                            _ if over => p.word,
                             Fill::Real => p.real,
                             _ => p.sheet[sheet.solid as usize],
                         };
@@ -1042,7 +1058,7 @@ impl Viewport {
                     }
                     Ok(())
                 };
-                paint(fixed)?;
+                paint(fixed, false)?;
                 let painter = figure::Painter {
                     gpu: &g,
                     cmd,
@@ -1060,7 +1076,7 @@ impl Viewport {
                 }
                 painter.paint(hands, STAGES)?;
                 solid(meshes)?;
-                paint(sheets)?;
+                paint(sheets, false)?;
                 d.cmd_next_subpass(cmd, vk::SubpassContents::INLINE);
                 bind(p.resolve);
                 let samples = [vk::DescriptorImageInfo::default()
@@ -1079,6 +1095,7 @@ impl Viewport {
                 let resolved = [*guard, *cut as u8 as f32, *drained];
                 d.cmd_push_constants(cmd, p.layout, STAGES, 0, &constants(&bits(&resolved))?);
                 d.cmd_draw(cmd, 3, 1, 0, 0);
+                paint(words, true)?;
                 d.cmd_end_render_pass(cmd);
             }
             t.sampled(cmd);

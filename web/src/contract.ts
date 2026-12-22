@@ -89,6 +89,8 @@ export interface Surface {
   draw(context: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D): void;
   /** Surfaces on one plane, the higher over the lower. */
   order: number;
+  /** Read over everything: it keeps its color where all else has lost it. */
+  word?: boolean;
   highlight: Highlight | null;
 }
 /** A laser from a hand. It ends at `length`. */

@@ -325,7 +325,7 @@ off. The lake mirrors the film, and by night the aurora over the peaks slowly
 takes up its colors. It has the same three times of day. Nothing keeps you on
 the deck: off its last step, or with a leap, you fall into the lake. The view
 drops without turning or shaking until your eyes are just over the water, all
-color drains away (src/drained.glsl), **WASHED** comes up before you, and 3.2
+color drains away (src/drained.glsl), **WASTED** comes up before you in red, and 3.2
 seconds later you are back in your seat, or beside it if someone has taken it.
 Others see you fall and then sitting there again. A plan whose `ground` has
 `water` works like that. The other rooms have none.

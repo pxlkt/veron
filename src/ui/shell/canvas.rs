@@ -37,6 +37,8 @@ pub enum Weight {
     Medium,
     /// For large numerals.
     Light,
+    /// For a word that fills the view.
+    Bold,
 }
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[cfg_attr(test, derive(serde::Serialize))]
@@ -242,6 +244,17 @@ impl Canvas {
             ink,
             align: Align::Center,
             weight: Weight::Medium,
+        })
+    }
+    /// A large, bold, centered word.
+    pub fn shout(&mut self, rect: Rect, text: impl Into<String>, px: f32, ink: Ink) {
+        self.items.push(Item::Text {
+            rect,
+            text: text.into(),
+            px,
+            ink,
+            align: Align::Center,
+            weight: Weight::Bold,
         })
     }
     /// A large, light, centered numeral.

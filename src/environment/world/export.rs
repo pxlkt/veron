@@ -135,6 +135,8 @@ struct ParityGlass {
     size: [f32; 2],
     alpha: f32,
     highlight: Option<ParityHighlight>,
+    #[serde(default)]
+    word: bool,
 }
 
 #[derive(Deserialize)]
@@ -347,7 +349,11 @@ fn render_web_parity() -> Result<()> {
                 image: out.image().unwrap(),
                 place: Placement::flat(glass.pose, glass.size),
                 alpha: glass.alpha,
-                order: ZOrder::Shell,
+                order: if glass.word {
+                    ZOrder::Word
+                } else {
+                    ZOrder::Shell
+                },
             });
             glass_tex_holder = Some(out);
         }

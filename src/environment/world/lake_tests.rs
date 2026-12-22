@@ -115,7 +115,7 @@ fn a_fall_into_the_lake() -> Result<()> {
             (word.draw)(&mut picture, &screen)?;
             let size = word.place().size;
             let image = picture.image().unwrap();
-            quads.push(quad(image, word.pose, size, word.alpha, ZOrder::Shell))
+            quads.push(quad(image, word.pose, size, word.alpha, word.order))
         }
         let own = lobby::own(d);
         let mut scene = world(sky, &film.image(), quads);

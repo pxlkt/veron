@@ -23,6 +23,9 @@ pub enum ZOrder {
     /// Windows that stand in front of the theater screen.
     Raised,
     Shell,
+    /// What is read over everything, and keeps its color where all else has lost
+    /// it.
+    Word,
 }
 pub fn pixels(size: [f32; 2]) -> [u32; 2] {
     size.map(|n| (n * PIXELS_PER_METER).round().max(1.) as u32)

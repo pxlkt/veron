@@ -81,6 +81,7 @@ interface ParityViewSpec {
     size: [number, number];
     alpha: number;
     highlight: { rect: [number, number, number, number]; radius: number; amount: number } | null;
+    word?: boolean;
   } | null;
   saveSideBySide?: boolean;
 }
@@ -197,6 +198,8 @@ function buildParityViews(): ParityViewSpec[] {
       fov?: [number, number, number, number];
       size?: [number, number];
       glass?: boolean;
+      /** Has the glass keep its color. */
+      word?: boolean;
       saveSideBySide?: boolean;
     } = {},
   ) => {
@@ -236,6 +239,7 @@ function buildParityViews(): ParityViewSpec[] {
             radius: 0.12,
             amount: 0.28,
           },
+          word: opts.word ?? false,
         }
       : null;
 
@@ -363,6 +367,7 @@ function buildParityViews(): ParityViewSpec[] {
   addRoom("lake-under", "Lake", { time: 1, at: [2.2, -0.9, 7.4], pitch: 0.1 });
   addRoom("lake-falls", "Lake", { time: 1, at: [2.4, -2.5, -4.2], yawOffset: Math.PI, pitch: 0.2, drained: 0.7 });
   addRoom("lake-drained", "Lake", { time: 0, glass: true, drained: 1 });
+  addRoom("lake-word", "Lake", { time: 1, glass: true, word: true, drained: 1 });
   addRoom("lake-glass-laser", "Lake", { time: 2, glass: true });
 
   // --- 4. Ambient Environments, Curved Screen & Cross-fade ---
@@ -583,6 +588,7 @@ window.__parity = {
         draw: drawGlassInk,
         order: 0,
         highlight: v.glass.highlight,
+        word: v.glass.word,
       }] : [];
       const frame = {
         sky: {

@@ -72,6 +72,7 @@ const WORD: [f32; 2] = [0.45, 0.35];
 const LIES: f32 = 3.2;
 /// The word's strip in mockup pixels, and how far from them it hangs.
 const STRIP: [f32; 2] = [2600., 330.];
+const BLOOD: [f64; 4] = [0.86, 0.09, 0.11, 1.];
 const AWAY: f32 = 2.6;
 /// Who walks into another part of a room has the film follow them there: it
 /// goes dark on one screen and comes on on the other.
@@ -1263,11 +1264,13 @@ pub fn word(t: &Theater, now: f32) -> Option<Spec> {
     let k = t.fallen(now, WORD[0], WORD[1]);
     let [w, h] = STRIP;
     let mut c = Canvas::new(w, h);
-    c.fill([0., 0., w, h], 0., [0., 0., 0., 0.55]);
-    c.text([0., 0., w, h], "WASHED", 240.);
-    let mut spec = c.finish("washed", seated.word?, k * (1. - blink) * t.amount(now));
+    // Its edges fade over a pixel or two, as nothing else smooths them.
+    c.fill([4., 4., w - 8., h - 8.], 0., [0., 0., 0., 0.55]);
+    c.shout([0., 0., w, h], "WASTED", 240., Ink::Color(BLOOD));
+    let mut spec = c.finish("wasted", seated.word?, k * (1. - blink) * t.amount(now));
     // It settles as it comes.
     spec.scale = 1.12 - 0.12 * k;
+    spec.order = ZOrder::Word;
     spec.solid = false;
     (k > 0.).then_some(spec)
 }

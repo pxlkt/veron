@@ -11,7 +11,7 @@ export const OUTPUT: Pair = [1920, 1080];
 export const PI = Math.PI;
 export const TAU = Math.PI * 2;
 /** Which of two surfaces is in front where they share a plane. */
-export const ZOrder = ["Room", "Zone", "Window", "Chrome", "Held", "Raised", "Shell"] as const;
+export const ZOrder = ["Room", "Zone", "Window", "Chrome", "Held", "Raised", "Shell", "Word"] as const;
 export type ZOrder = (typeof ZOrder)[number];
 export function pixels(size: Pair): Pair {
   return [round(size[0]), round(size[1])];

@@ -124,6 +124,7 @@ const WORD: Pair = [0.45, 0.35];
 const LIES = 3.2;
 /** The word's strip in mockup pixels, and how far from them it hangs. */
 const STRIP: Pair = [2600, 330];
+const BLOOD: Color = [0.86, 0.09, 0.11, 1];
 const AWAY = 2.6;
 /** Who walks into another part of a room has the film follow them there: it
  *  goes dark on one screen and comes on on the other. */
@@ -848,7 +849,6 @@ export function apply(r: Registry): void {
     }
   }
 }
-/** The fullscreen prompt and the pills of windows opened in theater. */
 /** What whoever fell into the water reads, on a dark strip that ends far to
  *  their sides. */
 function word(t: Theater, now: number): Spec | null {
@@ -857,19 +857,23 @@ function word(t: Theater, now: number): Spec | null {
   if (!seated.word || k <= 0) return null;
   const [w, h] = STRIP;
   const c = new Canvas(w, h);
-  c.fill([0, 0, w, h], 0, [0, 0, 0, 0.55]);
-  c.text([0, 0, w, h], "WASHED", 240);
-  const spec = c.finish("washed", seated.word, k * (1 - blink) * t.amount(now));
+  // Its edges fade over a pixel or two, as nothing else smooths them.
+  c.fill([4, 4, w - 8, h - 8], 0, [0, 0, 0, 0.55]);
+  c.shout([0, 0, w, h], "WASTED", 240, { Color: BLOOD });
+  const spec = c.finish("wasted", seated.word, k * (1 - blink) * t.amount(now));
   // It settles as it comes.
   spec.scale = 1.12 - 0.12 * k;
+  spec.order = "Word";
   spec.solid = false;
   return spec;
 }
+/** The word for a fall, the fullscreen prompt and the pills of windows opened in
+ *  theater. */
 export function extras(r: Registry, out: Spec[]): void {
   const d = r.desktop;
   const t = d.shell.theater;
-  const washed = word(t, d.now);
-  if (washed) out.push(washed);
+  const wasted = word(t, d.now);
+  if (wasted) out.push(wasted);
   const asking = t.prompt === null ? undefined : r.windows.get(t.prompt);
   if (asking) {
     const { id } = asking;

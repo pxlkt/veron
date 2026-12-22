@@ -25,7 +25,7 @@ const scale = (c: Context): Pair => {
 const usual = (): Pair => [UNIT * PIXELS_PER_METER, UNIT * PIXELS_PER_METER];
 /** Points in a pixel: the shape of a letter goes by its size in points. */
 const POINTS = 0.75;
-const WEIGHTS: Record<Weight, number> = { Medium: 500, Light: 300 };
+const WEIGHTS: Record<Weight, number> = { Medium: 500, Light: 300, Bold: 700 };
 const ELLIPSIS = "…";
 /** Letters the font joins into one. */
 const JOINED = /ff[bhijklt]|f[bfhijklt]|t[ft]/;

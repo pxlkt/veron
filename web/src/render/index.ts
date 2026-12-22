@@ -442,7 +442,8 @@ export function createRenderer(canvas: HTMLCanvasElement): VeronRenderer {
       const surfList = frame.surfaces;
       for (let i = 0; i < surfList.length; i++) {
         const s = surfList[i]!;
-        if (s.alpha <= 0) continue;
+        // Words come once the color has gone from the rest.
+        if (s.alpha <= 0 || (s.word && drainedBy(frame) > 0)) continue;
         const slot = (sortSlots[slotCount++] ??= emptySlot());
         slot.surface = s;
         slot.reflection = null;
@@ -617,6 +618,14 @@ export function createRenderer(canvas: HTMLCanvasElement): VeronRenderer {
     gl.uniform1f(drainU.much, drainedBy(frame));
     gl.bindVertexArray(emptyVao);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+    gl.useProgram(sheetProg);
+    for (const s of frame.surfaces) {
+      const tex = s.word && s.alpha > 0 && surfaces.textureOf(s.key);
+      if (tex) drawSheet(pose, fov, s.place, s.alpha, 0, 0, tex, false);
+    }
+    gl.depthMask(true);
     gl.bindVertexArray(null);
   }
 

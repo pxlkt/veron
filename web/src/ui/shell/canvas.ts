@@ -31,7 +31,7 @@ export const ON: Color = [1, 1, 1, 0.22];
 export const DARK = [0.08, 0.05, 0.11] as const;
 /** The size of a button's glyph for each pixel its text would have. */
 const GLYPH = 1.55;
-export type Weight = "Medium" | "Light";
+export type Weight = "Medium" | "Light" | "Bold";
 export type Ink = "Bright" | "Dim" | "Dark" | { Alpha: number } | { Color: Color };
 export type Align = "Start" | "Center" | "End";
 /** What a button shows. */
@@ -110,6 +110,10 @@ export class Canvas {
   /** Centered label in any ink. */
   label(rect: Rect, text: string, px: number, ink: Ink): void {
     this.items.push({ Text: { rect, text, px, ink, align: "Center", weight: "Medium" } });
+  }
+  /** A large, bold, centered word. */
+  shout(rect: Rect, text: string, px: number, ink: Ink): void {
+    this.items.push({ Text: { rect, text, px, ink, align: "Center", weight: "Bold" } });
   }
   /** Left-aligned, ellipsized line. */
   line(rect: Rect, text: string, px: number, ink: Ink): void {

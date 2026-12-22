@@ -382,6 +382,7 @@ fn set(line: &str) -> Result<Value> {
     };
     let weight = match v[5].as_str() {
         Some("Light") => Weight::Light,
+        Some("Bold") => Weight::Bold,
         _ => Weight::Medium,
     };
     let c = Context::new(&ImageSurface::create(Format::ARgb32, 1, 1)?)?;

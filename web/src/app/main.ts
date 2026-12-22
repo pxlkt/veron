@@ -264,6 +264,7 @@ function frame(): Frame {
       },
       // All of them are the shell's.
       order: 0,
+      word: spec.order === "Word",
     })),
     // On the page they would start in the eye.
     people: people(d),
