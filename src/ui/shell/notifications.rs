@@ -155,7 +155,7 @@ fn risen(d: &Desktop) -> Option<f32> {
     let s = &d.shell;
     let elapsed = d.now - s.notifications.toast?;
     let leaving = elapsed - RISE_TIME - STAY;
-    if leaving >= SINK_TIME || s.theater.screen.is_some() {
+    if leaving >= SINK_TIME || s.theater.open {
         return None;
     }
     Some(if leaving > 0. {

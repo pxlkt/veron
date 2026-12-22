@@ -325,13 +325,13 @@ pub fn closed(r: &mut Registry, id: Id) -> bool {
     }
     true
 }
-/// End theater when a game's window is gone and no other has come.
+/// Empty the screen when a game's window is gone and no other has come.
 pub fn update(r: &mut Registry) {
     let now = r.desktop.now;
     let gone = &mut r.desktop.shell.launcher.games.gone;
     if gone.is_some_and(|then| now - then > NEXT) {
         *gone = None;
-        theater::exit(r)
+        theater::emptied(r)
     }
     let state = &mut r.desktop.shell.launcher.games;
     if let Some((game, _)) = state.quitting.take_if(|(_, then)| now - *then > QUIT)

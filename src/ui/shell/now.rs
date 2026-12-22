@@ -44,12 +44,16 @@ const RED_GLASS: [f64; 4] = [0.93, 0.26, 0.27, 0.42];
 
 #[derive(Clone, Debug)]
 enum View {
+    /// Theater, with nothing on its screen.
+    Empty,
     /// What is on the theater screen, with its controls if it plays.
     Screen {
         app: String,
         title: String,
         player: Option<Player>,
         cinema: services::Cinema,
+        /// It can be taken off the screen without ending theater.
+        out: bool,
     },
     /// What an app is shown.
     Share {
@@ -66,7 +70,7 @@ impl View {
     /// Tells the pills apart, from one frame to the next.
     fn key(&self) -> String {
         match self {
-            Self::Screen { .. } => format!("{KEY}screen"),
+            Self::Empty | Self::Screen { .. } => format!("{KEY}screen"),
             Self::Share { id, .. } => format!("{KEY}share.{id}"),
             Self::Call(_) => CALL.into(),
             Self::Threads(..) => THREADS.into(),
@@ -172,7 +176,10 @@ fn going_on(r: &Registry) -> Vec<View> {
             title: title.to_string(),
             player: s.now.players.iter().find(|p| p.screen).cloned(),
             cinema: s.theater.cinema.clone(),
+            out: s.multiplayer.together() && !s.multiplayer.guest(),
         })
+    } else if s.theater.active() {
+        out.push(View::Empty)
     }
     for share in s.share.shown() {
         let (icon, title) = share.what.label(r);
@@ -453,11 +460,22 @@ impl View {
     fn draw(&self) -> (Canvas, [f32; 2]) {
         let mut row = Row::new();
         match self {
+            Self::Empty => {
+                row.glyph(Glyph::Theater);
+                row.lines(
+                    124.,
+                    "The screen is empty".into(),
+                    "Put a window on it".into(),
+                    None,
+                );
+                row.words(50., HI, Ink::Bright, "Exit", Some(Btn::Exit))
+            }
             Self::Screen {
                 app,
                 title,
                 player,
                 cinema,
+                out,
             } => {
                 row.icon(app.clone());
                 let (note, along) = match player.as_ref().filter(|p| p.length > 0) {
@@ -487,6 +505,9 @@ impl View {
                     (None, false) => (HI, Ink::Bright, Some(Btn::Cinema)),
                 };
                 row.words(104., color, ink, "Cinema sound", press);
+                if *out {
+                    row.button(HI, Btn::TakeOut, Glyph::Pip, 22.)
+                }
                 row.words(50., HI, Ink::Bright, "Exit", Some(Btn::Exit))
             }
             Self::Player(p) => {

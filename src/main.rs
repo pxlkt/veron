@@ -44,6 +44,9 @@ fn main() -> Result<()> {
     if args.next_if(|a| a == dictation::worker::FLAG).is_some() {
         dictation::worker::run()
     }
+    if args.next_if(|a| a == dictation::captions::FLAG).is_some() {
+        dictation::captions::run()
+    }
     // Nothing else runs yet that could be reading the environment.
     unsafe { vr::name() }
     let script = args.peek().and_then(|a| match a.to_str()? {

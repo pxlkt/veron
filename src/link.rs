@@ -71,6 +71,10 @@ where
     pub fn send(&self, request: Request) {
         let _ = self.tx.send(request);
     }
+    /// For whoever has something to send from another thread.
+    pub fn requests(&self) -> Sender<Request> {
+        self.tx.clone()
+    }
     pub fn receive(&self) -> Option<Message> {
         match self.rx.try_recv() {
             Ok(message) => Some(message),

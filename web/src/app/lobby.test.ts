@@ -4,7 +4,9 @@ import shape from "../../../assets/tworpian.json";
 import { type Matrix, type Point, Pose, aimed } from "../ui/geom.ts";
 import { pose } from "./avatar.ts";
 import { Due } from "./stream.ts";
-import { type Body, body, codeIn, read } from "./wire.ts";
+import type { Body } from "../ui/shell/tags.ts";
+import { Gate } from "./voice.ts";
+import { body, codeIn, read } from "./wire.ts";
 
 const near = (a: Point, b: Point) => a.forEach((v, i) => expect(v).toBeCloseTo(b[i]!, 4));
 test("a body comes back as it was sent", () => {
@@ -48,4 +50,20 @@ test("pictures are due a moment after they could be shown", () => {
   expect(due.at(7000)).toBe(8250);
   for (let i = 0; i < 400; i++) due.came(9000 + i * 33, 8960 + i * 33);
   expect(due.at(20000)).toBeCloseTo(20290, 0);
+});
+test("only speech goes out, and all of it", () => {
+  const gate = new Gate();
+  const packet = (level: number) => new Float32Array(960).fill(level);
+  const pass = (level: number, count: number) =>
+    Array.from({ length: count }, () => gate.pass(packet(level)).length);
+  const all = (counts: number[]) => counts.reduce((a, b) => a + b, 0);
+  expect(all(pass(0.002, 200))).toBe(0);
+  // What came just before is let out with it.
+  expect(pass(0.05, 1)).toEqual([7]);
+  expect(all(pass(0.05, 49))).toBe(49);
+  // It goes on through a short pause, and then stops.
+  expect(all(pass(0.002, 60))).toBe(24);
+  // A louder room is no speech for long.
+  pass(0.02, 3000);
+  expect(all(pass(0.02, 50))).toBe(0);
 });

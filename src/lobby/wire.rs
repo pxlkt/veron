@@ -10,6 +10,8 @@ use serde::{Deserialize, Serialize};
 /// Where the WebSocket is, and what tells a page that a lobby serves it.
 pub const PATH: &str = "/lobby";
 pub const ABOUT: &str = "/lobby/about";
+/// How a room sounds is there, by its name and as a WAV file.
+pub const ACOUSTICS: &str = "/lobby/acoustics/";
 /// The host is always this one of the players.
 pub const HOST: u16 = 0;
 
@@ -32,6 +34,16 @@ pub struct Player {
     pub name: String,
     /// By its place in the room's plan.
     pub seat: usize,
+    /// Their microphone is off.
+    #[serde(default)]
+    pub muted: bool,
+}
+/// What someone has said since they last paused. More of it comes as they go
+/// on, and may put right what was there.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Caption {
+    pub id: u16,
+    pub text: String,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -49,6 +61,7 @@ pub enum ToGuest {
         room: Room,
         players: Vec<Player>,
     },
+    Caption(Caption),
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -59,6 +72,7 @@ pub enum FromGuest {
         password: String,
     },
     Seat(usize),
+    Muted(bool),
 }
 /// The first byte of a binary message.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -75,11 +89,20 @@ pub enum Kind {
     /// From the host, everyone else's id (two bytes) and `Body`, one after
     /// another. From a guest, their own `Body`.
     Bodies = 4,
+    /// 20 ms of what someone says, as Opus. From the host, whose it is comes
+    /// before it (two bytes).
+    Voice = 5,
 }
 impl Kind {
     pub fn of(message: &[u8]) -> Option<(Self, &[u8])> {
         let (first, rest) = message.split_first()?;
-        let kinds = [Self::Config, Self::Picture, Self::Sound, Self::Bodies];
+        let kinds = [
+            Self::Config,
+            Self::Picture,
+            Self::Sound,
+            Self::Bodies,
+            Self::Voice,
+        ];
         Some((*kinds.iter().find(|k| **k as u8 == *first)?, rest))
     }
 }
@@ -97,6 +120,19 @@ pub fn sound(stamp: u64, data: &[u8]) -> Vec<u8> {
     out.extend(stamp.to_le_bytes());
     out.extend(data);
     out
+}
+/// The most bytes 20 ms of a voice take.
+pub const VOICE: usize = 400;
+pub fn voice(id: u16, opus: &[u8]) -> Vec<u8> {
+    let mut out = vec![Kind::Voice as u8];
+    out.extend(id.to_le_bytes());
+    out.extend(opus);
+    out
+}
+/// Whose voice it is, and what they say.
+pub fn spoken(bytes: &[u8]) -> Option<(u16, &[u8])> {
+    let (id, opus) = bytes.split_first_chunk::<2>()?;
+    Some((u16::from_le_bytes(*id), opus))
 }
 /// The stamp at the start of these bytes, and what follows it.
 pub fn stamp(bytes: &[u8]) -> Option<(u64, &[u8])> {

@@ -131,8 +131,9 @@ export class SurfaceManager {
 
     for (let i = 0; i < surfaces.length; i++) {
       const s = surfaces[i]!;
-      const w = Math.max(1, Math.round(s.place.size[0] * PIXELS_PER_METER));
-      const h = Math.max(1, Math.round(s.place.size[1] * PIXELS_PER_METER));
+      const sharp = PIXELS_PER_METER / (s.scale ?? 1);
+      const w = Math.max(1, Math.round(s.place.size[0] * sharp));
+      const h = Math.max(1, Math.round(s.place.size[1] * sharp));
       let entry = this.entries.get(s.key);
       let resized = false;
       if (!entry || entry.width !== w || entry.height !== h) {

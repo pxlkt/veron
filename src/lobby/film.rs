@@ -24,8 +24,8 @@ use std::{
 /// takes at 60 pictures a second.
 pub const HEIGHTS: [(u32, f32); 3] = [(720, 4.), (1080, 8.), (1440, 14.)];
 pub const RATES: [u32; 3] = [30, 60, 90];
-/// A picture stands on its own this often, in seconds. Who has just come, or
-/// fell behind, waits no longer than that.
+/// A picture stands on its own this often, in seconds by the clock: a window at
+/// rest has few pictures. Who has just come, or fell behind, waits no longer.
 const WHOLE: u32 = 2;
 /// A window at rest is shown again this often: the encoder keeps the last
 /// picture to itself until it gets another.
@@ -74,8 +74,13 @@ impl Quality {
     }
 }
 struct Picture {
-    pixels: Readback,
+    pixels: Pixels,
     stamp: u64,
+}
+enum Pixels {
+    Window(Readback),
+    /// Black, as large as this.
+    Dark([u32; 2]),
 }
 pub struct Film {
     /// Its thread ends with these, once it is done with the last.
@@ -88,6 +93,8 @@ pub struct Film {
     due: Instant,
     /// The window has changed since the last picture.
     stale: bool,
+    /// How large the last one was.
+    size: [u32; 2],
 }
 impl Film {
     pub fn new(hall: Arc<Hall>, quality: Quality) -> Self {
@@ -116,7 +123,16 @@ impl Film {
             quality,
             due: Instant::now(),
             stale: true,
+            size: quality.fit([1920, 1080]),
         }
+    }
+    /// Nothing is on the screen, and it is dark for everyone.
+    pub fn darken(&mut self) {
+        self.send(Pixels::Dark(self.size))
+    }
+    fn send(&self, pixels: Pixels) {
+        let stamp = self.hall.stamp();
+        let _ = self.pictures.send(Picture { pixels, stamp });
     }
     /// Pass on the window's picture, which is within `part` of the texture,
     /// if it is time for another. `changed` says whether it is a new one.
@@ -145,8 +161,8 @@ impl Film {
         self.due = (self.due + period).max(now);
         self.stale = false;
         self.busy.store(true, Ordering::Release);
-        let stamp = self.hall.stamp();
-        let _ = self.pictures.send(Picture { pixels, stamp });
+        self.size = size;
+        self.send(Pixels::Window(pixels));
         Ok(())
     }
 }
@@ -180,7 +196,7 @@ fn encoders() -> Vec<[Vec<String>; 3]> {
     });
     let software = format!("scale={COLOR},format=yuv420p");
     let others = [
-        "-c:v h264_nvenc -preset p3 -tune ull -delay 0 -rc vbr",
+        "-c:v h264_nvenc -preset p3 -tune ull -delay 0 -rc vbr -forced-idr 1",
         "-c:v libx264 -preset veryfast -tune zerolatency",
     ];
     let others = others.map(|encoder| [vec![], words(&software), words(encoder)]);
@@ -207,11 +223,17 @@ impl Out {
         loop {
             match pictures.recv_timeout(AGAIN) {
                 Ok(mut picture) => {
-                    picture.pixels.land()?;
-                    // The next may be asked for while this one is encoded.
-                    done.store(false, Ordering::Release);
-                    if let Some(old) = latest.replace(picture) {
-                        let _ = give.send(old.pixels);
+                    if let Pixels::Window(pixels) = &mut picture.pixels {
+                        pixels.land()?;
+                        // The next may be asked for while this one is encoded.
+                        done.store(false, Ordering::Release)
+                    }
+                    if let Some(Picture {
+                        pixels: Pixels::Window(old),
+                        ..
+                    }) = latest.replace(picture)
+                    {
+                        let _ = give.send(old);
                     }
                 }
                 Err(mpsc::RecvTimeoutError::Timeout) => {
@@ -221,8 +243,19 @@ impl Out {
                 }
                 Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(()),
             }
-            if let Some(Picture { pixels, stamp }) = &latest {
-                pixels.read(|bytes| self.encode(bytes, pixels.size, *stamp))??
+            match &latest {
+                Some(Picture {
+                    pixels: Pixels::Window(pixels),
+                    stamp,
+                }) => pixels.read(|bytes| self.encode(bytes, pixels.size, *stamp))??,
+                Some(Picture {
+                    pixels: Pixels::Dark(size),
+                    stamp,
+                }) => {
+                    let [w, h] = size.map(|v| v as usize);
+                    self.encode(&vec![0; w * h * 4], *size, *stamp)?
+                }
+                None => {}
             }
         }
     }
@@ -284,6 +317,7 @@ impl Encoder {
             "setparams=color_primaries=bt709:color_trc=bt709:range=pc,{}",
             filter.concat()
         );
+        let whole = format!("expr:if(gte(time(0)-ld(0),{WHOLE}),st(0,time(0)),0)");
         let mut command = Command::new("ffmpeg");
         command
             .args(["-hide_banner", "-nostdin", "-loglevel", "error"])
@@ -293,7 +327,7 @@ impl Encoder {
             .args(["-s", &format!("{}x{}", size[0], size[1]), "-r", &rate])
             .args(["-i", "-", "-vf", &filter, "-fps_mode", "passthrough"])
             .args(encoder)
-            .args(["-bf", "0", "-g", &(quality.rate * WHOLE).to_string()])
+            .args(["-bf", "0", "-g", "100000", "-force_key_frames", &whole])
             .args(["-b:v", &bits.to_string()])
             .args(["-maxrate", &(bits / 2 * 3).to_string()])
             .args(["-bufsize", &bits.to_string()])
@@ -463,6 +497,48 @@ pub mod tests {
         }
         assert!(sizes.iter().any(|s| s.0 == 0) && sizes.iter().any(|s| s.0 == 1));
         drop(film);
+        Ok(())
+    }
+    /// A window at rest is shown four times a second. Whole pictures of it come
+    /// as often as of any other, whatever encodes them.
+    #[test]
+    #[ignore = "needs ffmpeg"]
+    fn a_window_at_rest_has_whole_pictures() -> Result<()> {
+        let mut worked = 0;
+        for encoder in encoders() {
+            let hall = Hall::new("Pxl", "", room(None), 0);
+            let (_, mut media) = hall.watch();
+            let name = encoder[2][1].clone();
+            let mut out = Out {
+                hall: hall.clone(),
+                film: hall.film(),
+                quality: Quality::default(),
+                encoders: vec![encoder],
+                tries: 0,
+                running: None,
+            };
+            let start = Instant::now();
+            while start.elapsed() < Duration::from_millis(5500) {
+                if out
+                    .encode(&[60; 640 * 360 * 4], [640, 360], hall.stamp())
+                    .is_err()
+                {
+                    break;
+                }
+                std::thread::sleep(AGAIN)
+            }
+            let taken: Vec<_> = std::iter::from_fn(|| media.try_recv().ok()).collect();
+            let kinds = taken.iter().filter_map(|m| Kind::of(&m.bytes));
+            let whole = |(kind, rest): &(Kind, &[u8])| *kind == Kind::Picture && rest[0] == 1;
+            let keys = kinds.filter(whole).count();
+            eprintln!("{name}: {keys} whole of {}", taken.len());
+            if taken.is_empty() {
+                continue;
+            }
+            worked += 1;
+            assert!((3..=4).contains(&keys), "{name}: {keys}")
+        }
+        assert!(worked > 0);
         Ok(())
     }
     /// The messages of a few seconds' film at two sizes, encoded here.

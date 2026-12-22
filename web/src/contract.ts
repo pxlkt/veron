@@ -72,8 +72,11 @@ export interface Highlight {
 export interface Surface {
   key: string;
   place: Placement;
+  /** Its place is this many times as large as its picture. */
+  scale?: number;
   alpha: number;
-  /** Draws it into a 2D context whose canvas is `pixels(place.size)` large.
+  /** Draws it into a 2D context whose canvas is `pixels(place.size)` large,
+   *  before `scale`.
    *  Called again only when `revision` changes. */
   revision: string;
   draw(context: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D): void;

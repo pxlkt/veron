@@ -58,6 +58,13 @@ enum Step {
     Live(u32),
     /// In a lobby as this player, or in none, and who is in it and where.
     Lobby(Option<u16>, &'static [(&'static str, usize)]),
+    /// Where others in it have their heads, from their seats, and how loud who
+    /// of them speaks.
+    Others(&'static [(u16, Matrix)], &'static [(u16, f32)]),
+    /// What one of them says, written down.
+    Say(u16, &'static str),
+    /// Their microphone is off.
+    Mute(u16),
     /// Everything drawn and decided. `Some` is what its pictures are called.
     Look(Option<&'static str>),
 }
@@ -232,10 +239,10 @@ impl Export {
     fn look(&mut self, r: &mut Registry, name: Option<&str>) -> Result<Value> {
         // Where the stage has the windows, before theater has its say. The
         // client has no desktop to arrange.
-        let screen = r.desktop.shell.theater.screen.take();
+        let open = std::mem::take(&mut r.desktop.shell.theater.open);
         r.arrange();
         let stage = windows(r);
-        r.desktop.shell.theater.screen = screen;
+        r.desktop.shell.theater.open = open;
         r.arrange();
         // Within one minute, or what the clocks say is not to be known.
         let (frame, seconds) = loop {
@@ -269,7 +276,7 @@ impl Export {
             };
             out.push(json!({
                 "key": spec.key, "owner": spec.owner, "pose": spec.pose, "size": spec.size,
-                "alpha": spec.alpha, "order": spec.order, "solid": spec.solid,
+                "scale": spec.scale, "alpha": spec.alpha, "order": spec.order, "solid": spec.solid,
                 "highlight": highlight, "regions": regions, "items": drawing.items,
             }))
         }
@@ -483,8 +490,22 @@ fn play(export: &mut Export, name: &str, steps: Vec<Step>) -> Result<Value> {
                         id,
                         name: name.into(),
                         seat,
+                        muted: false,
                     })
                     .collect()
+            }
+            Others(heads, levels) => {
+                let link = &mut app.server.registry.desktop.shell.multiplayer.link;
+                link.pretend(heads, levels)
+            }
+            Say(id, text) => {
+                let link = &mut app.server.registry.desktop.shell.multiplayer.link;
+                let text = text.into();
+                link.said.push(crate::lobby::wire::Caption { id, text })
+            }
+            Mute(id) => {
+                let link = &mut app.server.registry.desktop.shell.multiplayer.link;
+                link.players[id as usize].muted = true
             }
             Fullscreen(id, on) => {
                 (app.server.registry).emit(Event::Requested(id, Mode::Fullscreen, on))
@@ -553,6 +574,14 @@ fn menu(at: u32, panel: Option<Panel>) -> Vec<Step> {
 }
 /// Someone at the center point, a little lower and to the side.
 const HEAD: Matrix = [[1., 0., 0., 0.06], [0., 1., 0., 1.31], [0., 0., 1., 0.05]];
+/// Others of a lobby, and the same a moment later.
+const ASIDE: [(u16, Matrix); 2] = [(0, HERE), (2, HERE)];
+const TURNED: [(u16, Matrix); 2] = [(0, THERE), (2, HERE)];
+const HERE: Matrix = [[1., 0., 0., 0.05], [0., 1., 0., -0.1], [0., 0., 1., 0.]];
+const THERE: Matrix = [[0.8, 0., -0.6, 0.1], [0., 1., 0., 0.], [0.6, 0., 0.8, -0.1]];
+const LONG: &str = "Look at that one, it has the same lamp as the room we were in before, \
+    and I would like to know who made it, because the light on the wall behind the chair is \
+    just as it was there, down to the little stripes that nobody ever talks about.";
 const FILM: [&str; 2] = ["film", "Sprite Fright"];
 fn player(id: u32, more: Value) -> Value {
     let mut player = json!({
@@ -1061,18 +1090,38 @@ fn cases() -> Vec<(&'static str, Vec<Step>)> {
         Look(None),
         At(7500),
         Look(Some("lobby-guest")),
+        Others(&ASIDE, &[]),
+        At(7600),
+        Look(None),
+        Others(&TURNED, &[(0, 0.7), (2, 0.4)]),
+        Say(0, "Look at that one"),
+        At(7640),
+        Look(None),
+        At(7800),
+        Look(None),
+        Say(0, LONG),
+        At(8600),
+        Look(Some("lobby-speaking")),
+        Others(&TURNED, &[]),
+        Mute(0),
+        At(8650),
+        Look(None),
+        At(8700),
+        At(8750),
+        At(8900),
+        Look(Some("lobby-muted")),
         Press(Btn::Scene(Scene::Ambient(Environment::Black))),
-        At(7510),
-        At(9000),
+        At(8910),
+        At(10400),
         Look(Some("lobby-ambient")),
         Lobby(Some(1), &[("a", 0); 12]),
-        At(9010),
+        At(10410),
         Look(None),
         Lobby(None, &[]),
-        At(9020),
-        At(9200),
+        At(10420),
+        At(10600),
         Look(None),
-        At(10000),
+        At(11400),
         Look(None),
     ]);
     cases.push(("lobby", steps));

@@ -1,6 +1,6 @@
 //! Who is in a lobby and what it shows. The compositor's thread, the encoders
 //! and every guest's connection share one, and none holds it for long.
-use super::wire::{self, Body, HOST, Kind, Player, Refusal, Room, ToGuest};
+use super::wire::{self, Body, Caption, HOST, Kind, Player, Refusal, Room, ToGuest};
 use crate::environment::World;
 use std::{
     sync::{
@@ -26,6 +26,15 @@ pub struct Media {
     pub picture: bool,
     pub bytes: bytes::Bytes,
 }
+/// What someone says, as sound for everyone else or in writing.
+#[derive(Clone)]
+pub enum Talk {
+    /// Whose it is, and the message as guests get it.
+    Voice(u16, bytes::Bytes),
+    Caption(Caption),
+}
+/// Who falls this many of these behind misses some. It is a few seconds.
+const SPOKEN: usize = 512;
 struct State {
     room: Room,
     players: Vec<Player>,
@@ -46,6 +55,7 @@ pub struct Hall {
     /// Told whenever `room` or `players` is another.
     changed: watch::Sender<()>,
     media: broadcast::Sender<Media>,
+    talk: broadcast::Sender<Talk>,
     guests: AtomicUsize,
     closed: AtomicBool,
     epoch: Instant,
@@ -75,6 +85,7 @@ impl Hall {
             id: HOST,
             name: wire::name(name),
             seat,
+            muted: false,
         };
         Arc::new(Self {
             state: Mutex::new(State {
@@ -90,6 +101,7 @@ impl Hall {
             password: password.into(),
             changed: watch::channel(()).0,
             media: broadcast::channel(BACKLOG).0,
+            talk: broadcast::channel(SPOKEN).0,
             guests: AtomicUsize::new(0),
             closed: AtomicBool::new(false),
             epoch: Instant::now(),
@@ -177,7 +189,12 @@ impl Hall {
         let world = state.room.world;
         let seat = free(world, &state.players, world.map_or(0, |w| w.plan().home));
         let name = wire::name(name);
-        state.players.push(Player { id, name, seat });
+        state.players.push(Player {
+            id,
+            name,
+            seat,
+            muted: false,
+        });
         self.guests.fetch_add(1, Ordering::Relaxed);
         drop(state);
         self.changed.send_replace(());
@@ -206,6 +223,29 @@ impl Hall {
         }
         drop(state);
         self.changed.send_replace(());
+    }
+    pub fn mute(&self, id: u16, muted: bool) {
+        let mut state = self.state();
+        let Some(player) = state.players.iter_mut().find(|p| p.id == id) else {
+            return;
+        };
+        if std::mem::replace(&mut player.muted, muted) != muted {
+            drop(state);
+            self.changed.send_replace(());
+        }
+    }
+    /// They say this, 20 ms of Opus.
+    pub fn say(&self, id: u16, opus: &[u8]) {
+        if (1..=wire::VOICE).contains(&opus.len()) {
+            let message = wire::voice(id, opus).into();
+            let _ = self.talk.send(Talk::Voice(id, message));
+        }
+    }
+    pub fn caption(&self, caption: Caption) {
+        let _ = self.talk.send(Talk::Caption(caption));
+    }
+    pub fn talk(&self) -> broadcast::Receiver<Talk> {
+        self.talk.subscribe()
     }
     pub fn stand(&self, id: u16, body: Body) {
         let mut state = self.state();
@@ -352,6 +392,30 @@ pub mod tests {
         }
         assert!(hall.watched());
         assert_eq!(hall.join("a", "paws"), Err(Refusal::Full))
+    }
+    #[test]
+    fn what_is_said_goes_to_everyone() {
+        let hall = Hall::new("Pxl", "", room(None), 0);
+        let id = hall.join("a", "").unwrap();
+        let mut talk = hall.talk();
+        hall.say(id, &[7; 40]);
+        // What cannot be 20 ms of a voice is not passed on.
+        hall.say(id, &[]);
+        hall.say(id, &[7; wire::VOICE + 1]);
+        let text = "Hello".to_string();
+        hall.caption(Caption { id, text });
+        let Ok(Talk::Voice(from, bytes)) = talk.try_recv() else {
+            panic!("no voice")
+        };
+        let Some((Kind::Voice, rest)) = Kind::of(&bytes) else {
+            panic!("another kind")
+        };
+        assert_eq!((from, wire::spoken(rest)), (id, Some((id, &[7; 40][..]))));
+        assert!(matches!(talk.try_recv(), Ok(Talk::Caption(c)) if c.text == "Hello"));
+        assert!(talk.try_recv().is_err());
+        hall.mute(id, true);
+        hall.mute(99, true);
+        assert_eq!(hall.players().iter().filter(|p| p.muted).count(), 1)
     }
     #[test]
     fn who_comes_late_starts_at_a_whole_picture() {

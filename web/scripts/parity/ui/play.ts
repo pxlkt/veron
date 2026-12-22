@@ -21,6 +21,9 @@ type Step =
   | { Fullscreen: [number, boolean] }
   | { Live: number }
   | { Lobby: [number | null, [string, number][]] }
+  | { Others: [[number, Matrix][], [number, number][]] }
+  | { Say: [number, string] }
+  | { Mute: number }
   | { Look: string | null };
 /** What there is to see, as Rust wrote it down. */
 // biome-ignore lint: read from JSON, and compared as a whole
@@ -80,7 +83,16 @@ export function* play(
     } else if ("Lobby" in step) {
       const [own, players] = step.Lobby;
       d.shell.lobby.own = own;
-      d.shell.lobby.players = players.map(([name, seat], id) => ({ id, name, seat }));
+      d.shell.lobby.players = players.map(([name, seat], id) => ({ id, name, seat, muted: false }));
+    } else if ("Others" in step) {
+      const [heads, levels] = step.Others;
+      d.shell.lobby.bodies = new Map(heads.map(([id, head]) => [id, { head, hands: [null, null] }]));
+      d.shell.lobby.levels = new Map(levels);
+    } else if ("Say" in step) {
+      const [id, text] = step.Say;
+      d.shell.lobby.said.push({ id, text });
+    } else if ("Mute" in step) {
+      d.shell.lobby.players[step.Mute]!.muted = true;
     } else share.ready(r, step.Live);
   }
 }

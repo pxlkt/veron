@@ -539,6 +539,26 @@ export function set(messages: Message[], width: number): Page {
   for (const message of messages) flow.message(message, width);
   return new Page(flow.pieces, flow.pictures, flow.y);
 }
+/** How far apart plain text's lines are, for each pixel of its size. */
+export const SPACED = 1.35;
+/** Bright text of one kind, broken into lines no wider than `width`, and how
+ *  much room it takes. */
+export function plain(text: string, size: number, width: number): [Page, Pair] {
+  const words: Words = {
+    text,
+    spans: [],
+    at: [0, 0],
+    width,
+    size,
+    leading: SPACED,
+    weight: 500,
+    color: [1, 1, 1, 0.94],
+    mono: false,
+    align: "None",
+  };
+  const room = measure(words);
+  return [new Page([{ top: 0, bottom: room[1], what: { Words: words } }], [], room[1]), room];
+}
 /** Sets one page after another. */
 export class Setter {
   private wanted: [Message[], number] | null = null;

@@ -55,6 +55,14 @@ struct Panel {
     #[cfg(test)]
     tag: u64,
 }
+/// What was on theater's screen: this picture of a window, or none.
+#[derive(Clone, Copy, PartialEq)]
+enum Shown {
+    /// It is not known yet.
+    Nothing,
+    Dark,
+    Window(Id, u64),
+}
 pub struct Backend {
     panels: BTreeMap<Id, Panel>,
     ui: Renderer,
@@ -76,7 +84,7 @@ pub struct Backend {
     /// and which picture of the window they had last.
     streams: BTreeMap<u32, (Arc<Mutex<Stream>>, u64)>,
     /// What the lobby is shown, and which picture of the screen it had last.
-    lobby: Option<(lobby::film::Film, Arc<lobby::hall::Hall>, (Id, u64))>,
+    lobby: Option<(lobby::film::Film, Arc<lobby::hall::Hall>, Shown)>,
     /// What everyone in it looks like, once anyone is seen.
     looks: Option<lobby::avatar::Meshes>,
 }
@@ -283,12 +291,15 @@ impl Backend {
                 (
                     lobby::film::Film::new(hall.clone(), quality),
                     hall.clone(),
-                    (0, 0),
+                    Shown::Nothing,
                 )
             }
         };
         let (film, _, shown) = self.lobby.insert(film);
         let Some(id) = s.theater.screen.filter(|_| s.theater.active()) else {
+            if std::mem::replace(shown, Shown::Dark) != Shown::Dark {
+                film.darken()
+            }
             return;
         };
         let (Some(w), Some(panel)) = (r.windows.get(&id), self.panels.get(&id)) else {
@@ -296,7 +307,7 @@ impl Backend {
         };
         let texture = &panel.surface.texture;
         if let Some(part) = w.part(texture.size).filter(|_| panel.revision > 0) {
-            let now = (id, panel.revision);
+            let now = Shown::Window(id, panel.revision);
             let changed = std::mem::replace(shown, now) != now;
             if let Err(e) = film.feed(&self.gpu, texture, part, changed) {
                 eprintln!("lobby: {e:#}")

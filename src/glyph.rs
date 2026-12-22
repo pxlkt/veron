@@ -50,6 +50,7 @@ glyphs! {
     Next "material/skip_next",
     Paste "material/content_paste",
     Pause "material/pause",
+    Pip "material/pip",
     Play "material/play_arrow",
     Previous "material/skip_previous",
     Quieter "material/volume_down",

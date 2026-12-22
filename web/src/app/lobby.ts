@@ -2,16 +2,17 @@
 //! it as they are seen. src/ui/shell/lobby.rs is Veron's own.
 import { type Matrix, Pose } from "../ui/geom.ts";
 import type { Desktop } from "../ui/mod.ts";
-import { place, stand } from "../ui/shell/lobby.ts";
+import { heads, others, own } from "../ui/shell/lobby.ts";
 import type { Hosted } from "../ui/shell/theater.ts";
 import * as avatar from "./avatar.ts";
 import { Stream } from "./stream.ts";
-import { type Body, type FromGuest, PATH, type ToGuest, body, read } from "./wire.ts";
+import { Voice } from "./voice.ts";
+import { type FromGuest, PATH, type ToGuest, body, read, voice } from "./wire.ts";
 
 /** Where we are goes out this often, in milliseconds. */
 const OFTEN = 33;
-/** Others get this much of the way to where they are each second. */
-const EASE = 16;
+/** Where it is kept whether their microphone is off. */
+const MUTED = "muted";
 
 export interface Hears {
   /** We are in. */
@@ -24,8 +25,7 @@ export class Lobby {
   /** What the host has chosen. */
   room: Hosted | null = null;
   private socket: WebSocket;
-  private bodies = new Map<number, Body>();
-  private seen = new Map<number, Body>();
+  private voice: Voice;
   private told = 0;
   private left = false;
   constructor(
@@ -36,6 +36,13 @@ export class Lobby {
     private hears: Hears,
   ) {
     this.film = new Stream(context);
+    this.voice = new Voice(
+      context,
+      (opus) => {
+        if (this.socket.readyState === WebSocket.OPEN) this.socket.send(voice(opus));
+      },
+      () => this.hush(true, true),
+    );
     const at = new URL(PATH, location.href);
     at.protocol = at.protocol === "https:" ? "wss:" : "ws:";
     this.socket = new WebSocket(at);
@@ -45,7 +52,8 @@ export class Lobby {
       if (typeof data === "string") this.hear(JSON.parse(data));
       else {
         const media = read(data);
-        if (media && "bodies" in media) this.bodies = media.bodies;
+        if (media && "bodies" in media) this.d.shell.lobby.bodies = media.bodies;
+        else if (media && "voice" in media) this.voice.hear(media.id, media.voice);
         else if (media) this.film.take(media);
       }
     };
@@ -59,9 +67,13 @@ export class Lobby {
     if ("welcome" in message) {
       lobby.own = message.welcome;
       this.hears.welcome();
+      this.hush(localStorage.getItem(MUTED) === "true", false);
     } else if ("lobby" in message) {
       this.room = message.lobby.room;
       lobby.players = message.lobby.players;
+      this.voice.keep(new Set(lobby.players.map((p) => p.id)));
+    } else if ("caption" in message) {
+      lobby.said.push(message.caption);
     } else this.end(message.refused === "full" ? "The lobby is full" : "The password is another");
   }
   private end(why: string): void {
@@ -69,7 +81,14 @@ export class Lobby {
     this.left = true;
     this.socket.close();
     this.film.close();
-    Object.assign(this.d.shell.lobby, { own: null, players: [] });
+    this.voice.close();
+    Object.assign(this.d.shell.lobby, {
+      own: null,
+      players: [],
+      bodies: new Map(),
+      levels: new Map(),
+      said: [],
+    });
     this.hears.over(why);
   }
   leave(): void {
@@ -78,42 +97,43 @@ export class Lobby {
   sit(seat: number): void {
     this.say({ seat });
   }
-  /** Tell the host where we are, and bring the others on their way. */
-  update(time: number, since: number, hands: [Matrix | null, Matrix | null]): void {
+  /** Turn our microphone on or off, for now and the next time. */
+  mute(muted: boolean): void {
+    localStorage.setItem(MUTED, `${muted}`);
+    this.hush(muted, false);
+  }
+  /** `silent` if there is none. */
+  private hush(muted: boolean, silent: boolean): void {
+    Object.assign(this.d.shell.lobby, { muted, silent });
+    this.voice.mute(muted);
+    this.say({ muted });
+  }
+  /** Tell the host where we are, and hear everyone from where they are. */
+  update(time: number, hands: [Matrix | null, Matrix | null]): void {
     const { shell } = this.d;
-    const own = Pose(stand(place(this.d), this.d, shell.theater.seat[0].seat, 0)).at;
-    const within = (m: Matrix | null) => m && Pose(m).within(own);
+    const { lobby, theater } = shell;
+    const seat = Pose(own(this.d)).at;
+    const within = (m: Matrix | null) => m && Pose(m).within(seat);
     if (time - this.told >= OFTEN && this.socket.readyState === WebSocket.OPEN) {
       this.told = time;
       const [left, right] = hands;
       this.socket.send(body({ head: within(shell.head), hands: [within(left), within(right)] }));
     }
-    const k = 1 - Math.exp(-since * EASE);
-    const toward = (from: Matrix | null | undefined, to: Matrix | null) =>
-      from && to ? Pose(from).blend(to, k) : to;
-    this.seen = new Map(
-      [...this.bodies].map(([id, { head, hands }]) => {
-        const from = this.seen.get(id);
-        const [left, right] = hands;
-        const now: Body = {
-          head: toward(from?.head, head),
-          hands: [toward(from?.hands[0], left), toward(from?.hands[1], right)],
-        };
-        return [id, now];
-      }),
+    if (lobby.own === null) return;
+    const room = theater.immersion.target() > 0 ? theater.room : theater.environment;
+    this.voice.stand(
+      shell.head ?? seat,
+      new Map(heads(this.d).map(([person, head]) => [person.id, head])),
+      // The real world has a sound of its own already.
+      room === "Passthrough" ? null : room,
     );
+    lobby.levels = this.voice.levels(lobby.own);
   }
   /** Where each part of everyone else stands. */
   people(): Matrix[][] {
-    const { own, players } = this.d.shell.lobby;
-    const room = place(this.d);
-    const me = players.findIndex((p) => p.id === own);
-    return players.flatMap(({ id, seat }, i) => {
-      const them = id === own ? undefined : this.seen.get(id);
-      const parts = them && avatar.pose(them);
-      if (!parts) return [];
-      const at = Pose(stand(room, this.d, seat, i - me));
-      return [parts.map((m) => at.then(m))];
+    return others(this.d).flatMap(([person, seat]) => {
+      const parts = avatar.pose(person.body);
+      return parts ? [parts.map((m) => Pose(seat).then(m))] : [];
     });
   }
 }

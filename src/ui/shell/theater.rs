@@ -92,6 +92,9 @@ impl TimeOfDay {
 }
 pub struct Theater {
     daylight: Tween,
+    /// There is a theater, if only on its way out.
+    pub open: bool,
+    /// The window on its screen. In a lobby there may be none.
     pub screen: Option<Id>,
     pub prompt: Option<Id>,
     asking: Tween,
@@ -125,10 +128,11 @@ pub struct Theater {
     pub mini: Vec<Mini>,
     trade: Option<Trade>,
 }
-/// The screen's window and a mini one flying to each other's place.
+/// Windows flying between the screen and the places beside it: two that change
+/// places, or one if there is nothing to change with.
 struct Trade {
     /// Each window, where it was and how wide.
-    from: [(Id, Matrix, f32); 2],
+    from: Vec<(Id, Matrix, f32)>,
     along: Tween,
 }
 /// A seat, and where the head of whoever took it was from the center point.
@@ -151,6 +155,7 @@ pub struct Mini {
 impl Default for Theater {
     fn default() -> Self {
         Self {
+            open: false,
             screen: None,
             prompt: None,
             asking: Tween::default(),
@@ -246,7 +251,7 @@ impl Theater {
     }
     /// Layout windows that theater keeps out of sight and reach.
     pub fn hides(&self, id: Id) -> bool {
-        self.screen.is_some_and(|screen| screen != id) && !self.is_mini(id)
+        self.open && self.screen != Some(id) && !self.is_mini(id)
     }
     pub fn is_mini(&self, id: Id) -> bool {
         self.mini.iter().any(|m| m.id == id)
@@ -260,6 +265,7 @@ impl Theater {
     }
     /// Start turning window `id` into the screen.
     pub fn begin(&mut self, now: f32, id: Id) {
+        self.open = true;
         self.screen = Some(id);
         self.menu = false;
         self.transition.toggle(now, true, ENTER, Ease::InOut)
@@ -389,7 +395,14 @@ pub fn request(r: &mut Registry, id: Id, on: bool) {
         }
     } else if t.screen == Some(id) && t.active() {
         r.command(Command::Respond(id, Mode::Fullscreen, true))
-    } else if t.screen.is_some() {
+    } else if t.active() && t.screen.is_none() {
+        // Nothing is on the screen, so there is nothing to ask.
+        if t.is_mini(id) {
+            swap(r, id)
+        } else {
+            show(r, id)
+        }
+    } else if t.open {
         fill(r, id)
     } else {
         let old = t.prompt.replace(id);
@@ -464,50 +477,103 @@ pub fn show(r: &mut Registry, id: Id) {
     }
     answer(r, id, true)
 }
-/// The screen and mini window `id` trade places. A game keeps its size and
-/// mode beside the screen, which are its own business.
+/// A window that stands beside the screen from now on, where it came from.
+fn beside(r: &Registry, id: Id) -> Option<(Mini, (Id, Matrix, f32))> {
+    let w = r.windows.get(&id)?;
+    let size = w.geometry.size;
+    let normal = r.desktop.layout.logical_size(id);
+    let mini = Mini {
+        id,
+        normal: normal.unwrap_or([size.w, size.h]),
+        pulled: true,
+        down: Tween::at(1.),
+    };
+    Some((mini, (id, w.transform, size.w as f32 * M * w.scale)))
+}
+/// Give a window that was on the screen the size it has beside it.
+fn shrink(r: &mut Registry, id: Id) {
+    if games::game_of(r, id).is_none() {
+        r.command(Command::Respond(id, Mode::Fullscreen, false));
+        r.request_size(id, MINI_SIZE[0], MINI_SIZE[1])
+    }
+}
+fn fly(now: f32, from: Vec<(Id, Matrix, f32)>) -> Option<Trade> {
+    let mut along = Tween::default();
+    along.set(now, 1., PULL, Ease::InOut);
+    Some(Trade { from, along })
+}
+/// Take the window off the screen and put it beside. Only a lobby goes on
+/// watching an empty screen.
+pub fn take_out(r: &mut Registry) {
+    let t = &r.desktop.shell.theater;
+    let screen = t.screen.filter(|_| t.active());
+    let Some((mini, from)) = screen.and_then(|id| beside(r, id)) else {
+        return;
+    };
+    let id = mini.id;
+    let t = &mut r.desktop.shell.theater;
+    t.mini.push(mini);
+    t.trade = fly(r.desktop.now, vec![from]);
+    clear(r);
+    shrink(r, id);
+    // What it has become stands where a panel would be.
+    r.desktop.shell.show(r.desktop.now, None);
+    r.arrange()
+}
+/// Nothing is on the screen from now on. The taskbar comes, for whatever is
+/// next.
+fn clear(r: &mut Registry) {
+    let s = &mut r.desktop.shell;
+    s.theater.screen = None;
+    s.theater.menu = true;
+    s.theater.cinema.active = false;
+    s.send(Request::Screen { pid: None })
+}
+/// What was on the screen is gone. In a lobby the others stay, and so does
+/// theater.
+pub fn emptied(r: &mut Registry) {
+    let s = &r.desktop.shell;
+    if s.multiplayer.together() && s.theater.active() {
+        clear(r)
+    } else {
+        exit(r)
+    }
+}
+/// The screen and mini window `id` trade places, or it goes on a screen that
+/// is empty. A game keeps its size and mode beside the screen, which are its
+/// own business.
 pub fn swap(r: &mut Registry, id: Id) {
     let now = r.desktop.now;
     let t = &r.desktop.shell.theater;
-    let (Some(i), Some(before)) = (t.mini.iter().position(|m| m.id == id), t.screen) else {
+    let Some(i) = t.mini.iter().position(|m| m.id == id) else {
         return;
     };
     if !t.active() {
         return;
     }
-    let (Some(on), Some(off)) = (r.windows.get(&id), r.windows.get(&before)) else {
+    let (Some(pid), Some((_, from))) = (r.windows.get(&id).map(|w| w.pid), beside(r, id)) else {
         return;
     };
-    let pid = on.pid;
-    let from = [(id, on), (before, off)].map(|(id, w)| {
-        let width = w.geometry.size.w as f32 * M * w.scale;
-        (id, w.transform, width)
-    });
-    let size = off.geometry.size;
-    let normal = r.desktop.layout.logical_size(before);
+    let before = t.screen.and_then(|before| beside(r, before));
+    let mut from = vec![from];
     let d = &mut r.desktop;
     let t = &mut d.shell.theater;
-    let came = std::mem::replace(
-        &mut t.mini[i],
-        Mini {
-            id: before,
-            normal: normal.unwrap_or([size.w, size.h]),
-            pulled: true,
-            down: Tween::at(1.),
-        },
-    );
+    let came = t.mini.remove(i);
+    let before = before.map(|(mini, was)| {
+        from.push(was);
+        let id = mini.id;
+        t.mini.insert(i, mini);
+        id
+    });
     t.screen = Some(id);
-    let mut along = Tween::default();
-    along.set(now, 1., PULL, Ease::InOut);
-    t.trade = Some(Trade { from, along });
+    t.trade = fly(now, from);
     // Opened in theater, it has had no place on the desktop.
     if !came.pulled {
         d.layout.set_size(id, came.normal)
     }
     d.shell.send(Request::Screen { pid });
-    if games::game_of(r, before).is_none() {
-        r.command(Command::Respond(before, Mode::Fullscreen, false));
-        r.request_size(before, MINI_SIZE[0], MINI_SIZE[1])
+    if let Some(before) = before {
+        shrink(r, before)
     }
     r.command(Command::Respond(id, Mode::Fullscreen, true));
     r.request_size(id, OUTPUT[0], OUTPUT[1]);
@@ -562,7 +628,7 @@ pub fn pull(r: &mut Registry, ids: &[Id]) {
 pub fn exit(r: &mut Registry) {
     let now = r.desktop.now;
     let s = &mut r.desktop.shell;
-    let Some(id) = s.theater.screen else { return };
+    let screen = s.theater.screen;
     if !s.theater.active() {
         return;
     }
@@ -571,7 +637,8 @@ pub fn exit(r: &mut Registry) {
     s.theater.transition.toggle(now, false, EXIT, Ease::InOut);
     s.send(Request::Screen { pid: None });
     s.theater.cinema.active = false;
-    let at = r.windows.get(&id).map_or([[0.; 4]; 3], |w| w.transform);
+    let window = screen.and_then(|id| r.windows.get(&id));
+    let at = window.map_or_else(|| hang(&r.desktop, 1.).pose, |w| w.transform);
     r.desktop.cues.push((Cue::TheaterExit, 1, at));
     // Mini windows get their own size back, and those pulled down from the
     // desktop fly back to their spots as the room comes back.
@@ -588,6 +655,7 @@ pub fn exit(r: &mut Registry) {
         }
     }
     games::leave(r);
+    let Some(id) = screen else { return };
     if games::game_of(r, id).is_some() {
         return;
     }
@@ -605,19 +673,24 @@ pub fn unmapped(r: &mut Registry, id: Id) {
         t.asking.toggle(now, false, ASK_OUT, Ease::Out)
     }
     if t.screen == Some(id) {
-        exit(r)
+        emptied(r)
     }
 }
 /// Finish transitions that have run out.
 pub fn update(r: &mut Registry) {
+    let s = &r.desktop.shell;
+    if s.theater.screen.is_none() && !s.multiplayer.together() {
+        // The lobby closed, and nobody is left to watch nothing.
+        exit(r)
+    }
     let d = &mut r.desktop;
     let t = &mut d.shell.theater;
     if t.asking.target() == 0. && t.asking.value(d.now) == 0. {
         t.prompt = None
     }
     t.trade.take_if(|t| t.along.value(d.now) >= 1.);
-    if t.screen.is_some() && !t.active() && t.amount(d.now) == 0. {
-        t.screen = None;
+    if t.open && !t.active() && t.amount(d.now) == 0. {
+        (t.open, t.screen) = (false, None);
         // Windows opened in theater take their place on the desktop, and
         // those pulled down from it are back in theirs.
         for m in t.mini.drain(..) {
@@ -627,19 +700,17 @@ pub fn update(r: &mut Registry) {
         }
     }
 }
-/// Lay theater over the stage's arrangement: the screen flies out, the
-/// rest sinks away, and windows opened in theater line up above the taskbar.
-pub fn apply(r: &mut Registry) {
-    let d = &mut r.desktop;
-    let now = d.now;
-    d.shell.theater.glowing = None;
-    if d.shell.theater.screen.is_none() {
-        return;
-    }
-    let (s, l) = (&d.shell, &d.layout);
-    let t = &s.theater;
-    let a = t.amount(now);
-    let far = l.room(stance(0., RISE, DEPTH, 0.));
+/// How the screen hangs.
+struct Hang {
+    pose: Matrix,
+    width: f32,
+    /// How much it belongs to a room, and how dark that is.
+    immersion: f32,
+    blink: f32,
+}
+/// For a picture this many times as wide as it is tall.
+fn hang(d: &Desktop, aspect: f32) -> Hang {
+    let (now, t, l) = (d.now, &d.shell.theater, &d.layout);
     // The screen belongs to the room. Moving the desktop moves only
     // the shelf and controls. Ambient mode retains the layout's screen.
     let immersion = t.immersion.value(now);
@@ -649,22 +720,42 @@ pub fn apply(r: &mut Registry) {
         Some(room) => (room.frame, room.blink * room.amount),
         None => (l.frame(), 0.),
     };
-    let far = Pose(far).blend(Pose(hall).then(screen.pose()), immersion);
+    let ambient = l.room(stance(0., RISE, DEPTH, 0.));
+    // Fit the picture inside the proscenium, including 4:3 films.
+    let fit = 2. * half_width.min(half_height * aspect);
+    Hang {
+        pose: Pose(ambient).blend(Pose(hall).then(screen.pose()), immersion),
+        width: t.width(now) + (fit - t.width(now)) * immersion,
+        immersion,
+        blink,
+    }
+}
+/// Lay theater over the stage's arrangement: the screen flies out, the
+/// rest sinks away, and windows opened in theater line up above the taskbar.
+pub fn apply(r: &mut Registry) {
+    let d = &mut r.desktop;
+    let now = d.now;
+    d.shell.theater.glowing = None;
+    if !d.shell.theater.open {
+        return;
+    }
+    let (s, l) = (&d.shell, &d.layout);
+    let t = &s.theater;
+    let a = t.amount(now);
     let shelf_alpha = s.bar.show.value(now).clamp(0., 1.) * (1. - s.dim);
     let mut glowing = None;
     for (&id, w) in &mut r.windows {
         let natural = w.geometry.size.w.max(1) as f32 * M;
         if t.screen == Some(id) {
-            w.transform = Pose(w.transform).blend(far, a);
-            let before = l.logical_size(id).map_or(natural, |v| v[0] as f32 * M);
-            // Fit the picture inside the proscenium, including 4:3 films.
             let aspect = w.geometry.size.w as f32 / w.geometry.size.h.max(1) as f32;
-            let fit = 2. * half_width.min(half_height * aspect);
-            let target = t.width(now) + (fit - t.width(now)) * immersion;
-            let width = before + (target - before) * a;
+            let hung = hang(d, aspect);
+            let immersion = hung.immersion;
+            w.transform = Pose(w.transform).blend(hung.pose, a);
+            let before = l.logical_size(id).map_or(natural, |v| v[0] as f32 * M);
+            let width = before + (hung.width - before) * a;
             w.scale = width / natural;
             w.curve = t.bend.value(now) * a * (1. - immersion) * ARC / 360.;
-            w.opacity *= 1. - blink;
+            w.opacity *= 1. - hung.blink;
             if a * immersion > 0.5 {
                 w.order = ZOrder::Room
             }
@@ -732,10 +823,32 @@ pub fn apply(r: &mut Registry) {
     }
     d.shell.theater.glowing = glowing
 }
-/// The fullscreen prompt and the pills of windows opened in theater.
+/// A dark screen, while no window is on it or one is on its way.
+fn blank(d: &Desktop) -> Option<Spec> {
+    let t = &d.shell.theater;
+    let coming = t.trade.as_ref().is_some_and(|t| t.from.len() == 1);
+    if !t.open || t.screen.is_some() && !coming {
+        return None;
+    }
+    let size = [160., 90.];
+    let hung = hang(d, size[0] / size[1]);
+    let mut c = Canvas::new(size[0], size[1]);
+    c.fill([0., 0., size[0], size[1]], 0., [0., 0., 0., 1.]);
+    let alpha = t.amount(d.now) * (1. - hung.blink);
+    let mut spec = c.finish("blank", hung.pose, alpha);
+    spec.scale = hung.width / (size[0] * UNIT);
+    spec.solid = false;
+    if hung.immersion > 0.5 {
+        spec.order = ZOrder::Room
+    }
+    Some(spec)
+}
+/// The fullscreen prompt, the pills of windows opened in theater and an empty
+/// screen.
 pub fn extras(r: &Registry, out: &mut Vec<Spec>) {
     let d = &r.desktop;
     let t = &d.shell.theater;
+    out.extend(blank(d));
     if let Some(id) = t.prompt
         && let Some(w) = r.windows.get(&id)
     {
@@ -815,8 +928,8 @@ pub fn draw(r: &Registry, a: f32) -> Spec {
     // The last few pixels take it as long as all before them.
     let full = out > 0.98;
     let wide = match full {
-        true => lobby::CARD,
-        false => lobby::BUTTON + (lobby::CARD - lobby::BUTTON) * out,
+        true => m.wide(d.now),
+        false => lobby::BUTTON + (m.wide(d.now) - lobby::BUTTON) * out,
     };
     let mut c = Canvas::new(card_at + wide, HEIGHT);
     if !guest {

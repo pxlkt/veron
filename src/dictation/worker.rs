@@ -61,31 +61,27 @@ enum Input {
     Frame(u64, Vec<f32>),
     Ended(u64),
 }
-struct Engine {
-    model: Model,
+pub struct Engine {
+    pub model: Model,
     /// Silero, when its model is there.
     vad: Option<VadSession>,
-    threads: i32,
-    stream: StreamOptions,
+    pub threads: i32,
+    pub stream: StreamOptions,
 }
 impl Engine {
-    fn load() -> Result<Self, String> {
+    pub fn load() -> Result<Self, String> {
         let file = path(MODEL);
         if !file.is_file() {
             let hint = format!(
                 "get it with veron --get-speech, or set {} to a GGUF file",
                 MODEL.0
             );
-            return Err(fault("Run veron --get-speech to use dictation", hint));
+            return Err(fault("Run veron --get-speech first", hint));
         }
-        let cpu = ModelOptions {
-            backend: Backend::Cpu,
-            ..Default::default()
-        };
         let model = Model::load(&file)
             .or_else(|e| {
                 eprintln!("dictation: {e}; trying the CPU");
-                Model::load_with(&file, &cpu)
+                Model::load_with(&file, &cpu())
             })
             .map_err(|e| fault("The speech model did not load", e))?;
         let streams = model.capabilities().is_ok_and(|c| c.supports_streaming);
@@ -106,7 +102,7 @@ impl Engine {
         });
         let family = (discrete && buffered).then_some(low_latency);
         let cores = std::thread::available_parallelism().map_or(2, |n| n.get());
-        let vad = Self::detector(&cpu)
+        let vad = detector()
             .map_err(|e| eprintln!("dictation: no silence filtering: {e}"))
             .ok();
         eprintln!("dictation: {} on {}", file.display(), model.backend());
@@ -120,17 +116,6 @@ impl Engine {
             },
         })
     }
-    fn detector(cpu: &ModelOptions) -> Result<VadSession, String> {
-        let text = |e: transcribe_cpp::Error| e.to_string();
-        let model = Model::load_with(path(VAD), cpu).map_err(text)?;
-        let info = model.vad_info().map_err(text)?;
-        if (info.sample_rate as usize, info.frame_samples as usize) != (RATE, FRAME) {
-            return Err("unsupported frame size".into());
-        }
-        model
-            .vad_session_with(&VadSessionOptions { n_threads: 1 })
-            .map_err(text)
-    }
     /// The chance that this frame is speech, or none once the detector fails.
     fn score(&mut self, frame: &[f32]) -> Option<f32> {
         match self.vad.as_mut()?.stream_feed(frame) {
@@ -143,6 +128,24 @@ impl Engine {
             }
         }
     }
+}
+fn cpu() -> ModelOptions {
+    ModelOptions {
+        backend: Backend::Cpu,
+        ..Default::default()
+    }
+}
+/// Tells speech from silence.
+pub fn detector() -> Result<VadSession, String> {
+    let text = |e: transcribe_cpp::Error| e.to_string();
+    let model = Model::load_with(path(VAD), &cpu()).map_err(text)?;
+    let info = model.vad_info().map_err(text)?;
+    if (info.sample_rate as usize, info.frame_samples as usize) != (RATE, FRAME) {
+        return Err("unsupported frame size".into());
+    }
+    model
+        .vad_session_with(&VadSessionOptions { n_threads: 1 })
+        .map_err(text)
 }
 /// The microphone's stream: services/microphones.py knows it by its name, and
 /// it does not take over a mute remembered from another app's.
@@ -335,12 +338,15 @@ impl log::Log for Complaints {
     }
     fn flush(&self) {}
 }
-/// Serve requests on standard input until asked to quit or the desktop goes.
-pub fn run() -> ! {
+pub fn complain() {
     if log::set_logger(&Complaints).is_ok() {
         log::set_max_level(log::LevelFilter::Warn)
     }
-    transcribe_cpp::init_logging();
+    transcribe_cpp::init_logging()
+}
+/// Serve requests on standard input until asked to quit or the desktop goes.
+pub fn run() -> ! {
+    complain();
     let (frames, inputs) = mpsc::channel();
     let requests = frames.clone();
     std::thread::spawn(move || {
@@ -377,17 +383,10 @@ mod tests {
     #[test]
     #[ignore = "speech models"]
     fn transcribes_a_recording() {
-        let Ok(sample) = std::env::var("VERON_SPEECH_SAMPLE") else {
-            println!("skipped: VERON_SPEECH_SAMPLE is not set");
+        let Some(samples) = crate::dictation::recording() else {
             return;
         };
-        let bytes = std::fs::read(sample).unwrap();
-        let data = bytes.windows(4).position(|w| w == b"data").unwrap() + 8;
-        let (samples, _) = bytes[data..].as_chunks::<2>();
-        let pcm: Vec<f32> = samples
-            .iter()
-            .map(|b| i16::from_le_bytes(*b) as f32 / 32768.)
-            .collect();
+        let pcm: Vec<f32> = samples.iter().map(|v| *v as f32 / 32768.).collect();
         let (frames, inputs) = mpsc::channel();
         for frame in pcm.as_chunks::<FRAME>().0 {
             frames.send(Input::Frame(1, frame.to_vec())).unwrap()

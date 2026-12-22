@@ -1,9 +1,14 @@
 //! Dictation: what the microphone hears is typed into the focused window.
 //! Recognition runs in a worker process (`worker`); this side follows it
 //! with a small state machine and turns committed text into keys.
+pub mod captions;
 mod faces;
 mod gate;
+#[cfg(test)]
+mod recording;
 pub mod worker;
+#[cfg(test)]
+pub use recording::recording;
 use serde::{Deserialize, Serialize};
 use std::{collections::VecDeque, path::PathBuf};
 use worker::Worker;

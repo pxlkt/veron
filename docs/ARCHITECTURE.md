@@ -580,12 +580,13 @@ reachable. The code friends type is the tunnel's name without its
  the screen -> ffmpeg (H.264) -+                  +-> veron: mpv in a window
  its sound  -> PipeWire (Opus) +-> server -> tunnel
  room, seats, heads and hands -+   (axum)         +-> browser: web/dist
+ everyone's voices  <- (Opus) -> server <- tunnel <- guests
 ```
 
 - **One socket each.** Text messages are JSON: who joined, the room, the seats.
   Binary ones are pictures, sound, and where everyone's head and hands are
-  (src/lobby/wire.rs). Guests send only their seat, head and hands. The screen
-  is output only, and nothing of theirs reaches the host's apps.
+  (src/lobby/wire.rs). Guests send only their seat, head, hands and voice. The
+  screen is output only, and nothing of theirs reaches the host's apps.
 - **The film** (film.rs) is the window on the theater screen, scaled on the GPU
   and encoded by the graphics card if it can. Resolution and frame rate are the
   host's, and set the most bandwidth it takes for each guest: 8 Mbit/s at 1080p
@@ -593,6 +594,28 @@ reachable. The code friends type is the tunnel's name without its
   is encoded while nobody watches. A guest who falls behind skips to the next
   picture that stands on its own, at most two seconds on.
 - **The sound** (sound.rs) is only that of the app on the screen.
+- **The screen can be empty.** With others there, taking the window off it, or
+  closing it, leaves theater open with a black screen, and any window goes on it
+  next. Exiting theater asks first, as that closes the lobby or leaves it.
+- **Voices** (voice/) are on unless muted, which is remembered. RNNoise
+  (`nnnoiseless`) takes the noise out of the default microphone and says what is
+  speech (mic.rs), and only that goes out, at 32 kbit/s. The host passes it on.
+  Each listener mixes for themselves (mixer.rs): a voice waits 0.1 s for what
+  comes late, then reaches each ear as late, as loud and as dull as it would from
+  where that head is and faces (space.rs). Nothing takes out echoes, so wear
+  headphones or the headset.
+- **Every place sounds as it looks.** acoustics.rs has the size of each room, what
+  its walls swallow and how long it rings, 0.1 to 1.3 s, and works out its first
+  reflections and its tail. Browsers fetch the same as WAV from
+  `/lobby/acoustics/`. Passthrough adds nothing.
+- **Captions** are the host's to turn on. A process of their own
+  (`veron --captions-worker`, src/dictation/captions.rs) has dictation's models.
+  One copy of the model takes everyone in turn: what someone has said since they
+  last paused is read again for each 0.6 s more of it. It needs the Parakeet
+  model, which knows English only.
+- **Tags** (src/ui/shell/tags.rs) hang over heads: a picture, a name, and while
+  they speak the color of dictation, with captions above. Further away they are
+  larger, so they can be read from any seat.
 - **The tunnel** (tunnel.rs) has its name before the world does. Whoever asks for
   it too early is told for a minute that there is none, so the code shows only
   once Cloudflare's own nameservers all know it, 3 to 15 seconds in.
@@ -605,7 +628,7 @@ reachable. The code friends type is the tunnel's name without its
   by web/scripts/tworpian.ts): a head, a body that follows it, and arms that
   reach for the hands.
 
-Name, password and quality are in `~/.config/veron/lobby.json`.
+Name, password, quality, microphone and captions are in `~/.config/veron/lobby.json`.
 
 ## Integration
 
@@ -711,7 +734,9 @@ Set `VERON_GAMES` to a file with one `games` event of the companion's to see
 the Games tab of shell_readback with real pictures.
 
 two_verons_watch_together and a_browser_watches_along host a lobby and join it,
-the second with Chrome through web/scripts/guest.ts. Set `VERON_TUNNEL=1` to have
+the second with Chrome through web/scripts/guest.ts. Both talk, into no real
+microphone and out of no real speaker. Set `VERON_SPEECH_SAMPLE` to a 16 kHz mono
+WAV of someone speaking English to have captions too. Set `VERON_TUNNEL=1` to have
 them go through Cloudflare rather than stay on this computer.
 
 Set `VERON_ART_DIR` to assets/steam when running library_art to draw the

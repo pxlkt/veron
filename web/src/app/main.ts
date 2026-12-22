@@ -75,6 +75,7 @@ s.services = (request) => {
   if (!("lobby" in request)) return;
   if (request.lobby === "leave") lobby?.leave();
   else if (request.lobby === "join") void toCode();
+  else if (request.lobby === "mic") lobby?.mute(!s.lobby.muted);
   else lobby?.sit(request.lobby.seat);
 };
 /** As large as goes in `room`. */
@@ -109,7 +110,7 @@ async function toCode(): Promise<void> {
 function enterLobby(): void {
   said.value = "";
   // A press lets it make sound.
-  const context = new AudioContext();
+  const context = new AudioContext({ sampleRate: 48000 });
   void context.resume();
   const next = new Lobby(d, context, name.value, password.value, {
     welcome: () => {
@@ -179,7 +180,7 @@ function tell(): void {
   if (now !== known) s.told({ event: "media", items });
   known = now;
 }
-function step(time: number, since: number, { head, sample }: Hands): void {
+function step(time: number, { head, sample }: Hands): void {
   if (head) s.head = head;
   if (moved && head) {
     moved = false;
@@ -196,7 +197,7 @@ function step(time: number, since: number, { head, sample }: Hands): void {
   // They left by the theater's own button.
   if (lobby && !s.theater.active()) lobby.leave();
   obey();
-  lobby?.update(time, since, headset ? sample.poses : [null, null]);
+  lobby?.update(time, headset ? sample.poses : [null, null]);
   prepare(r);
   for (const [cue, hand] of d.cues.splice(0)) headset?.feel(cue, hand);
   const on = s.theater.active();
@@ -215,7 +216,11 @@ function frame(): Frame {
     screen: w && w.opacity > 0 ? { picture, place: placement(w), alpha: w.opacity } : null,
     surfaces: d.frame.map((spec) => ({
       ...spec,
-      place: { pose: spec.pose, size: spec.size, curve: 0 },
+      place: {
+        pose: spec.pose,
+        size: spec.size.map((v) => v * spec.scale) as Pair,
+        curve: 0,
+      },
       // All of them are the shell's.
       order: 0,
     })),
@@ -232,7 +237,7 @@ function tick(time: number, xr?: XRFrame): void {
   const dt = Math.min((time - last) / 1000, LONGEST);
   last = time;
   const hands = headset && xr ? headset.read(xr) : page.read(time / 1000, dt);
-  step(time, dt, hands);
+  step(time, hands);
   page.look(d.now, s.theater.active() && s.theater.menu);
   renderer.render(frame(), s.head as Matrix);
 }

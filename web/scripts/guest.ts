@@ -6,6 +6,8 @@ import { join } from "node:path";
 import { browse } from "./parity/ui/browser.ts";
 
 const [address, password, out] = process.argv.slice(2);
+/** What they say into their microphone. Without, it beeps. */
+const speech = process.env.VERON_SPEECH_SAMPLE;
 if (!address) throw new Error("which lobby?");
 // The host says where it is only once it can be found.
 for (let i = 0; ; i++) {
@@ -21,7 +23,14 @@ const browser = await browse(address, [
   "--enable-features=Vulkan",
   "--ignore-gpu-blocklist",
   "--autoplay-policy=no-user-gesture-required",
+  // Nobody at this computer hears it, or is heard by it.
+  "--mute-audio",
+  "--use-fake-ui-for-media-stream",
+  "--use-fake-device-for-media-stream",
+  ...(speech ? [`--use-file-for-fake-audio-capture=${speech}`] : []),
 ]);
+/** Where the page has the button for the microphone, with their menu open. */
+const MIC = [0.517, 0.63] as const;
 const until = async (what: string, script: string) => {
   for (let i = 0; i < 150; i++) {
     if (await browser.run<boolean>(script)) return;
@@ -55,7 +64,7 @@ const press = async (x: number, y: number) => {
 };
 // How much of the film was shown and heard, by what the page does with it.
 await browser.run(`{
-  window.seen = { pictures: new Set(), peak: 0, sounds: 0 };
+  window.seen = { pictures: new Set(), peak: 0, sounds: 0, voices: 0, loudest: 0 };
   const upload = WebGL2RenderingContext.prototype.texImage2D;
   const part = WebGL2RenderingContext.prototype.texSubImage2D;
   const look = (all) => {
@@ -72,8 +81,11 @@ await browser.run(`{
   };
   const start = AudioBufferSourceNode.prototype.start;
   AudioBufferSourceNode.prototype.start = function (...all) {
-    seen.sounds++;
-    for (const v of this.buffer.getChannelData(0)) seen.peak = Math.max(seen.peak, Math.abs(v));
+    // A film is for both ears, and a voice is placed.
+    const voice = this.buffer.numberOfChannels === 1;
+    seen[voice ? "voices" : "sounds"]++;
+    const peak = voice ? "loudest" : "peak";
+    for (const v of this.buffer.getChannelData(0)) seen[peak] = Math.max(seen[peak], Math.abs(v));
     return start.apply(this, all);
   };
 }`);
@@ -90,7 +102,7 @@ try {
   await Bun.sleep(6000);
   await shot("web-film");
   const film = `({ ...seen, pictures: seen.pictures.size })`;
-  type Seen = { pictures: number; peak: number; sounds: number };
+  type Seen = Record<"pictures" | "peak" | "sounds" | "voices" | "loudest", number>;
   const before = await browser.run<Seen>(film);
   await Bun.sleep(3000);
   const seen = await browser.run<Seen>(film);
@@ -98,9 +110,16 @@ try {
   console.log(`${rate} pictures and ${Math.round((seen.sounds - before.sounds) / 3)} sounds a second, peak ${seen.peak}`);
   if (rate < 20) throw new Error("the film does not play");
   if (!seen.peak) throw new Error("the film is silent");
+  console.log(`${seen.voices} parts of a voice, peak ${seen.loudest}`);
+  if (seen.voices < 50 || seen.loudest < 0.02) throw new Error("the host is not heard");
   await browser.run(`document.querySelector("#menu").click()`);
   await Bun.sleep(1500);
   await shot("web-menu");
+  // Off, and on again.
+  await press(...MIC);
+  await Bun.sleep(1000);
+  await shot("web-muted");
+  await press(...MIC);
   // A seat of the second row, on the plan.
   await press(0.428, 0.489);
   await Bun.sleep(2000);

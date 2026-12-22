@@ -23,8 +23,9 @@ export type Request =
   /** Tell what this thread says from now on, or none. */
   | { thread: string | null }
   | { cinema: boolean }
-  /** Go to where one joins a lobby, leave this one, or take a seat in it. */
-  | { lobby: "join" | "leave" | { seat: number } }
+  /** Go to where one joins a lobby, leave this one, turn our microphone on or
+   *  off in it, or take a seat. */
+  | { lobby: "join" | "leave" | "mic" | { seat: number } }
   | { shared: { id: number; what: What } }
   /** The app is shown nothing, or no longer. */
   | { unshared: number };

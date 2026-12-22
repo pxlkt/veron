@@ -2,14 +2,15 @@
 //! tunnel makes reachable. It hands out the browser's Veron and speaks `wire`
 //! with everyone who joins.
 use super::{
-    hall::{Hall, Media},
+    hall::{Hall, Media, Talk},
+    voice::acoustics,
     wire::{self, Body, FromGuest, Kind, Refusal, ToGuest},
 };
 use anyhow::{Context, Result};
 use axum::{
     Json, Router,
     extract::{
-        State, WebSocketUpgrade,
+        Path as Name, State, WebSocketUpgrade,
         ws::{Message, WebSocket},
     },
     http::{HeaderMap, StatusCode, Uri, header},
@@ -34,6 +35,9 @@ const PATIENCE: Duration = Duration::from_secs(15);
 const WRONG: Duration = Duration::from_secs(1);
 /// Guests have only short things to say.
 const LONGEST: usize = 4096;
+/// How many packets of a voice may come at once, and how many a second: no
+/// more than there are when someone speaks, and what waited before it.
+const SPOKEN: [f32; 2] = [60., 55.];
 /// Connections at a time, those that have yet to join too.
 const CONNECTIONS: usize = 48;
 
@@ -69,6 +73,7 @@ impl Server {
         let app = Router::new()
             .route(wire::PATH, get(connect))
             .route(wire::ABOUT, get(about))
+            .route(&format!("{}{{name}}", wire::ACOUSTICS), get(answer))
             .fallback(get(file))
             .with_state(shared);
         runtime.spawn(async move {
@@ -142,6 +147,18 @@ async fn about(State(shared): State<Shared>) -> impl IntoResponse {
         "host": shared.hall.host(), "password": shared.hall.locked(),
     });
     ([(header::CACHE_CONTROL, "no-store")], Json(about))
+}
+/// What the place with this name makes of a sound.
+async fn answer(Name(name): Name<String>) -> Response {
+    let Some(place) = acoustics::of(name.trim_end_matches(".wav")) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let headers = [
+        (header::CONTENT_TYPE, "audio/wav"),
+        (header::CACHE_CONTROL, "public, max-age=86400"),
+    ];
+    let wav = tokio::task::spawn_blocking(|| place.wav()).await;
+    (headers, wav.unwrap_or_default()).into_response()
 }
 /// Whether a page of this very server asks, or something that is no page.
 fn own(headers: &HeaderMap) -> bool {
@@ -218,6 +235,9 @@ async fn attend(socket: &mut WebSocket, hall: &Hall, id: u16) -> Option<()> {
     for Media { bytes, .. } in seen {
         say(socket, Message::Binary(bytes)).await?
     }
+    let mut talk = hall.talk();
+    let [most, rate] = SPOKEN;
+    let (mut may, mut spoke) = (most, Instant::now());
     // Pictures were missed, and those that follow from them show nothing.
     let mut lost = false;
     let mut told = vec![];
@@ -231,15 +251,28 @@ async fn attend(socket: &mut WebSocket, hall: &Hall, id: u16) -> Option<()> {
                 heard = Instant::now();
                 match message?.ok()? {
                     Message::Text(text) => {
-                        if let Ok(FromGuest::Seat(seat)) = serde_json::from_str(&text) {
-                            hall.sit(id, seat)
+                        match serde_json::from_str(&text) {
+                            Ok(FromGuest::Seat(seat)) => hall.sit(id, seat),
+                            Ok(FromGuest::Muted(muted)) => hall.mute(id, muted),
+                            _ => {}
                         }
                     }
                     Message::Binary(bytes) => {
-                        if let Some((Kind::Bodies, mut rest)) = Kind::of(&bytes)
-                            && let Some(body) = Body::read(&mut rest)
-                        {
-                            hall.stand(id, body)
+                        match Kind::of(&bytes) {
+                            Some((Kind::Bodies, mut rest)) => {
+                                if let Some(body) = Body::read(&mut rest) {
+                                    hall.stand(id, body)
+                                }
+                            }
+                            Some((Kind::Voice, opus)) => {
+                                may = most.min(may + spoke.elapsed().as_secs_f32() * rate);
+                                spoke = Instant::now();
+                                if may >= 1. {
+                                    may -= 1.;
+                                    hall.say(id, opus)
+                                }
+                            }
+                            _ => {}
                         }
                     }
                     Message::Close(_) => return None,
@@ -261,6 +294,14 @@ async fn attend(socket: &mut WebSocket, hall: &Hall, id: u16) -> Option<()> {
                     }
                 }
                 Err(RecvError::Lagged(_)) => lost = true,
+                Err(RecvError::Closed) => return None,
+            },
+            next = talk.recv() => match next {
+                // They know what they say themselves.
+                Ok(Talk::Voice(from, _)) if from == id => {}
+                Ok(Talk::Voice(_, bytes)) => say(socket, Message::Binary(bytes)).await?,
+                Ok(Talk::Caption(caption)) => tell(socket, &ToGuest::Caption(caption)).await?,
+                Err(RecvError::Lagged(_)) => {}
                 Err(RecvError::Closed) => return None,
             },
             _ = bodies.tick() => {
@@ -306,6 +347,8 @@ fn hands_out_the_page() -> Result<()> {
     assert!(ask("/", CLOSE)?.ends_with("the page"));
     assert!(ask("/assets/Living%20Room.png", CLOSE)?.ends_with("a room"));
     assert!(ask("/../Cargo.toml", CLOSE)?.starts_with("HTTP/1.1 404"));
+    assert!(ask("/lobby/acoustics/Black.wav", CLOSE)?.contains("WAVEfmt"));
+    assert!(ask("/lobby/acoustics/Elsewhere.wav", CLOSE)?.starts_with("HTTP/1.1 404"));
     let about = ask(wire::ABOUT, CLOSE)?;
     assert!(about.contains(r#""host":"Pxl""#) && about.contains(r#""password":true"#));
     // Pages of others may not connect.

@@ -2,18 +2,11 @@
 //! of veron's own is linked to every one of the app's, beside wherever they
 //! play already, and PipeWire mixes them. While the app is silent, or there is
 //! none, silence goes out: the sound is the clock that players go by.
-use super::hall::Hall;
+use super::{hall::Hall, voice::format};
 use anyhow::Result;
 use pipewire as pw;
 use pw::{
-    spa::{
-        param::{
-            ParamType,
-            audio::{AudioFormat, AudioInfoRaw},
-        },
-        pod::{Object, Pod, Value, serialize::PodSerializer},
-        utils::{Direction, SpaTypes},
-    },
+    spa::{pod::Pod, utils::Direction},
     types::ObjectType,
 };
 use std::{
@@ -203,25 +196,6 @@ impl Out {
         }
     }
 }
-fn format() -> Result<Vec<u8>> {
-    let mut info = AudioInfoRaw::new();
-    info.set_format(AudioFormat::F32LE);
-    info.set_rate(RATE);
-    info.set_channels(CHANNELS as u32);
-    let mut position = [0; pw::spa::param::audio::MAX_CHANNELS];
-    position[..2].copy_from_slice(&[
-        pw::spa::sys::SPA_AUDIO_CHANNEL_FL,
-        pw::spa::sys::SPA_AUDIO_CHANNEL_FR,
-    ]);
-    info.set_position(position);
-    let object = Value::Object(Object {
-        type_: SpaTypes::ObjectParamFormat.as_raw(),
-        id: ParamType::EnumFormat.as_raw(),
-        properties: info.into(),
-    });
-    let out = std::io::Cursor::new(vec![]);
-    Ok(PodSerializer::serialize(out, &object)?.0.into_inner())
-}
 fn run(hall: &Arc<Hall>, orders: pw::channel::Receiver<Order>) -> Result<()> {
     let mut encoder = opus::Encoder::new(RATE, opus::Channels::Stereo, opus::Application::Audio)?;
     encoder.set_bitrate(opus::Bitrate::Bits(BITRATE))?;
@@ -332,7 +306,7 @@ fn run(hall: &Arc<Hall>, orders: pw::channel::Receiver<Order>) -> Result<()> {
             gone.borrow_mut().remove(&id);
         })
         .register();
-    let format = format()?;
+    let format = format(CHANNELS)?;
     let format = Pod::from_bytes(&format).ok_or_else(|| anyhow::anyhow!("no format"))?;
     stream.connect(
         Direction::Input,

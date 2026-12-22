@@ -114,9 +114,13 @@ impl Writer {
     }
     fn block(&mut self, track: u8, key: bool, stamp: u64, parts: &[&[u8]]) -> Vec<u8> {
         let mut out = vec![];
-        // Nothing before the first.
-        let begun = *self.begun.get_or_insert(stamp);
-        let Some(time) = stamp.checked_sub(begun).map(|v| v / 1000) else {
+        // It begins with a whole picture. Sound can arrive before that, stamped
+        // later, and would have the picture left out.
+        if key && track == VIDEO {
+            self.begun.get_or_insert(stamp);
+        }
+        let since = self.begun.and_then(|begun| stamp.checked_sub(begun));
+        let Some(time) = since.map(|v| v / 1000) else {
             return out;
         };
         let full = |from: u64| time < from || time - from > CLUSTER_LENGTH;
@@ -164,6 +168,17 @@ mod tests {
         let out = parameters(&config).unwrap();
         assert_eq!(out, [0, 0, 0, 2, 7, 8, 0, 0, 0, 1, 9]);
         assert!(parameters(&config[..9]).is_none() && parameters(&[]).is_none())
+    }
+    /// Sound that comes first does not keep the first whole picture out.
+    #[test]
+    fn it_begins_with_a_whole_picture() {
+        let mut writer = Writer::default();
+        writer.configure([64, 36], &[1, 100, 0, 42, 255, 0xE1, 0, 1, 7, 1, 0, 1, 9]);
+        assert!(writer.sound(9_000, &[1]).is_empty());
+        assert!(writer.picture(false, 7_000, &[2]).is_empty());
+        assert!(!writer.picture(true, 8_000, &[3]).is_empty());
+        assert!(writer.sound(7_500, &[4]).is_empty());
+        assert!(!writer.sound(9_500, &[5]).is_empty())
     }
     /// ffmpeg reads back every picture and packet, at two sizes, on time.
     #[test]

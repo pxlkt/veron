@@ -1,0 +1,208 @@
+//! src/ui/shell/tags.rs: who is who in a lobby. Everyone has their name over
+//! their head, which fills with the color of voices while they speak, and what
+//! they say over that, if the lobby writes it down.
+import { QUICK, Tween } from "../anim.ts";
+import { type Matrix, type Pair, type Point, Pose, aimed, clamp, dot } from "../geom.ts";
+import type { Desktop, Spec } from "../mod.ts";
+import { Canvas, type Color, DARK, GLASS, UNIT } from "./canvas.ts";
+import * as lobby from "./lobby.ts";
+import * as talk from "./talk.ts";
+
+/** What someone says, and what is shown while they do. */
+const HEARD: Color = [0.243, 0.91, 0.839, 1];
+/** The name's pill and the picture in it, in mockup pixels, and room round it
+ *  for a voice to swell into. */
+const HEIGHT = 36;
+const PICTURE = 28;
+const SWELL = 8;
+const NAME = 15;
+/** Bars that move with a voice, and the room they take with it. A microphone
+ *  that is off has a mark there. */
+const BARS = 4;
+const VOICE = 30;
+const MUTED = 20;
+/** Captions: so wide, this large and this many lines, of the last words of so
+ *  many letters. */
+const WIDEST = 300;
+const TEXT = 15;
+const LINES = 3;
+const LETTERS = 160;
+const BESIDE: Pair = [15, 9];
+/** They stay this long once they are complete, and longer for each letter. */
+const STAY = 3;
+const READ = 0.05;
+/** The middle of the head is this far below and behind the eyes. */
+export const EYES = [0.02, 0.09] as const;
+/** A tag is this far over the middle of the head, in meters. From `NEAR` it is
+ *  as large as it is made. Further away it is larger, though it does not look
+ *  it. */
+const OVER = 0.22;
+const NEAR = 1.3;
+const SIZES: Pair = [0.7, 7];
+const COMES = 0.4;
+const GOES = 0.3;
+/** Where others are comes many times a second, but less often than a frame:
+ *  they get there this much of the way each second. Bars follow a voice
+ *  faster. */
+const EASE = 16;
+const FOLLOW = 20;
+
+/** Where someone's head and hands are, from where their seat's eyes are. */
+export interface Body {
+  head: Matrix | null;
+  hands: [Matrix | null, Matrix | null];
+}
+/** Someone else, as they are seen. */
+export class Person {
+  name = "";
+  /** How wide that is. */
+  wide = 0;
+  muted = false;
+  speaks = Tween.at();
+  level = 0;
+  private said = "";
+  words: [talk.Page, Pair] | null = null;
+  shown = Tween.at();
+  private until = 0;
+  constructor(
+    readonly id: number,
+    /** On its way to where they are. */
+    public body: Body,
+  ) {}
+  /** They are here now, and speak this loud if they do. */
+  update(now: number, since: number, body: Body, level: number | null): void {
+    const k = 1 - Math.exp(-since * EASE);
+    const toward = (from: Matrix | null, to: Matrix | null) =>
+      from && to ? Pose(Pose(from).blend(to, k)).squared() : to;
+    this.body = {
+      head: toward(this.body.head, body.head),
+      hands: [toward(this.body.hands[0], body.hands[0]), toward(this.body.hands[1], body.hands[1])],
+    };
+    if (level !== null) this.speaks.set(now, 1, COMES, "Spring");
+    else this.speaks.set(now, 0, GOES, "Out");
+    this.level += ((level ?? 0) - this.level) * Math.min(since * FOLLOW, 1);
+    this.shown.toggle(now, now < this.until, QUICK, "Out");
+    if (this.shown.target() === 0 && this.shown.settled(now)) [this.words, this.said] = [null, ""];
+  }
+  call(name: string, muted: boolean): void {
+    this.muted = muted;
+    if (this.name === name) return;
+    this.name = name;
+    this.wide = talk.plain(name, NAME, 1000)[1][0] + 3;
+  }
+  /** This is what they have said since they last paused. */
+  say(now: number, said: string): void {
+    const text = said.trim();
+    if (!text || text === this.said) return;
+    this.said = text;
+    const letters = [...text];
+    this.until = now + STAY + READ * Math.min(letters.length, LETTERS);
+    // Its end, from the beginning of a word.
+    const start = Math.max(letters.length - LETTERS - 1, 0);
+    let rest = letters.slice(start).join("");
+    if (start > 0) rest = rest.slice(rest.indexOf(" ") + 1);
+    for (;;) {
+      const [page, size] = talk.plain(rest, TEXT, WIDEST);
+      if (size[1] < TEXT * talk.SPACED * (LINES + 0.5)) {
+        this.words = [page, size];
+        return;
+      }
+      const next = rest.indexOf(" ") + 1;
+      if (next === 0) return;
+      rest = rest.slice(next);
+    }
+  }
+}
+/** The placeholder: a grey Tworpian from the shoulders up, in a circle. */
+export function face(c: Canvas, [x, y]: Pair, size: number): void {
+  const at = (a: number, b: number): Pair => [x + a * size, y + b * size];
+  const grey = (v: number): Color => [v, v, v, 1];
+  c.fill([x, y, size, size], size / 2, grey(0.24));
+  // The body ends with the circle.
+  c.solid(
+    [
+      { Move: at(0.5, 0.6) },
+      { Line: at(0.74, 0.939) },
+      { Curve: [at(0.6, 1.02), at(0.4, 1.02), at(0.26, 0.939)] },
+      "Close",
+    ],
+    grey(0.52),
+  );
+  c.fill([...at(0.23, 0.16), 0.54 * size, 0.54 * size], 0.27 * size, grey(0.76));
+  for (const eye of [0.355, 0.565])
+    c.fill([...at(eye, 0.38), 0.08 * size, 0.11 * size], 0.04 * size, grey(0.05));
+}
+/** A ring round a picture, for whoever speaks. */
+export function ring(c: Canvas, [x, y]: Pair, size: number): void {
+  c.outline([x - 2.5, y - 2.5, size + 5, size + 5], size / 2 + 2.5, 2, HEARD);
+}
+function tag(p: Person, now: number): Canvas {
+  const k = p.speaks.value(now);
+  const full = clamp(k, 0, 1);
+  const mark = p.muted ? MUTED : 0;
+  const left = PICTURE + 12;
+  const most = left + p.wide + 14 + Math.max(mark, VOICE * 1.1);
+  const c = new Canvas(most + 2 * SWELL, HEIGHT + 2 * SWELL);
+  const wide = left + p.wide + 14 + mark + (VOICE - mark) * Math.max(k, 0);
+  const [x, y] = [SWELL + (most - wide) / 2, SWELL];
+  const [r, g, b] = HEARD;
+  if (full > 0) {
+    const by = SWELL * (0.2 + 0.8 * p.level) * full;
+    c.fill([x - by, y - by, wide + 2 * by, HEIGHT + 2 * by], HEIGHT / 2 + by, [r, g, b, 0.3 * full]);
+  }
+  c.fill([x, y, wide, HEIGHT], HEIGHT / 2, GLASS);
+  if (full > 0) {
+    // It runs out from their picture and over their name.
+    const run = HEIGHT + (wide - HEIGHT) * full;
+    c.fill([x, y, run, HEIGHT], HEIGHT / 2, [r, g, b, Math.min(full * 4, 1)]);
+  }
+  face(c, [x + 4, y + 4], PICTURE);
+  const over = full * full;
+  const dark: Color = [...DARK, 1];
+  const ink = [1, 1, 1, 0.94].map((v, i) => v + (dark[i]! - v) * over) as Color;
+  c.line([x + left, y, p.wide + 2, HEIGHT], p.name, NAME, { Color: ink });
+  const end = x + wide - 14;
+  if (full > 0) {
+    for (let i = 0; i < BARS; i++) {
+      const wave = 0.6 + 0.4 * Math.sin(now * 10 + i * 1.9);
+      const high = 5 + 17 * p.level * wave;
+      const at = end - (BARS - i) * 6 + 3;
+      c.fill([at, y + (HEIGHT - high) / 2, 3, high], 1.5, [...DARK, over]);
+    }
+  } else if (p.muted) c.glyph("MicOff", [end - MUTED + 6, y, MUTED, HEIGHT], 18, "Dim");
+  return c;
+}
+/** Over everyone's head, for whoever looks from `d`'s. */
+export function draw(d: Desktop, out: Spec[]): void {
+  const own = lobby.own(d);
+  const up = Pose(own).axis(1);
+  const viewer = Pose(d.shell.head ?? own).origin();
+  const there = d.shell.theater.amount(d.now);
+  for (const [p, head] of lobby.heads(d)) {
+    const [down, back] = EYES;
+    const middle = Pose(Pose(head).translateLocal(0, -down, back)).origin();
+    const away = middle.map((v, i) => v - viewer[i]!) as Point;
+    const size = clamp((Math.sqrt(dot(away, away)) / NEAR) ** 0.85, ...SIZES);
+    const hang = (c: Canvas, key: string, high: number, alpha: number) => {
+      const by = OVER + high * UNIT * size;
+      const at = middle.map((v, i) => v + up[i]! * by) as Point;
+      const pose = Pose(aimed(at, 0, 0)).facing(viewer, up);
+      const spec = c.finish(key, pose, alpha * there);
+      out.push(Object.assign(spec, { scale: size, solid: false, order: "Raised" }));
+    };
+    const c = tag(p, d.now);
+    const high = c.size[1];
+    hang(c, `tag.${p.id}`, high / 2, 1);
+    const shown = clamp(p.shown.value(d.now), 0, 1);
+    if (!p.words || shown <= 0) continue;
+    const [page, [w, h]] = p.words;
+    const [side, over] = BESIDE;
+    const [wide, tall] = [w + 2 * side, h + 2 * over];
+    const words = new Canvas(wide, tall);
+    words.fill([0, 0, wide, tall], 18, GLASS);
+    // It is read in front of anything.
+    words.fill([0, 0, wide, tall], 18, [0, 0, 0, 0.4]);
+    words.page([side, over, w, h], page, 0);
+    hang(words, `said.${p.id}`, high + tall / 2 - 10 * (1 - shown), shown);
+  }
+}

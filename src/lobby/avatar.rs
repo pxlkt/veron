@@ -38,7 +38,7 @@ static SHAPE: LazyLock<Shape> = LazyLock::new(|| {
     serde_json::from_slice(shape).expect("the Tworpian's shape")
 });
 /// The middle of the head is this far below and behind the eyes.
-const EYES: [f32; 2] = [0.02, 0.09];
+pub const EYES: [f32; 2] = [0.02, 0.09];
 /// Where elbows point, for the right arm: out, down and back.
 const ELBOW: Point = [0.5, -0.6, 0.6];
 /// An arm never quite straightens.

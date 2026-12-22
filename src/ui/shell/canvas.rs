@@ -21,7 +21,7 @@ pub const DIM: [f64; 4] = [1., 1., 1., 0.58];
 /// A tile that is switched on. Something small that is on is white, with dark
 /// ink.
 pub const ON: [f64; 4] = [1., 1., 1., 0.22];
-const DARK: [f64; 3] = [0.08, 0.05, 0.11];
+pub const DARK: [f64; 3] = [0.08, 0.05, 0.11];
 /// The radial menu's hub, and its wedges at rest and hovered.
 pub const HUB: [f64; 4] = [0.05, 0.03, 0.08, 0.8];
 const WEDGE: [[f64; 4]; 2] = [[0.07, 0.05, 0.11, 0.66], [0.78, 0.75, 0.86, 0.5]];

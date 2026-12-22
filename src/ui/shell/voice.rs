@@ -134,7 +134,7 @@ pub fn update(r: &mut Registry) {
         s.voice.listening = listening
     }
     s.voice.show.toggle(now, on, QUICK, Ease::Out);
-    let room = s.open.is_none() && s.theater.screen.is_none();
+    let room = s.open.is_none() && !s.theater.open;
     let wanted = on || aimed || s.voice.repeat.is_some();
     s.voice
         .caption
@@ -183,8 +183,8 @@ pub fn status(session: &Session) -> &str {
         (_, Phase::Finishing) => "Finishing…",
     }
 }
-/// The bars' color, the only one the shell has of its own.
-const HEARD: [f64; 4] = [0.243, 0.91, 0.839, 1.];
+/// The color of voices, the only one the shell has of its own.
+pub const HEARD: [f64; 4] = [0.243, 0.91, 0.839, 1.];
 /// Three bars in a 40-pixel slot of the taskbar that move with the level.
 pub fn bars(c: &mut Canvas, s: &Shell, x: f32, now: f32) {
     let show = s.voice.show.value(now);

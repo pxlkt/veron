@@ -20,6 +20,7 @@ mod radial;
 pub mod screenshot;
 pub mod services;
 pub mod share;
+mod tags;
 mod talk;
 mod taskbar;
 pub mod theater;
@@ -64,11 +65,13 @@ pub enum Panel {
     Share,
     /// Watching together, without theater's panel beside it.
     Lobby,
+    /// Whether to leave theater, which leaves the lobby too.
+    Leave,
     /// What was selected on the now bar.
     Activity,
 }
 impl Panel {
-    const ALL: [Self; 8] = [
+    const ALL: [Self; 9] = [
         Self::Launcher,
         Self::Keyboard,
         Self::Notifications,
@@ -76,6 +79,7 @@ impl Panel {
         Self::Theater,
         Self::Share,
         Self::Lobby,
+        Self::Leave,
         Self::Activity,
     ];
     /// Its surface's key.
@@ -88,6 +92,7 @@ impl Panel {
             Self::Theater => "theater",
             Self::Share => "share",
             Self::Lobby => "lobby",
+            Self::Leave => "leave",
             Self::Activity => "activity",
         }
     }
@@ -165,6 +170,8 @@ pub enum Btn {
     Capitals,
     Cinema,
     Exit,
+    /// Take the window off theater's screen, in a lobby.
+    TakeOut,
     Lobby(lobby::Act),
     /// End veron, after asking.
     Quit,
@@ -479,6 +486,7 @@ pub fn surfaces(r: &Registry) -> Vec<Spec> {
             Panel::Theater => theater::draw(r, a),
             Panel::Share => share::draw(r, a),
             Panel::Lobby => lobby::draw(d, a),
+            Panel::Leave => lobby::ask(d, a),
             Panel::Activity => activity::draw(d, a),
         };
         // Beneath its buttons, the whole panel is a handle.
@@ -506,6 +514,7 @@ pub fn surfaces(r: &Registry) -> Vec<Spec> {
     let shown = out.len();
     out.extend(screenshot::draw(d));
     out.extend(game::toast(d));
+    tags::draw(d, &mut out);
     for spec in &mut out[shown..] {
         spec.solid = false
     }
@@ -623,10 +632,12 @@ pub(crate) fn click(r: &mut Registry, b: Btn) {
         Btn::Brightness(d) => s.control.step(now, d),
         Btn::Recenter => recenter(&mut r.desktop),
         Btn::Answer(id, yes) => theater::answer(r, id, yes),
+        Btn::Exit if s.multiplayer.together() => s.show(now, Some(Panel::Leave)),
         Btn::Exit => {
             games::quit(r);
             theater::exit(r)
         }
+        Btn::TakeOut => theater::take_out(r),
         Btn::Lobby(act) => lobby::click(r, act),
         // The host has the seats, and says whether this one is free.
         Btn::Seat(seat) if s.multiplayer.guest() => s.multiplayer.link.sit(seat),

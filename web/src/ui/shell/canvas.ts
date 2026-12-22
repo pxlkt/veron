@@ -28,7 +28,7 @@ export const BRIGHT: Color = [1, 1, 1, 0.94];
 export const DIM: Color = [1, 1, 1, 0.58];
 /** A tile that is switched on. */
 export const ON: Color = [1, 1, 1, 0.22];
-const DARK = [0.08, 0.05, 0.11] as const;
+export const DARK = [0.08, 0.05, 0.11] as const;
 /** The size of a button's glyph for each pixel its text would have. */
 const GLYPH = 1.55;
 export type Weight = "Medium" | "Light";
@@ -208,6 +208,7 @@ export class Canvas {
       owner: null,
       pose,
       size: [this.size[0] * UNIT, this.size[1] * UNIT],
+      scale: 1,
       order: "Shell",
       alpha: clamp(alpha, 0, 1),
       regions: this.regions,

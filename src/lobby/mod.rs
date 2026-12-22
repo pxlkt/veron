@@ -10,9 +10,11 @@ mod matroska;
 mod server;
 mod sound;
 mod tunnel;
+pub mod voice;
 pub mod wire;
+use crate::dictation::captions;
 use film::Quality;
-use hall::Hall;
+use hall::{Hall, Talk};
 use serde::{Deserialize, Serialize};
 use std::{
     ffi::OsString,
@@ -20,7 +22,8 @@ use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
-use wire::{Body, HOST, Player, Room};
+use voice::{Scene, Voice};
+use wire::{Body, Caption, HOST, Player, Room};
 
 /// Whether this could be the name of a tunnel.
 fn is_code(text: &str) -> bool {
@@ -45,6 +48,10 @@ pub struct Settings {
     pub name: String,
     /// What guests are asked for. Empty, they are not.
     pub password: String,
+    /// Our microphone is off.
+    pub muted: bool,
+    /// Whether everyone reads what is said in our own lobby.
+    pub captions: bool,
     #[serde(flatten)]
     pub quality: Quality,
 }
@@ -58,6 +65,8 @@ impl Default for Settings {
         Self {
             name: wire::name(&name),
             password: String::new(),
+            muted: false,
+            captions: false,
             quality: Quality::default(),
         }
     }
@@ -82,6 +91,8 @@ struct Host {
     tunnel: Option<tunnel::Tunnel>,
     /// Only while someone listens.
     sound: Option<sound::Sound>,
+    /// Writes down what everyone says.
+    captions: Option<captions::Worker>,
     server: Option<server::Server>,
 }
 impl Drop for Host {
@@ -122,9 +133,16 @@ pub struct Lobby {
     pub others: Vec<Other>,
     host: Option<Host>,
     guest: Option<guest::Link>,
+    /// Everyone's voices, ours too.
+    voice: Option<Voice>,
+    /// What has been said and not yet shown.
+    pub said: Vec<Caption>,
     /// Open lobbies on this computer alone.
     #[cfg(test)]
     pub local: bool,
+    /// What we say and hear in tests.
+    #[cfg(test)]
+    pub stage: voice::Stage,
     /// When the host was last told where we are.
     stood: Option<Instant>,
 }
@@ -169,6 +187,7 @@ impl Lobby {
         match started {
             Ok((tunnel, server)) => {
                 self.players = hall.players();
+                self.voice = Some(self.speak(&hall));
                 self.status = match tunnel {
                     Some(_) => Status::Opening,
                     None => Status::Hosting(format!("localhost:{}", server.port)),
@@ -177,6 +196,7 @@ impl Lobby {
                     hall,
                     tunnel,
                     sound: None,
+                    captions: None,
                     server: Some(server),
                 })
             }
@@ -189,16 +209,75 @@ impl Lobby {
     pub fn join(&mut self, code: &str, password: &str) {
         self.leave();
         let display = self.display.clone();
+        let voice = self.voice();
         self.guest = Some(guest::Link::join(
             code,
             &self.settings.name,
             password,
             display,
+            voice.ears(),
         ));
+        self.voice = Some(voice);
         self.status = Status::Joining
+    }
+    fn voice(&self) -> Voice {
+        #[allow(unused_mut)]
+        let mut voice = Voice::default();
+        #[cfg(test)]
+        {
+            voice.stage = self.stage.clone()
+        }
+        voice
+    }
+    /// Have everyone in our own lobby hear us, and hear them.
+    fn speak(&self, hall: &Arc<Hall>) -> Voice {
+        let mut voice = self.voice();
+        voice.mute(self.settings.muted);
+        let (ears, mut talk) = (voice.ears(), hall.talk());
+        std::thread::spawn(move || {
+            use tokio::sync::broadcast::error::RecvError;
+            loop {
+                match talk.blocking_recv() {
+                    Ok(Talk::Voice(id, message)) if id != HOST => {
+                        // Past what guests need to tell it from the rest.
+                        ears.hear(id, message.slice(3..))
+                    }
+                    Err(RecvError::Closed) => return,
+                    _ => {}
+                }
+            }
+        });
+        // The hall is over before its last voice is.
+        let hall = Arc::downgrade(hall);
+        voice.start(
+            HOST,
+            Box::new(move |opus| {
+                if let Some(hall) = hall.upgrade() {
+                    hall.say(HOST, &opus)
+                }
+            }),
+        );
+        voice
+    }
+    /// Turn our microphone on or off, for now and the next time.
+    pub fn mute(&mut self, muted: bool) {
+        self.settings.muted = muted;
+        self.save();
+        if let Some(voice) = &mut self.voice {
+            voice.mute(muted)
+        }
+        if let Some(guest) = &self.guest {
+            guest.mute(muted)
+        }
+    }
+    /// Who is speaking, and how loud.
+    pub fn level(&self, id: u16) -> Option<f32> {
+        self.voice.as_ref()?.told().levels.get(&id).copied()
     }
     /// Close our own, or leave someone else's.
     pub fn leave(&mut self) {
+        self.voice = None;
+        self.said.clear();
         self.host = None;
         self.guest = None;
         self.status = Status::Off;
@@ -225,15 +304,46 @@ impl Lobby {
                     tunnel::Told::Closed(_) => self.over("Cloudflare gave no tunnel"),
                 }
             }
-            if self.host.is_some() {
+            if let Some(host) = &mut self.host {
+                hall.mute(HOST, self.settings.muted);
                 self.trouble = hall.trouble();
+                if let Some(voice) = &self.voice {
+                    self.trouble = self.trouble.take().or(voice.told().trouble.clone());
+                    write(host, voice, self.settings.captions)
+                }
+                while let Some(told) = host.captions.as_ref().and_then(|c| c.receive()) {
+                    match told {
+                        captions::Message::Said(id, text) => {
+                            let caption = Caption { id, text };
+                            hall.caption(caption.clone());
+                            self.said.push(caption)
+                        }
+                        captions::Message::Failed(why) => {
+                            hall.fail(why);
+                            self.settings.captions = false
+                        }
+                    }
+                }
+                if self.settings.captions && host.captions.as_ref().is_some_and(|c| c.closed()) {
+                    hall.fail("The captions stopped".into());
+                    self.settings.captions = false
+                }
                 self.players = hall.players();
                 bodies = Some(hall.others(HOST))
             }
         }
         while let Some(told) = self.guest.as_ref().and_then(guest::Link::told) {
             match told {
-                guest::Told::Welcome(id) => self.status = Status::Watching(id),
+                guest::Told::Welcome(id) => {
+                    self.status = Status::Watching(id);
+                    if let (Some(voice), Some(guest)) = (&mut self.voice, &self.guest) {
+                        let mouth = guest.mouth();
+                        voice.mute(self.settings.muted);
+                        guest.mute(self.settings.muted);
+                        voice.start(id, Box::new(move |opus| mouth.say(opus)))
+                    }
+                }
+                guest::Told::Caption(caption) => self.said.push(caption),
                 guest::Told::Lobby(room, players) => {
                     self.room = Some(room);
                     self.players = players
@@ -249,6 +359,17 @@ impl Lobby {
         // Who has left is no longer seen.
         let players = &self.players;
         self.others.retain(|o| players.iter().any(|p| p.id == o.id))
+    }
+    /// Have everyone here now, and speak this loud, without a lobby.
+    #[cfg(test)]
+    pub fn pretend(&mut self, heads: &[(u16, crate::geom::Matrix)], levels: &[(u16, f32)]) {
+        let body = |head| Body {
+            head: Some(head),
+            hands: [None; 2],
+        };
+        let bodies: Vec<_> = heads.iter().map(|(id, head)| (*id, body(*head))).collect();
+        self.stand(&bodies);
+        self.voice.get_or_insert_default().pretend(levels)
     }
     /// Everyone is here now.
     fn stand(&mut self, bodies: &[(u16, Body)]) {
@@ -294,6 +415,12 @@ impl Lobby {
             }
         }
     }
+    /// Everyone speaks from where they are now.
+    pub fn listen(&mut self, scene: Scene) {
+        if let Some(voice) = &mut self.voice {
+            voice.scene(scene)
+        }
+    }
     /// Ask for a seat. It is ours once the host says so.
     pub fn sit(&self, seat: usize) {
         if let Some(guest) = &self.guest {
@@ -304,6 +431,34 @@ impl Lobby {
     pub fn film(&self) -> Option<(&Arc<Hall>, Quality)> {
         let host = self.host.as_ref().filter(|h| h.hall.watched())?;
         Some((&host.hall, self.settings.quality))
+    }
+}
+/// Have what everyone says written down, or no longer.
+fn write(host: &mut Host, voice: &Voice, on: bool) {
+    if !on {
+        if let Some(worker) = host.captions.take() {
+            voice.tap(None);
+            // It may be in the middle of something, and is waited for.
+            std::thread::spawn(move || drop(worker));
+        }
+        return;
+    }
+    if host.captions.is_some() {
+        return;
+    }
+    match captions::spawn() {
+        Ok(worker) => {
+            let to = std::sync::Mutex::new(worker.requests());
+            voice.tap(Some(Arc::new(move |id, samples: &[f32]| {
+                let whole = |v: &f32| (v * 32767.).clamp(-32767., 32767.) as i16;
+                let samples = samples.iter().map(whole).collect();
+                if let Ok(to) = to.lock() {
+                    let _ = to.send(captions::Request::Hear(id, samples));
+                }
+            })));
+            host.captions = Some(worker)
+        }
+        Err(e) => host.hall.fail(format!("There are no captions: {e}")),
     }
 }
 #[cfg(test)]

@@ -21,7 +21,8 @@ own or a test pattern.
 The pointer is the laser. WASD walks, E and Q go up and down, and dragging or
 the arrows look around. X, or the Menu button, brings up the panel and puts one
 back in their seat. Holding Y brings the world round, and space pauses. In a
-headset it is all as in veron.
+headset it is all as in veron. In a lobby it asks for the microphone; without one
+they are muted and still hear everyone.
 
 ## One source
 
@@ -64,13 +65,14 @@ that leads somewhere wants a step in `cases` of src/ui/shell/web.rs.
 
 | Rust | here |
 | --- | --- |
-| src/ui/shell/{theater,lobby,now,activity,share,taskbar,talk,canvas,control,pins,services,mod}.rs | web/src/ui/shell/ |
+| src/ui/shell/{theater,lobby,tags,now,activity,share,taskbar,talk,canvas,control,pins,services,mod}.rs | web/src/ui/shell/ |
 | src/ui/{anim,highlight,mod}.rs | web/src/ui/ |
 | src/{geom,layout,registry,input,chrome,environment,icons,glyph}.rs, as far as theater goes by them | web/src/ui/ |
 | Pango, Cairo's part in canvas.rs | web/src/ui/pango.ts, web/src/ui/shell/canvas.ts |
 | pulldown-cmark, in talk.rs | web/src/ui/markdown.ts |
 | src/lobby/{wire,avatar}.rs | web/src/app/{wire,avatar}.ts |
 | src/lobby/guest.rs | web/src/app/{lobby,stream}.ts |
+| src/lobby/voice, with Web Audio for its mixer | web/src/app/voice.ts |
 | src/main.rs, src/vr.rs | web/src/app |
 
 Rooms, seats, screens, glyphs, previews and the names of environments are not
@@ -107,7 +109,7 @@ src/environment/world/export.rs.
 ## What a guest does not have
 
 - the taskbar, and all that opens from it: X brings up the theater panel alone.
-  In a lobby that is the seats and who is there, as the room is the host's.
+  In a lobby that is the seats, who is there and the microphone, as the room is the host's.
 - dictation, captures, the porthole, game mode and the radial menu
 - `Cinema sound` is there and does nothing, as on a machine without its filter
 - the sounds of cues, which are the user's own files. Controllers do pulse.

@@ -2716,7 +2716,7 @@ fn a_game_opens_in_theater_and_game_mode() -> Result<()> {
 /// `VERON_TUNNEL` to have it go through Cloudflare, and `VERON_SCENE_DIR` to
 /// keep the pictures.
 #[test]
-#[ignore = "needs Vulkan, PyGObject, GTK4, ffmpeg, mpv and web/dist"]
+#[ignore = "needs Vulkan, ffmpeg, mpv and web/dist"]
 fn two_verons_watch_together() -> Result<()> {
     use crate::lobby::{Status, guest::APP};
     use geom::Pose;
@@ -2732,10 +2732,27 @@ fn two_verons_watch_together() -> Result<()> {
     use vulkan::{Raster, Viewport};
     let mut times = [0; 2];
     let mut apps = [headless()?, headless()?];
-    let _client = gtk4(&apps[0])?;
+    for app in &mut apps {
+        app.server.initial_size = Some(layout::DEFAULT)
+    }
+    let _client = scopeguard::guard(
+        Command::new("mpv")
+            .args([
+                "--no-config",
+                "--no-terminal",
+                "--image-display-duration=inf",
+            ])
+            .arg("thumbnails/Orrery.png")
+            .env("WAYLAND_DISPLAY", apps[0].socket.socket_name().unwrap())
+            .env_remove("DISPLAY")
+            .spawn()?,
+        |mut c| {
+            let _ = c.kill();
+            let _ = c.wait();
+        },
+    );
     let film = first_window(&mut apps[0], &mut times[0])?;
     for (app, name) in apps.iter_mut().zip(["Pxl", "Fox"]) {
-        app.server.initial_size = Some(layout::DEFAULT);
         let d = &mut app.server.registry.desktop;
         let link = &mut d.shell.multiplayer.link;
         link.local = std::env::var_os("VERON_TUNNEL").is_none();
@@ -2751,6 +2768,13 @@ fn two_verons_watch_together() -> Result<()> {
         .link
         .settings
         .password = "paws".into();
+    // Both talk, and what they hear is kept.
+    let says = std::sync::Arc::new(crate::lobby::voice::speech());
+    for app in &mut apps {
+        let link = &mut app.server.registry.desktop.shell.multiplayer.link;
+        link.stage.says = says.clone();
+        link.settings.captions = std::env::var_os("VERON_SPEECH_SAMPLE").is_some()
+    }
     let mut run = |apps: &mut [App; 2], what: &str, done: &dyn Fn(&[App; 2]) -> bool| {
         let start = Instant::now();
         while !done(apps) {
@@ -2805,6 +2829,16 @@ fn two_verons_watch_together() -> Result<()> {
     fn shell(app: &App) -> &ui::shell::Shell {
         &app.server.registry.desktop.shell
     }
+    // Whether there is nothing but black on the screen.
+    fn black(app: &mut App) -> Result<bool> {
+        let screen = shell(app).theater.screen.unwrap();
+        let pixels = app.backend.texture(screen).pixels()?;
+        Ok(pixels
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .all(|p| p[..3].iter().all(|v| *v < 12)))
+    }
     // The host, in theater, opens its menu from the button.
     theater::show(&mut apps[0].server.registry, film);
     run(&mut apps, "rested", &rest(1500))?;
@@ -2858,6 +2892,34 @@ fn two_verons_watch_together() -> Result<()> {
         })
     })?;
     run(&mut apps, "rested", &rest(5000))?;
+    // They hear each other, from the side the other sits on.
+    let speaks = |a: &[App; 2], i: usize| {
+        let link = &shell(&a[i]).multiplayer.link;
+        link.level(1 - i as u16).is_some()
+    };
+    run(&mut apps, "heard", &|a| speaks(a, 0) && speaks(a, 1))?;
+    if std::env::var_os("VERON_SPEECH_SAMPLE").is_some() {
+        run(&mut apps, "written down", &|a| {
+            a.iter().all(|a| {
+                let people = &shell(a).multiplayer.people;
+                people[0].said().split(' ').count() > 5
+            })
+        })?
+    }
+    for app in &apps {
+        let link = &shell(app).multiplayer.link;
+        let played = link.stage.played.lock().unwrap().clone();
+        let loud = |part: &[[f32; 2]], i: usize| part.iter().map(|v| v[i] * v[i]).sum::<f32>();
+        // Not in a pause.
+        let ears = played.chunks(24000).map(|v| [loud(v, 0), loud(v, 1)]);
+        let [left, right] = ears
+            .max_by(|a, b| (a[0] + a[1]).total_cmp(&(b[0] + b[1])))
+            .unwrap();
+        assert!(left > 0. && right > 0. && (left / right).ln().abs() > 0.3)
+    }
+    run(&mut apps, "speaking again", &|a| speaks(a, 0))?;
+    run(&mut apps, "rested", &rest(400))?;
+    look(&apps, 0, "lobby-speaks", [-1.2, 0.3, 0.8])?;
     look(&apps, 0, "lobby-host", panel)?;
     look(&apps, 0, "lobby-host-beside", [1.2, -0.2, 1.])?;
     look(&apps, 0, "lobby-host-other-side", [-1.2, -0.2, 1.])?;
@@ -2884,8 +2946,44 @@ fn two_verons_watch_together() -> Result<()> {
     look(&apps, 1, "lobby-deck", [0., 0., 1.2])?;
     look(&apps, 1, "lobby-deck-beside", [1.2, -0.2, 1.])?;
     look(&apps, 1, "lobby-deck-other-side", [-1.2, -0.2, 1.])?;
+    // The host takes the film off the screen: both stay, the guest before a
+    // black one, and it goes back on.
+    assert!(!black(&mut apps[1])?, "there is no film");
+    press(&mut apps[0], Btn::TakeOut);
+    let taken = Instant::now();
+    while !black(&mut apps[1])? {
+        anyhow::ensure!(taken.elapsed() < Duration::from_secs(10), "it stays bright");
+        run(&mut apps, "rested", &rest(50))?
+    }
+    println!("dark for the guest after {:?}", taken.elapsed());
+    run(&mut apps, "rested", &rest(1000))?;
+    let t = &shell(&apps[0]).theater;
+    assert!(t.active() && t.screen.is_none() && t.is_mini(film));
+    assert!(shell(&apps[1]).theater.active());
+    look(&apps, 0, "lobby-taken-out", [0., -0.25, 1.])?;
+    look(&apps, 1, "lobby-empty", [0., 0., 1.2])?;
+    press(&mut apps[0], Btn::Swap(film));
+    run(&mut apps, "rested", &rest(2500))?;
+    assert_eq!(shell(&apps[0]).theater.screen, Some(film));
+    look(&apps, 1, "lobby-again", [0., 0., 1.2])?;
+    // Muted, the other sees it.
+    press(&mut apps[1], Btn::Lobby(Act::Mic));
+    run(&mut apps, "muted", &|a| {
+        let link = &shell(&a[0]).multiplayer.link;
+        link.players[1].muted && link.level(1).is_none()
+    })?;
+    run(&mut apps, "rested", &rest(800))?;
+    look(&apps, 0, "lobby-muted", [-1.2, -0.2, 1.])?;
+    look(&apps, 0, "lobby-muted-beside", [1.2, -0.2, 1.])?;
+    // Leaving theater would close it, so it asks first.
+    press(&mut apps[0], Btn::Exit);
+    run(&mut apps, "rested", &rest(800))?;
+    look(&apps, 0, "lobby-leave", panel)?;
+    press(&mut apps[0], Btn::Lobby(Act::Stay));
+    assert!(shell(&apps[0]).theater.active());
     // It closes, and the guest is back on their desktop.
-    press(&mut apps[0], Btn::Lobby(Act::Leave));
+    press(&mut apps[0], Btn::Exit);
+    press(&mut apps[0], Btn::Lobby(Act::Exit));
     run(&mut apps, "over", &|a| {
         let r = &a[1].server.registry;
         !r.desktop.shell.theater.active() && r.windows.is_empty()
@@ -2893,7 +2991,7 @@ fn two_verons_watch_together() -> Result<()> {
     let link = &shell(&apps[1]).multiplayer.link;
     assert_eq!(link.status, Status::Off);
     assert_eq!(link.trouble.as_deref(), Some("The lobby has closed"));
-    assert!(shell(&apps[0]).theater.active());
+    assert!(!shell(&apps[0]).theater.active());
     Ok(())
 }
 /// A browser joins a lobby, takes another seat, and is told when it closes.
@@ -2927,6 +3025,9 @@ fn a_browser_watches_along() -> Result<()> {
     link.local = !tunnel;
     link.settings.name = "Pxl".into();
     link.settings.password = "paws".into();
+    link.stage.says = std::sync::Arc::new(lobby::voice::speech());
+    let captions = std::env::var_os("VERON_SPEECH_SAMPLE").is_some();
+    link.settings.captions = captions;
     theater::show(&mut app.server.registry, film);
     click(&mut app.server.registry, Btn::Lobby(Act::Host));
     let mut step = |app: &mut App| {
@@ -2967,7 +3068,7 @@ fn a_browser_watches_along() -> Result<()> {
     );
     let start = Instant::now();
     let mut seats = std::collections::BTreeSet::new();
-    let mut came = None;
+    let (mut came, mut heard, mut muted, mut said) = (None, false, false, false);
     let ended = loop {
         anyhow::ensure!(start.elapsed() < Duration::from_secs(150), "it hangs");
         step(&mut app)?;
@@ -2975,6 +3076,10 @@ fn a_browser_watches_along() -> Result<()> {
         if let Some(them) = link.players.iter().find(|p| p.name == "Fox") {
             came.get_or_insert_with(Instant::now);
             seats.insert(them.seat);
+            heard |= link.level(them.id).is_some();
+            muted |= them.muted;
+            let people = &app.server.registry.desktop.shell.multiplayer.people;
+            said |= people.iter().any(|p| p.said().split(' ').count() > 5);
         }
         // It has seen everything by now.
         if came.is_some_and(|v| v.elapsed() > Duration::from_secs(28)) && link.status != Status::Off
@@ -2988,5 +3093,7 @@ fn a_browser_watches_along() -> Result<()> {
     };
     assert!(ended.success());
     assert_eq!(seats.len(), 2, "they stayed in their seat");
+    assert!(heard && muted, "heard: {heard}, muted: {muted}");
+    assert!(said || !captions, "nothing was written down");
     Ok(())
 }

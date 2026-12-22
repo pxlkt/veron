@@ -1,12 +1,15 @@
 //! src/lobby/wire.rs: what a lobby's host and guests say to each other.
 //! Text messages are JSON. Binary ones start with their kind.
 import { type Matrix, type Point, Pose, cross } from "../ui/geom.ts";
-import type { Member } from "../ui/shell/lobby.ts";
+import type { Caption, Member } from "../ui/shell/lobby.ts";
+import type { Body } from "../ui/shell/tags.ts";
 import type { Hosted } from "../ui/shell/theater.ts";
 
 /** Where the WebSocket is, and what tells a page that a lobby serves it. */
 export const PATH = "/lobby";
 export const ABOUT = "/lobby/about";
+/** How a room sounds is there, by its name and as a WAV file. */
+export const ACOUSTICS = "/lobby/acoustics/";
 
 export interface About {
   host: string;
@@ -15,22 +18,23 @@ export interface About {
 export type ToGuest =
   | { welcome: number }
   | { refused: "password" | "full" }
-  | { lobby: { room: Hosted; players: Member[] } };
-export type FromGuest = { join: { name: string; password: string } } | { seat: number };
+  | { lobby: { room: Hosted; players: Member[] } }
+  | { caption: Caption };
+export type FromGuest =
+  | { join: { name: string; password: string } }
+  | { seat: number }
+  | { muted: boolean };
 
-const [CONFIG, PICTURE, SOUND, BODIES] = [1, 2, 3, 4];
-/** Where someone's head and hands are, from where their seat's eyes are. */
-export interface Body {
-  head: Matrix | null;
-  hands: [Matrix | null, Matrix | null];
-}
+const [CONFIG, PICTURE, SOUND, BODIES, VOICE] = [1, 2, 3, 4, 5];
 export type Media =
   /** How the pictures that follow are encoded: an avcC box's contents. */
   | { config: Uint8Array<ArrayBuffer>; size: [number, number] }
   /** Stamps are microseconds on the host's clock. */
   | { picture: Uint8Array<ArrayBuffer>; whole: boolean; stamp: number }
   | { sound: Uint8Array<ArrayBuffer>; stamp: number }
-  | { bodies: Map<number, Body> };
+  | { bodies: Map<number, Body> }
+  /** 20 ms of what this player says, as Opus. */
+  | { voice: Uint8Array<ArrayBuffer>; id: number };
 /** Up, back and where it is, in singles: the third axis follows. */
 const PART = 9 * 4;
 
@@ -48,6 +52,8 @@ export function read(message: ArrayBuffer): Media | null {
       return { sound: rest(9), stamp: stamp(1) };
     case BODIES:
       return { bodies: bodies(view) };
+    case VOICE:
+      return { voice: rest(3), id: view.getUint16(1, true) };
   }
   return null;
 }
@@ -84,6 +90,13 @@ export function body({ head, hands }: Body): Uint8Array<ArrayBuffer> {
     }
   }
   return new Uint8Array(view.buffer);
+}
+/** What we say, on its way to the host. */
+export function voice(opus: EncodedAudioChunk): Uint8Array<ArrayBuffer> {
+  const out = new Uint8Array(1 + opus.byteLength);
+  out[0] = VOICE!;
+  opus.copyTo(out.subarray(1));
+  return out;
 }
 /** What a tunnel is named with: this many words, with dashes between. */
 export const WORDS = 4;

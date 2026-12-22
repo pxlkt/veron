@@ -1,6 +1,6 @@
 //! src/ui/shell/mod.rs: what the surfaces share: which panel is open, pointer
 //! routing, and the per-frame update.
-import { type Matrix, PI, type Point, Pose, toRadians, wrap } from "../geom.ts";
+import { type Matrix, PI, type Point, Pose, clamp, toRadians, wrap } from "../geom.ts";
 import { PANEL, QUICK, Tween } from "../anim.ts";
 import * as chrome from "../chrome.ts";
 import { ENVIRONMENTS, type Environment } from "../environment.ts";
@@ -22,6 +22,7 @@ import {
   type Request,
 } from "./services.ts";
 import * as share from "./share.ts";
+import * as tags from "./tags.ts";
 import * as taskbar from "./taskbar.ts";
 import * as theater from "./theater.ts";
 
@@ -36,6 +37,9 @@ const TURN = PI / 6;
 const TURN_TIME = 0.15;
 /** Holding the face button this long brings the desktop round. */
 const FACE_HOLD = 0.5;
+/** After a longer wait than this, in seconds, what moves goes on as from
+ *  here. */
+const LONGEST = 0.05;
 
 /** Those of `Panel::ALL` in Rust that a guest has a use for come with a
  *  drawing. */
@@ -195,6 +199,7 @@ export function stance(yaw: number, y: number, depth: number, tilt: number): Mat
 export function update(r: Registry, time: number): void {
   const now_ = time / 1000;
   const d = r.desktop;
+  const since = clamp(now_ - d.now, 0, LONGEST);
   d.now = now_;
   for (const event of r.events()) {
     if ("Mapped" in event) {
@@ -216,7 +221,7 @@ export function update(r: Registry, time: number): void {
   const s = d.shell;
   look(s.view, d.layout, now_);
   theater.update(r);
-  s.lobby.update(now_);
+  s.lobby.update(now_, since);
   share.update(r);
   const open = [...r.windows.values()].map((w): [number, string] => [w.id, chrome.label(w)[0]]);
   open.sort((a, b) => a[0] - b[0]);
@@ -284,6 +289,7 @@ export function surfaces(r: Registry): Spec[] {
     out.push(spec);
   }
   theater.extras(r, out);
+  tags.draw(d, out);
   // Glass lights one region: the brightest lit target on the surface.
   const lit = d.highlights.lit(d.now);
   for (const spec of out) {
@@ -322,7 +328,8 @@ export function click(r: Registry, b: Btn): void {
       r.command({ Focus: ids[0]! });
     } else for (const id of ids) r.minimize(id, true);
   } else if ("Answer" in b) theater.answer(r, ...b.Answer);
-  else if ("Lobby" in b) s.send({ lobby: b.Lobby === "Leave" ? "leave" : "join" });
+  else if ("Lobby" in b)
+    s.send({ lobby: ({ Card: "join", Leave: "leave", Mic: "mic" } as const)[b.Lobby] });
   // The host has the seats, and says whether this one is free.
   else if ("Seat" in b && s.lobby.guest()) s.send({ lobby: { seat: b.Seat } });
   else if ("Tab" in b || "Scene" in b || "TimeOfDay" in b || "Seat" in b || "Size" in b)

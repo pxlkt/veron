@@ -77,7 +77,7 @@ export class Stream implements Film {
   set volume(to: number) {
     this.gain.gain.value = to;
   }
-  take(media: Media): void {
+  take(media: Exclude<Media, { bodies: unknown } | { voice: unknown }>): void {
     const now = performance.now();
     if ("config" in media) {
       const { config, size } = media;

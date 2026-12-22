@@ -36,7 +36,7 @@ import {
 } from "../geom.ts";
 import type { Glyph } from "../glyph.ts";
 import type { Facing } from "../layout.ts";
-import type { Spec } from "../mod.ts";
+import type { Desktop, Spec } from "../mod.ts";
 import type { Registry } from "../registry.ts";
 import {
   BUTTON_RADIUS,
@@ -413,17 +413,13 @@ export function exit(r: Registry): void {
   const s = r.desktop.shell;
   const id = s.theater.screen;
   if (id === null || !s.theater.active()) return;
+  const at = r.windows.get(id)?.transform ?? hang(r.desktop, 1).pose;
   s.show(now, null);
   s.theater.menu = false;
   s.theater.transition.toggle(now, false, EXIT, "InOut");
   s.send({ screen: { pid: null } });
   s.theater.cinema.active = false;
-  const nowhere: Matrix = [
-    [0, 0, 0, 0],
-    [0, 0, 0, 0],
-    [0, 0, 0, 0],
-  ];
-  r.desktop.cues.push(["theater-exit", 1, r.windows.get(id)?.transform ?? nowhere]);
+  r.desktop.cues.push(["theater-exit", 1, at]);
   // Mini windows get their own size back, and those pulled down from the
   // desktop fly back to their spots as the room comes back.
   for (const m of s.theater.mini) {
@@ -459,6 +455,34 @@ export function update(r: Registry): void {
     }
   }
 }
+/** How the screen hangs. */
+interface Hang {
+  pose: Matrix;
+  width: number;
+  /** How much it belongs to a room, and how dark that is. */
+  immersion: number;
+  blink: number;
+}
+/** For a picture this many times as wide as it is tall. */
+function hang(d: Desktop, aspect: number): Hang {
+  const [now, t, l] = [d.now, d.shell.theater, d.layout];
+  // The screen belongs to the room. Moving the desktop moves only the shelf
+  // and controls. Ambient mode retains the layout's screen.
+  const immersion = t.immersion.value(now);
+  const screen = screenOf(t.room);
+  const [halfWidth, halfHeight] = screen.half;
+  const room = t.world(now, l.stands());
+  const [hall, blink] = room ? [room.frame, room.blink * room.amount] : [l.frame(), 0];
+  const ambient = l.room(stance(0, RISE, DEPTH, 0));
+  // Fit the picture inside the proscenium, including 4:3 films.
+  const fit = 2 * Math.min(halfWidth, halfHeight * aspect);
+  return {
+    pose: Pose(ambient).blend(Pose(hall).then(screenPose(screen)), immersion),
+    width: t.width(now) + (fit - t.width(now)) * immersion,
+    immersion,
+    blink,
+  };
+}
 /** Lay theater over the stage's arrangement: the screen flies out, the rest
  *  sinks away, and windows opened in theater line up above the taskbar. */
 export function apply(r: Registry): void {
@@ -470,31 +494,20 @@ export function apply(r: Registry): void {
   t.glowing = null;
   if (t.screen === null) return;
   const a = t.amount(now);
-  let far = l.room(stance(0, RISE, DEPTH, 0));
-  // The screen belongs to the room. Moving the desktop moves only the shelf
-  // and controls. Ambient mode retains the layout's screen.
-  const immersion = t.immersion.value(now);
-  const screen = screenOf(t.room);
-  const [halfWidth, halfHeight] = screen.half;
-  const room = t.world(now, l.stands());
-  const [hall, blink] = room ? [room.frame, room.blink * room.amount] : [l.frame(), 0];
-  far = Pose(far).blend(Pose(hall).then(screenPose(screen)), immersion);
   const shelfAlpha = clamp(s.bar.show.value(now), 0, 1) * (1 - s.dim);
   for (const [id, w] of r.windows) {
     const natural = Math.max(w.geometry[0], 1) * M;
     const mini = t.mini.findIndex((m) => m.id === id);
     if (t.screen === id) {
-      w.transform = Pose(w.transform).blend(far, a);
+      const hung = hang(d, w.geometry[0] / Math.max(w.geometry[1], 1));
+      const { immersion } = hung;
+      w.transform = Pose(w.transform).blend(hung.pose, a);
       const size = l.logicalSize(id);
       const before = size ? size[0] * M : natural;
-      // Fit the picture inside the proscenium, including 4:3 films.
-      const aspect = w.geometry[0] / Math.max(w.geometry[1], 1);
-      const fit = 2 * Math.min(halfWidth, halfHeight * aspect);
-      const target = t.width(now) + (fit - t.width(now)) * immersion;
-      const width = before + (target - before) * a;
+      const width = before + (hung.width - before) * a;
       w.scale = width / natural;
       w.curve = (t.bend.value(now) * a * (1 - immersion) * ARC) / 360;
-      w.opacity *= 1 - blink;
+      w.opacity *= 1 - hung.blink;
       if (a * immersion > 0.5) w.order = "Room";
       const amount = GLOW * a * t.spill.value(now);
       if (amount > 0) {

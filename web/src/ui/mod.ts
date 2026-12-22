@@ -47,8 +47,10 @@ export interface Spec {
   key: string;
   owner: number | null;
   pose: Matrix;
-  /** In meters. */
+  /** The picture's size in meters, which sets its resolution. */
   size: Pair;
+  /** Drawn this many times its size, at the picture's own resolution. */
+  scale: number;
   order: ZOrder;
   alpha: number;
   regions: Region[];

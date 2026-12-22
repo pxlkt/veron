@@ -77,6 +77,17 @@ class PoseOf {
     const y = cross(z, x);
     return matrix((i) => [x[i]!, y[i]!, z[i]!, o[i]!]);
   }
+  /** This pose with what rounding has added up in its axes taken out. */
+  squared(): Matrix {
+    const unit = (v: Point): Point => {
+      const length = Math.sqrt(dot(v, v));
+      return three((i) => v[i]! / length);
+    };
+    const z = unit(this.axis(2));
+    const x = unit(cross(this.axis(1), z));
+    const [y, o] = [cross(z, x), this.origin()];
+    return matrix((i) => [x[i]!, y[i]!, z[i]!, o[i]!]);
+  }
   /** The turn that takes this pose's orientation to `to`'s, as a unit axis
    *  and an angle, the short way round. */
   turnTo(to: Matrix): [Point, number] {

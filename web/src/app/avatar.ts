@@ -2,10 +2,8 @@
 //! below it, and arms that reach for their hands as far as they can.
 import shape from "../../../assets/tworpian.json";
 import { type Matrix, type Point, Pose, aimed, clamp, cross, dot } from "../ui/geom.ts";
-import type { Body } from "./wire.ts";
+import { type Body, EYES } from "../ui/shell/tags.ts";
 
-/** The middle of the head is this far below and behind the eyes. */
-const EYES = [0.02, 0.09] as const;
 /** Where elbows point, for the right arm: out, down and back. */
 const ELBOW: Point = [0.5, -0.6, 0.6];
 /** An arm never quite straightens. */

@@ -135,7 +135,7 @@ impl std::fmt::Debug for Page {
 /// The text laid out, for measuring and drawing alike.
 fn lay(c: &Context, words: &Words) -> pango::Layout {
     let layout = pangocairo::functions::create_layout(c);
-    // Lines break in the same places at any scale.
+    // Nothing is moved to whole pixels.
     let context = layout.context();
     context.set_round_glyph_positions(false);
     let mut options = pangocairo::cairo::FontOptions::new().unwrap();
@@ -208,6 +208,7 @@ impl Page {
     /// Draw what is in sight in `view`, whose top is `from` down the page.
     pub fn draw(&self, c: &Context, [x, y, _, h]: Rect, from: f32) -> Result<()> {
         c.translate(x as f64, (y - from) as f64);
+        let ruler = ruler().ok();
         for piece in &self.pieces {
             if piece.bottom < from || piece.top > from + h {
                 continue;
@@ -221,7 +222,7 @@ impl Page {
                     c.fill()?
                 }
                 What::Words(words) => {
-                    let layout = lay(c, words);
+                    let layout = lay(ruler.as_ref().unwrap_or(c), words);
                     let [x, y] = words.at.map(f64::from);
                     set(HI);
                     let code = words.rich.spans.iter().filter(|s| s.1.chip());
@@ -710,11 +711,20 @@ fn roman(mut n: u64) -> String {
     }
     out
 }
+/// To set text with, for measuring and drawing alike, at about the scale of a
+/// surface. At any other, glyphs are not quite as wide, and a full line breaks
+/// elsewhere.
+fn ruler() -> Result<Context> {
+    let c = Context::new(&ImageSurface::create(Format::ARgb32, 1, 1)?)?;
+    let scale = f64::from(super::UNIT * crate::geom::PIXELS_PER_METER);
+    c.scale(scale, scale);
+    Ok(c)
+}
+/// Numbers the pages.
+static COUNT: AtomicU64 = AtomicU64::new(0);
 /// Set these messages in a lane `width` wide.
 pub fn set(messages: &[Message], width: f32) -> Result<Page> {
-    static COUNT: AtomicU64 = AtomicU64::new(0);
-    let surface = ImageSurface::create(Format::ARgb32, 1, 1)?;
-    let c = Context::new(&surface)?;
+    let c = ruler()?;
     let mut flow = Flow {
         c: &c,
         pieces: vec![],
@@ -734,6 +744,35 @@ pub fn set(messages: &[Message], width: f32) -> Result<Page> {
         pictures: flow.pictures,
         stamp: COUNT.fetch_add(1, Ordering::Relaxed),
     })
+}
+/// How far apart plain text's lines are, for each pixel of its size.
+pub const PLAIN: f32 = 1.35;
+/// Bright text of one kind, broken into lines no wider than `width`, and how
+/// much room it takes.
+pub fn plain(text: &str, size: f32, width: f32) -> (Arc<Page>, [f32; 2]) {
+    let words = Words {
+        rich: Rich::plain(text),
+        at: [0.; 2],
+        width,
+        size,
+        leading: PLAIN,
+        weight: pango::Weight::Medium,
+        color: [1., 1., 1., 0.94],
+        mono: false,
+        align: Alignment::None,
+    };
+    let room = ruler().map_or([width, size * PLAIN], |c| measure(&c, &words));
+    let page = Page {
+        height: room[1],
+        pieces: vec![Piece {
+            top: 0.,
+            bottom: room[1],
+            what: What::Words(words),
+        }],
+        pictures: vec![],
+        stamp: COUNT.fetch_add(1, Ordering::Relaxed),
+    };
+    (Arc::new(page), room)
 }
 /// Sets one page after another, each in its own time.
 #[derive(Default)]
@@ -781,7 +820,11 @@ impl Words {
             "text": self.rich.text, "spans": spans, "at": self.at, "width": self.width,
             "size": self.size, "leading": self.leading, "color": self.color,
             "mono": self.mono, "align": format!("{:?}", self.align),
-            "weight": if self.weight == pango::Weight::Semibold { 600 } else { 400 },
+            "weight": match self.weight {
+                pango::Weight::Semibold => 600,
+                pango::Weight::Medium => 500,
+                _ => 400,
+            },
         })
     }
 }

@@ -3,7 +3,8 @@
 use super::{
     matroska::Writer,
     tunnel::{DOMAIN, bound},
-    wire::{self, Body, FromGuest, Kind, Player, Refusal, Room, ToGuest, stamp},
+    voice::Ears,
+    wire::{self, Body, Caption, FromGuest, Kind, Player, Refusal, Room, ToGuest, stamp},
 };
 use anyhow::{Context, Result};
 use bytes::Bytes;
@@ -36,6 +37,7 @@ pub enum Told {
     Lobby(Room, Vec<Player>),
     /// Where everyone else is.
     Bodies(Vec<(u16, Body)>),
+    Caption(Caption),
     /// It wants a password, or another than it was given.
     Locked,
     /// It is over, or never began, and why.
@@ -43,7 +45,19 @@ pub enum Told {
 }
 enum Say {
     Seat(usize),
+    Muted(bool),
     Body(Body),
+    Voice(Bytes),
+}
+/// Says what the microphone hears, for as long as there is a connection.
+#[derive(Clone)]
+pub struct Mouth(queue::WeakUnboundedSender<Say>);
+impl Mouth {
+    pub fn say(&self, opus: Bytes) {
+        if let Some(say) = self.0.upgrade() {
+            let _ = say.send(Say::Voice(opus));
+        }
+    }
 }
 pub struct Link {
     say: queue::UnboundedSender<Say>,
@@ -57,8 +71,14 @@ fn address(code: &str) -> String {
     }
 }
 impl Link {
-    /// `display` is where the film's window opens.
-    pub fn join(code: &str, name: &str, password: &str, display: Option<OsString>) -> Self {
+    /// `display` is where the film's window opens, and `ears` hear the others.
+    pub fn join(
+        code: &str,
+        name: &str,
+        password: &str,
+        display: Option<OsString>,
+        ears: Ears,
+    ) -> Self {
         let (say, said) = queue::unbounded_channel();
         let (tell, told) = mpsc::channel();
         let address = address(code);
@@ -71,7 +91,7 @@ impl Link {
                 .enable_all()
                 .build();
             let over = match runtime {
-                Ok(runtime) => runtime.block_on(attend(&address, join, said, &tell, display)),
+                Ok(runtime) => runtime.block_on(attend(&address, join, said, &tell, display, ears)),
                 Err(e) => Err(e.into()),
             };
             let _ = tell.send(Told::Over(over.unwrap_or_else(|e| {
@@ -90,6 +110,12 @@ impl Link {
     pub fn stand(&self, body: Body) {
         let _ = self.say.send(Say::Body(body));
     }
+    pub fn mute(&self, muted: bool) {
+        let _ = self.say.send(Say::Muted(muted));
+    }
+    pub fn mouth(&self) -> Mouth {
+        Mouth(self.say.downgrade())
+    }
 }
 /// Be there until it is over, and say why it is. Dropping the link's `say`
 /// ends it.
@@ -99,6 +125,7 @@ async fn attend(
     mut said: queue::UnboundedReceiver<Say>,
     tell: &mpsc::Sender<Told>,
     display: Option<OsString>,
+    ears: Ears,
 ) -> Result<&'static str> {
     let mut tries = 0;
     let mut socket = loop {
@@ -131,6 +158,11 @@ async fn attend(
                         return Ok("");
                     }
                     Some(Say::Seat(seat)) => text(&FromGuest::Seat(seat))?,
+                    Some(Say::Muted(muted)) => text(&FromGuest::Muted(muted))?,
+                    Some(Say::Voice(opus)) => {
+                        let bytes = [&[Kind::Voice as u8], &opus[..]].concat();
+                        Message::Binary(bytes.into())
+                    }
                     Some(Say::Body(body)) => {
                         let mut bytes = vec![Kind::Bodies as u8];
                         body.write(&mut bytes);
@@ -157,10 +189,18 @@ async fn attend(
                         ToGuest::Lobby { room, players } => {
                             let _ = tell.send(Told::Lobby(room, players));
                         }
+                        ToGuest::Caption(caption) => {
+                            let _ = tell.send(Told::Caption(caption));
+                        }
                     },
                     Message::Binary(bytes) => match Kind::of(&bytes) {
                         Some((Kind::Bodies, rest)) => {
                             let _ = tell.send(Told::Bodies(bodies(rest)));
+                        }
+                        Some((Kind::Voice, rest)) => {
+                            if let Some((id, opus)) = wire::spoken(rest) {
+                                ears.hear(id, bytes.slice_ref(opus))
+                            }
                         }
                         Some(_) => if let Some(player) = &mut player {
                             player.show(bytes)
