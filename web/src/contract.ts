@@ -5,6 +5,9 @@
 //! Units and frames are the desktop's: meters, radians, seconds, -z ahead. A
 //! `Matrix` is the first three rows of a pose, as in src/geom.rs.
 
+import type { Look } from "./avatar/folder.ts";
+import type { Model } from "./avatar/model.ts";
+
 export type Row = [number, number, number, number];
 export type Matrix = [Row, Row, Row];
 /** x, y, width and height. */
@@ -89,14 +92,50 @@ export interface Beam {
   ray: Matrix;
   length: number;
 }
+/** How a part of a model looks. */
+export interface Skin {
+  look: Look;
+  picture: ImageBitmap | null;
+}
+/** A model someone wears, as it is now. The renderer keeps what it makes of
+ *  one for as long as it is drawn. */
+export interface Wear {
+  model: Model;
+  /** Its parts' own, in their order. */
+  skins: Skin[];
+  /** Three rows for each bone, from src/avatar/figure.ts. */
+  bones: Float32Array;
+  /** How much there is of each of the model's morphs. */
+  morphs: number[];
+}
+/** `Person` in src/scene.rs: someone in their avatar, who stands or sits
+ *  here. */
+export interface Person {
+  worn: Wear[];
+  pose: Matrix;
+}
+/** From where something is seen, and how far to the left, right, top and
+ *  bottom for each meter ahead. */
+export interface View {
+  pose: Matrix;
+  fov: [number, number, number, number];
+}
+/** We ourselves, on the panels that show us. */
+export interface Mirror {
+  person: Person;
+  view: View;
+  /** The picture's size in pixels. */
+  size: [number, number];
+  places: { place: Placement; alpha: number }[];
+}
 export interface Frame {
   sky: Sky;
   screen: Screen | null;
   surfaces: Surface[];
   beams: Beam[];
-  /** Everyone else in the room: where each part of src/render/people.ts
-   *  stands. */
-  people?: Matrix[][];
+  /** Everyone else in the room. */
+  people?: Person[];
+  mirror?: Mirror | null;
 }
 /** How far up the page shows, for each meter ahead. */
 export const PAGE_VIEW = 0.72;
@@ -109,6 +148,9 @@ export interface Renderer {
    *  head is on the page; the headset has its own. */
   render(frame: Frame, viewer: Matrix): void;
   resize(width: number, height: number, ratio: number): void;
+  /** Someone on their own, with nothing round them, this many pixels wide and
+   *  high. */
+  photograph(person: Person, view: View, size: number): CanvasImageSource;
   /** The WebXR session to draw for, or null when it ends. */
   present(session: XRSession | null): Promise<void>;
   dispose(): void;

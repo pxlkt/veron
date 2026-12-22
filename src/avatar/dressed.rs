@@ -1,0 +1,240 @@
+//! Someone in their avatar as the graphics card has them, and how they get
+//! there: reading and uploading an avatar takes a moment, which nobody waits
+//! for. What they had on before stays until then.
+use super::{
+    Avatar, Fetch,
+    figure::{Figure, Now, Stance},
+    folder::Look,
+    photo::Frame,
+    rig::Rig,
+};
+use crate::vulkan::{Gpu, Shape, Skin, Wear, Worn};
+use anyhow::{Context, Result, ensure};
+use std::{
+    collections::HashMap,
+    sync::{Arc, mpsc},
+    time::Duration,
+};
+
+/// Pictures larger than this are made smaller.
+const PICTURE: i32 = 2048;
+/// What is not there yet, because someone is still sending it, is asked for
+/// again: this long apart, and longer each time, this many times.
+const AGAIN: Duration = Duration::from_millis(700);
+const TRIES: u32 = 9;
+
+pub struct Dressed {
+    pub figure: Figure,
+    wears: Vec<Wear>,
+}
+impl Dressed {
+    /// Reads and uploads all that is worn.
+    pub fn new(gpu: &Arc<Gpu>, avatar: &Avatar, worn: &[String], seed: u32) -> Result<Self> {
+        let rig = Rig::new(&avatar.folder, &avatar.models(worn)?, worn)?;
+        let mut skins = HashMap::new();
+        let mut skin = |look: &Look| -> Result<(Arc<Skin>, Look)> {
+            let made = match skins.get(&look.picture) {
+                Some(made) => Arc::clone(made),
+                None => {
+                    let made = match &look.picture {
+                        Some(name) => picture(&avatar.get(name)?)
+                            .and_then(|(rgba, size)| Skin::new(gpu, rgba, size))
+                            .with_context(|| name.clone())?,
+                        None => Skin::plain(gpu)?,
+                    };
+                    skins.insert(look.picture.clone(), made.clone());
+                    made
+                }
+            };
+            Ok((made, look.clone()))
+        };
+        let wears = rig.models.iter().map(|m| {
+            let looks = m.looks.iter().map(&mut skin).collect::<Result<_>>()?;
+            Ok(Wear::new(
+                m.model.clone(),
+                Shape::new(gpu, &m.model)?,
+                looks,
+            ))
+        });
+        Ok(Self {
+            wears: wears.collect::<Result<_>>()?,
+            figure: Figure::new(rig, seed),
+        })
+    }
+    /// As they are after the figure's last step.
+    pub fn frame(&mut self) -> Result<Vec<Arc<Worn>>> {
+        let f = &self.figure;
+        (self.wears.iter_mut().enumerate())
+            .map(|(i, w)| w.frame(&f.bones(i), &f.morphs[i]))
+            .collect()
+    }
+}
+/// What to put on.
+#[derive(Clone)]
+pub enum Which {
+    /// One that is here.
+    Known(Arc<Avatar>),
+    /// Someone else's.
+    Of(Arc<super::Parts>, Fetch),
+}
+impl Which {
+    /// Whoever looks like this, whose files are got like that.
+    pub fn of(look: &super::Look, fetch: impl FnOnce() -> Fetch) -> Self {
+        if look.parts.is_empty() {
+            Self::Known(Avatar::tworpian())
+        } else {
+            Self::Of(look.parts.clone(), fetch())
+        }
+    }
+    fn parts(&self) -> &Arc<super::Parts> {
+        match self {
+            Self::Known(avatar) => &avatar.parts,
+            Self::Of(parts, _) => parts,
+        }
+    }
+}
+/// Someone who has something on, or is about to.
+#[derive(Default)]
+pub struct Dressing {
+    wanted: Option<(Arc<super::Parts>, Vec<String>)>,
+    /// The avatar they have, whose files need not be read again.
+    avatar: Option<Arc<Avatar>>,
+    coming: Option<mpsc::Receiver<Coming>>,
+    /// Whoever dresses them gives up once this is gone.
+    patience: Arc<()>,
+    dressed: Option<Dressed>,
+    /// What a picture of all of them shows, if they are shown off.
+    pub whole: Option<Frame>,
+    /// As they were at the last step.
+    pub seen: Vec<Arc<Worn>>,
+    /// Why they are not dressed as they want to be.
+    pub trouble: Option<String>,
+}
+enum Coming {
+    Dressed(Arc<Avatar>, Box<Dressed>),
+    Failed(String),
+}
+impl Dressing {
+    fn wants(&self, parts: &Arc<super::Parts>, worn: &[String]) -> bool {
+        (self.wanted.as_ref()).is_some_and(|(p, w)| p == parts && w == worn)
+    }
+    /// Whether they wear what someone who looks like this does, or will soon.
+    pub fn has(&self, look: &super::Look) -> bool {
+        self.wants(&look.parts, &look.worn)
+    }
+    /// Have them wear this from now on. Without a GPU, as in most tests,
+    /// nobody is seen.
+    pub fn wear(&mut self, gpu: Option<&Arc<Gpu>>, which: &Which, worn: &[String], seed: u32) {
+        let Some(gpu) = gpu.cloned() else { return };
+        let parts = which.parts();
+        if self.wants(parts, worn) {
+            return;
+        }
+        self.wanted = Some((parts.clone(), worn.to_vec()));
+        self.patience = Arc::default();
+        self.trouble = None;
+        let which = match &self.avatar {
+            Some(known) if known.parts == *parts => Which::Known(known.clone()),
+            _ => which.clone(),
+        };
+        let (tell, coming) = mpsc::channel();
+        self.coming = Some(coming);
+        let bare = self.dressed.is_none();
+        let (worn, patience) = (worn.to_vec(), Arc::downgrade(&self.patience));
+        std::thread::spawn(move || {
+            let put_on = |avatar: &Arc<Avatar>, worn: &[String]| {
+                let worn = avatar.folder.settle(worn.to_vec());
+                let dressed = Dressed::new(&gpu, avatar, &worn, seed)?;
+                Ok::<_, anyhow::Error>(Coming::Dressed(avatar.clone(), Box::new(dressed)))
+            };
+            // Nobody is invisible while their avatar is on its way.
+            if bare
+                && let Which::Of(..) = which
+                && let Ok(first) = put_on(&Avatar::tworpian(), &[])
+            {
+                drop(tell.send(first))
+            }
+            let dress = || {
+                let avatar = match &which {
+                    Which::Known(avatar) => avatar.clone(),
+                    Which::Of(parts, fetch) => Arc::new(Avatar::of(parts, fetch.clone())?),
+                };
+                put_on(&avatar, &worn)
+            };
+            let mut tries = 0;
+            while patience.strong_count() > 0 {
+                tries += 1;
+                match dress() {
+                    Ok(done) => return drop(tell.send(done)),
+                    Err(e) if tries == TRIES || matches!(which, Which::Known(_)) => {
+                        return drop(tell.send(Coming::Failed(format!("{e:#}"))));
+                    }
+                    Err(_) => std::thread::sleep(AGAIN * tries),
+                }
+            }
+        });
+    }
+    /// Go on to how they are now.
+    pub fn step(&mut self, now: &Now, since: f32) {
+        match self.coming.as_ref().map(|c| c.try_recv()) {
+            Some(Ok(Coming::Dressed(avatar, dressed))) => {
+                self.avatar = Some(avatar);
+                self.dressed = Some(*dressed);
+                self.whole = None
+            }
+            Some(Ok(Coming::Failed(why))) => {
+                eprintln!("avatar: {why}");
+                self.trouble = Some(why)
+            }
+            Some(Err(mpsc::TryRecvError::Disconnected)) => self.coming = None,
+            _ => {}
+        }
+        let Some(dressed) = &mut self.dressed else {
+            return;
+        };
+        dressed.figure.step(now, since);
+        if now.stance == Stance::Shown && self.whole.is_none() {
+            self.whole = Some(Frame::whole(&dressed.figure))
+        }
+        match dressed.frame() {
+            Ok(seen) => self.seen = seen,
+            Err(e) => eprintln!("avatar: {e:#}"),
+        }
+    }
+    /// Their avatar and what they have on of it, once it has come.
+    pub fn on(&self) -> Option<(&Arc<Avatar>, &[String])> {
+        let (parts, worn) = self.wanted.as_ref()?;
+        let avatar = self.avatar.as_ref().filter(|a| a.parts == *parts)?;
+        Some((avatar, worn))
+    }
+    pub fn figure(&self) -> Option<&Figure> {
+        self.dressed.as_ref().map(|d| &d.figure)
+    }
+}
+/// A PNG or JPEG as RGBA.
+pub fn picture(bytes: &[u8]) -> Result<(Vec<u8>, [u32; 2])> {
+    use gdk_pixbuf::{InterpType, PixbufLoader, prelude::*};
+    let loader = PixbufLoader::new();
+    // Told its size before it takes that much room.
+    loader.connect_size_prepared(|loader, w, h| {
+        let most = w.max(h);
+        if most > PICTURE {
+            let to = |v: i32| (i64::from(v) * i64::from(PICTURE) / i64::from(most)).max(1) as i32;
+            loader.set_size(to(w), to(h))
+        }
+    });
+    let read = loader.write(bytes);
+    loader.close().and(read).context("it is no picture")?;
+    let mut image = loader.pixbuf().context("it is no picture")?;
+    if image.width().max(image.height()) > PICTURE {
+        image = image
+            .scale_simple(PICTURE, PICTURE, InterpType::Bilinear)
+            .context("too large")?
+    }
+    let image = image.add_alpha(false, 0, 0, 0)?;
+    let (w, h) = (image.width() as usize, image.height() as usize);
+    let (stride, all) = (image.rowstride() as usize, image.read_pixel_bytes());
+    ensure!(all.len() >= stride * (h - 1) + w * 4, "it is no picture");
+    let rows = (0..h).flat_map(|y| &all[y * stride..y * stride + w * 4]);
+    Ok((rows.copied().collect(), [w as u32, h as u32]))
+}

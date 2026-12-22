@@ -1,8 +1,12 @@
 //! Who is in a lobby and what it shows. The compositor's thread, the encoders
 //! and every guest's connection share one, and none holds it for long.
 use super::wire::{self, Body, Caption, HOST, Kind, Member, Refusal, Room, ToGuest};
-use crate::environment::World;
+use crate::{
+    avatar::{self, Avatar, Look, folder::LARGEST},
+    environment::World,
+};
 use std::{
+    collections::HashMap,
     sync::{
         Arc, Mutex, MutexGuard, PoisonError,
         atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -48,7 +52,11 @@ struct State {
     /// are encoded, and those since the last that stands on its own.
     config: Option<Media>,
     recent: Vec<Media>,
+    /// The files of avatars that are worn, by their sums.
+    wardrobe: HashMap<String, bytes::Bytes>,
 }
+/// The most that everyone's avatars take, all in all.
+const HOLDS: usize = 512 << 20;
 pub struct Hall {
     state: Mutex<State>,
     password: String,
@@ -59,6 +67,23 @@ pub struct Hall {
     guests: AtomicUsize,
     closed: AtomicBool,
     epoch: Instant,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Wants {
+    HasIt,
+    Wanted,
+    Unknown,
+}
+impl State {
+    fn worn(&self, sum: &str) -> bool {
+        (self.members.iter()).any(|p| p.look.parts.values().any(|s| s == sum))
+    }
+    /// What nobody wears any more is gone.
+    fn tidy(&mut self) {
+        let mut wardrobe = std::mem::take(&mut self.wardrobe);
+        wardrobe.retain(|sum, _| self.worn(sum));
+        self.wardrobe = wardrobe
+    }
 }
 /// A seat nobody has, as near to `wanted` as there is.
 fn free(world: Option<World>, taken: &[Member], wanted: usize) -> usize {
@@ -86,6 +111,7 @@ impl Hall {
             name: wire::name(name),
             seat,
             muted: false,
+            look: Look::default(),
         };
         Arc::new(Self {
             state: Mutex::new(State {
@@ -97,6 +123,7 @@ impl Hall {
                 trouble: None,
                 config: None,
                 recent: vec![],
+                wardrobe: HashMap::new(),
             }),
             password: password.into(),
             changed: watch::channel(()).0,
@@ -194,6 +221,7 @@ impl Hall {
             name,
             seat,
             muted: false,
+            look: Look::default(),
         });
         self.guests.fetch_add(1, Ordering::Relaxed);
         drop(state);
@@ -204,6 +232,7 @@ impl Hall {
         let mut state = self.state();
         state.members.retain(|p| p.id != id);
         state.bodies.retain(|b| b.0 != id);
+        state.tidy();
         self.guests.fetch_sub(1, Ordering::Relaxed);
         drop(state);
         self.changed.send_replace(());
@@ -233,6 +262,57 @@ impl Hall {
             drop(state);
             self.changed.send_replace(());
         }
+    }
+    /// They look like this from now on.
+    pub fn dress(&self, id: u16, look: Look) {
+        let mut state = self.state();
+        let Some(member) = state.members.iter_mut().find(|p| p.id == id) else {
+            return;
+        };
+        if member.look == look || !look.sound() {
+            return;
+        }
+        member.look = look;
+        state.tidy();
+        drop(state);
+        self.changed.send_replace(());
+    }
+    /// The host's own avatar, whose files are here already.
+    pub fn show_off(&self, avatar: &Avatar, look: Look) {
+        self.dress(HOST, look);
+        let mut state = self.state();
+        for (name, sum) in &*avatar.parts {
+            if let (false, Ok(bytes)) = (state.wardrobe.contains_key(sum), avatar.get(name)) {
+                state.wardrobe.insert(sum.clone(), bytes);
+            }
+        }
+    }
+    /// Whether a file with this sum is worn by anyone and yet to come.
+    pub fn wants(&self, sum: &str) -> Wants {
+        let state = self.state();
+        if state.wardrobe.contains_key(sum) {
+            Wants::HasIt
+        } else if state.worn(sum) {
+            Wants::Wanted
+        } else {
+            Wants::Unknown
+        }
+    }
+    /// Take a file that somebody wears. Whether it was what it should be.
+    pub fn hang(&self, sum: &str, bytes: bytes::Bytes) -> bool {
+        if bytes.len() as u64 > LARGEST || avatar::sum(&bytes) != sum {
+            return false;
+        }
+        let mut state = self.state();
+        let held: usize = state.wardrobe.values().map(|b| b.len()).sum();
+        let fits = state.worn(sum) && held + bytes.len() <= HOLDS;
+        if fits {
+            state.wardrobe.insert(sum.into(), bytes);
+        }
+        fits
+    }
+    pub fn worn(&self, sum: &str) -> Option<bytes::Bytes> {
+        self.state().wardrobe.get(sum).cloned()
     }
     /// They say this, 20 ms of Opus.
     pub fn say(&self, id: u16, opus: &[u8]) {
@@ -416,6 +496,34 @@ pub mod tests {
         hall.mute(id, true);
         hall.mute(99, true);
         assert_eq!(hall.members().iter().filter(|p| p.muted).count(), 1)
+    }
+    #[test]
+    fn only_what_someone_wears_is_kept_and_only_as_long() {
+        let hall = Hall::new("Pxl", "", room(None), 0);
+        let id = hall.join("a", "").unwrap();
+        let body = bytes::Bytes::from_static(b"a body");
+        let sum = avatar::sum(&body);
+        assert_eq!(hall.wants(&sum), Wants::Unknown);
+        assert!(!hall.hang(&sum, body.clone()));
+        let parts = Arc::new([("body.glb".to_string(), sum.clone())].into());
+        let look = |worn: &str| Look {
+            parts: Arc::clone(&parts),
+            worn: vec![worn.into()],
+            expression: None,
+        };
+        // What could not be a wardrobe's is not worn.
+        hall.dress(id, look("../hat"));
+        assert_eq!(hall.wants(&sum), Wants::Unknown);
+        hall.dress(id, look("hat"));
+        assert_eq!(hall.wants(&sum), Wants::Wanted);
+        assert!(!hall.hang(&sum, bytes::Bytes::from_static(b"another")));
+        assert!(hall.hang(&sum, body.clone()));
+        assert_eq!(
+            (hall.wants(&sum), hall.worn(&sum)),
+            (Wants::HasIt, Some(body))
+        );
+        hall.leave(id);
+        assert_eq!(hall.worn(&sum), None)
     }
     #[test]
     fn who_comes_late_starts_at_a_whole_picture() {

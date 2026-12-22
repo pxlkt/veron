@@ -5,6 +5,7 @@
 pub mod activity;
 mod canvas;
 mod control;
+pub mod dressing;
 mod elsewhere;
 pub mod game;
 pub mod games;
@@ -69,9 +70,11 @@ pub enum Panel {
     Leave,
     /// What was selected on the now bar.
     Activity,
+    /// Our avatar and what it has on.
+    Dressing,
 }
 impl Panel {
-    const ALL: [Self; 9] = [
+    const ALL: [Self; 10] = [
         Self::Launcher,
         Self::Keyboard,
         Self::Notifications,
@@ -81,6 +84,7 @@ impl Panel {
         Self::Lobby,
         Self::Leave,
         Self::Activity,
+        Self::Dressing,
     ];
     /// Its surface's key.
     pub fn key(self) -> &'static str {
@@ -94,6 +98,7 @@ impl Panel {
             Self::Lobby => "lobby",
             Self::Leave => "leave",
             Self::Activity => "activity",
+            Self::Dressing => "dressing",
         }
     }
 }
@@ -149,6 +154,8 @@ pub enum Btn {
     Brightness(i32),
     Answer(Id, bool),
     Tab(theater::Tab),
+    /// Have theater's picker show this.
+    Side(theater::Side),
     Scene(theater::Scene),
     /// A seat of the room, by its place in the room's plan.
     Seat(usize),
@@ -173,6 +180,8 @@ pub enum Btn {
     /// Take the window off theater's screen, in a lobby.
     TakeOut,
     Lobby(lobby::Act),
+    /// In the Dressing Room.
+    Dress(dressing::Act),
     /// End veron, after asking.
     Quit,
     Close(Id),
@@ -235,6 +244,9 @@ pub struct Shell {
     pub activity: activity::State,
     pub share: share::State,
     pub lobby: lobby::State,
+    pub dressing: dressing::State,
+    /// What avatars are drawn with. Without it, as in most tests, nobody is seen.
+    pub gpu: Option<Arc<crate::vulkan::Gpu>>,
     launcher: launcher::State,
     pub pins: pins::Pins,
     keyboard: keyboard::State,
@@ -254,6 +266,12 @@ impl Shell {
     fn show(&mut self, now: f32, p: Option<Panel>) {
         if p == Some(Panel::Control) && self.open != p {
             self.control.page = Default::default()
+        }
+        if p == Some(Panel::Dressing) && self.open != p {
+            self.dressing.enter()
+        }
+        if p == Some(Panel::Theater) && self.open != p {
+            self.theater.side = theater::Side::Scenes
         }
         self.open = p;
         for (panel, tween) in Panel::ALL.into_iter().zip(&mut self.panels) {
@@ -409,7 +427,8 @@ pub fn update(r: &mut Registry, time: u32) {
         }
     }
     games::update(r);
-    theater::update(r);
+    theater::update(r, since);
+    dressing::update(&mut r.desktop, since);
     lobby::update(r, since);
     screenshot::update(r);
     game::update(&mut r.desktop);
@@ -488,6 +507,7 @@ pub fn surfaces(r: &Registry) -> Vec<Spec> {
             Panel::Lobby => lobby::draw(d, a),
             Panel::Leave => lobby::ask(d, a),
             Panel::Activity => activity::draw(d, a),
+            Panel::Dressing => dressing::draw(d, a),
         };
         // Beneath its buttons, the whole panel is a handle.
         spec.regions.insert(
@@ -639,10 +659,13 @@ pub(crate) fn click(r: &mut Registry, b: Btn) {
         }
         Btn::TakeOut => theater::take_out(r),
         Btn::Lobby(act) => lobby::click(r, act),
+        Btn::Dress(act) => dressing::click(&mut r.desktop, act),
         // The host has the seats, and says whether this one is free.
-        Btn::Seat(seat) if s.lobby.guest() => s.lobby.link.sit(seat),
+        // Back into their own, the host need not be asked.
+        Btn::Seat(seat) if s.lobby.guest() && seat != s.theater.seat() => s.lobby.link.sit(seat),
         Btn::Quit => s.quitting |= s.control.quit(now),
         Btn::Tab(_)
+        | Btn::Side(_)
         | Btn::Scene(_)
         | Btn::TimeOfDay(_)
         | Btn::Seat(_)
@@ -806,6 +829,13 @@ pub fn shortcuts(router: &Router, r: &mut Registry, sample: &Sample, clients: [O
         s.launcher.stick(d.now, y)
     } else {
         s.launcher.stick(d.now, 0.)
+    }
+    // In the Dressing Room they scroll what there is to wear, and turn who
+    // wears it.
+    if s.open == Some(Panel::Dressing) {
+        let push = if radial { [0., 0.] } else { [x, y] };
+        s.dressing.stick(d.now, push);
+        s.view.latched |= x.abs() >= 0.3
     }
     let up = s.open == Some(Panel::Activity) && !radial && y.abs() > x.abs();
     s.activity.stick(d.now, if up { y } else { 0. });
@@ -1268,11 +1298,11 @@ mod tests {
         assert!(r.desktop.frame.iter().any(|p| p.key == "carried"));
         let bar = taskbar::aim(&r.desktop, 1, 0.);
         hold(&mut r, bar, true);
-        assert_eq!(
-            r.desktop.shell.pins.span.value(r.desktop.now),
-            taskbar::PITCH
-        );
+        // It stays as wide as what an empty one says until the icon is there.
+        let wide = |r: &Registry| r.desktop.shell.pins.span.value(r.desktop.now);
+        assert_eq!(wide(&r), taskbar::strip(0, true));
         hold(&mut r, bar, false);
+        assert_eq!(wide(&r), taskbar::PITCH);
         assert_eq!(r.desktop.cues.last().unwrap().0, Cue::Place);
         assert_eq!(pinned(&r), ["1.desktop"]);
         assert!(r.desktop.frame.iter().all(|p| p.key != "carried"));

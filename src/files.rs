@@ -46,10 +46,20 @@ pub fn save(path: &Path, value: &impl serde::Serialize) {
 /// Something of the user's, under `~/.local/share/veron`, or its place under
 /// `XDG_DATA_HOME`.
 pub fn user(name: &str) -> PathBuf {
+    under("XDG_DATA_HOME", ".local/share").join(name)
+}
+/// Veron's own folder in the one this variable names, or else in this one of
+/// the user's.
+fn under(variable: &str, usual: &str) -> PathBuf {
     let var = |name| std::env::var_os(name).filter(|v| !v.is_empty());
-    let data = var("XDG_DATA_HOME").map_or_else(
-        || PathBuf::from(var("HOME").unwrap_or_default()).join(".local/share"),
+    let dir = var(variable).map_or_else(
+        || PathBuf::from(var("HOME").unwrap_or_default()).join(usual),
         PathBuf::from,
     );
-    data.join("veron").join(name)
+    dir.join("veron")
+}
+/// Something that can be made again, under `~/.cache/veron`, or its place
+/// under `XDG_CACHE_HOME`.
+pub fn cache(name: &str) -> PathBuf {
+    under("XDG_CACHE_HOME", ".cache").join(name)
 }

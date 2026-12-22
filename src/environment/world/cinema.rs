@@ -28,6 +28,8 @@ const STAGE: [f32; 3] = [5.2, -3.66, 0.88];
 const ARM: [f32; 2] = [0.276, 0.084];
 const CUSHION: [f32; 2] = [-0.16, 0.53];
 const SHELL: [f32; 2] = [0.61, 0.33];
+/// The middle of the step a row stands on, from its eyes, and how deep it is.
+const TREAD: [f32; 2] = [-0.15, 1.04];
 /// A chair stands this far back from the eyes of whoever sits in it, which
 /// leaves room for their head before its rest.
 const BEHIND: f32 = 0.2;
@@ -58,6 +60,12 @@ pub(super) fn plan() -> Plan {
                 row: (b'A' + r as u8) as char,
                 number: col as u8 + 1,
                 eye: [x, floor + EYES, z],
+                rest: Rest {
+                    cushion: 0.86,
+                    hips: 0.02,
+                    feet: EYES,
+                    lying: false,
+                },
                 shape: footprint().map(|[a, b]| [x + a, z + BEHIND + b]).collect(),
             }
         })
@@ -86,6 +94,11 @@ pub(super) fn plan() -> Plan {
     Plan {
         outline: [right, left].concat(),
         stage: vec![[-half, back], [half, back], [half, lip], [-half, lip]],
+        // As `seating` lays the steps.
+        floors: (0..ROWS)
+            .map(row)
+            .map(|[z, floor]| [z + TREAD[0] - TREAD[1] / 2., floor])
+            .collect(),
         seats,
         home: HOME[0] * COLUMNS + HOME[1],
     }
@@ -122,7 +135,11 @@ fn seating(b: &mut Builder, plan: &Plan) {
         b.chairs.push(start..b.indices.len() as u32)
     }
     for [z, floor] in (0..ROWS).map(row) {
-        b.block(Carpet, [0., floor - 0.25, z - 0.15], [10.4, 0.5, 1.04]);
+        b.block(
+            Carpet,
+            [0., floor - 0.25, z + TREAD[0]],
+            [10.4, 0.5, TREAD[1]],
+        );
         for side in [-1., 1.] {
             let x = side * 2.34 - 0.32;
             b.block(Brass, [x, floor - 0.025, z - 0.675], [0.75, 0.05, 0.02]);

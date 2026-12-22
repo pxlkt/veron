@@ -1765,6 +1765,7 @@ fn a_seat_is_taken_on_the_plan() -> Result<()> {
         let r = &mut app.server.registry;
         r.desktop.shell.theater.menu = up;
         ui::shell::click(r, Btn::Open(Panel::Theater));
+        ui::shell::click(r, Btn::Side(ui::shell::theater::Side::Seats));
         rest(app, time)
     };
     toggle(&mut app, &mut time, true)?;
@@ -2121,6 +2122,113 @@ fn frame(app: &mut App, time: &mut u32, sample: input::Sample) -> Result<()> {
         Ok(())
     })?;
     std::thread::sleep(Duration::from_millis(4));
+    Ok(())
+}
+/// We are on theater's panel in our avatar, and in the Dressing Room behind it
+/// all there is to wear has its picture. `VERON_AVATARS` is a folder of avatars
+/// to have there.
+#[test]
+#[ignore = "needs Vulkan"]
+fn we_dress_in_the_dressing_room() -> Result<()> {
+    use geom::Pose;
+    use ui::shell::{Btn, Panel, click, dressing::Act};
+    let mut app = headless()?;
+    let dir = std::env::temp_dir().join(format!("veron-dressing-{}", std::process::id()));
+    let dir = scopeguard::guard(dir, |dir| {
+        let _ = std::fs::remove_dir_all(dir);
+    });
+    let avatars = std::env::var_os("VERON_AVATARS").map_or(dir.join("avatars"), Into::into);
+    let shell = &mut app.server.registry.desktop.shell;
+    shell.gpu = Some(app.backend.gpu.clone());
+    shell.dressing.closet.load(dir.join("avatar.json"), avatars);
+    shell.dressing.album.dir = Some(dir.join("pictures"));
+    shell.theater.begin(0., 0);
+    shell.theater.menu = true;
+    let mut time = 0;
+    let mut wait = |app: &mut App, frames: usize| -> Result<()> {
+        for _ in 0..frames {
+            frame(app, &mut time, input::Sample::default())?;
+        }
+        Ok(())
+    };
+    let look = |app: &App, name: &str| -> Result<()> {
+        use scene::tests::{eye, png};
+        let size = [1500, 900];
+        let raster = vulkan::Raster::new(&app.backend.gpu, size)?;
+        let mut viewport = vulkan::Viewport::new(&raster)?;
+        let view = scene::View {
+            pose: Pose(app.server.registry.desktop.layout.frame()).then(eye([0.; 3], 0., -0.3)),
+            fov: [-0.75, 0.75, 0.45, -0.45],
+        };
+        scene::draw(&mut viewport, &view, &app.backend.world(), 3., &[], &[])?;
+        png(name, size, &viewport.texture.pixels()?)
+    };
+    wait(&mut app, 130)?;
+    click(&mut app.server.registry, Btn::Open(Panel::Theater));
+    wait(&mut app, 200)?;
+    let mirrors = |app: &App| ui::shell::dressing::mirrors(&app.server.registry.desktop).len();
+    assert_eq!(mirrors(&app), 1);
+    look(&app, "own-card")?;
+    let there = app
+        .server
+        .registry
+        .desktop
+        .shell
+        .dressing
+        .closet
+        .avatars
+        .len();
+    click(&mut app.server.registry, Btn::Dress(Act::Avatar(there - 1)));
+    click(&mut app.server.registry, Btn::Open(Panel::Dressing));
+    wait(&mut app, 700)?;
+    assert_eq!(mirrors(&app), 1);
+    assert!(ui::shell::dressing::subject(&app.server.registry.desktop).is_some());
+    look(&app, "dressing-room")?;
+    let pictures = std::fs::read_dir(dir.join("pictures"))?.count();
+    assert!(pictures >= there, "{pictures} pictures of {there} avatars");
+    if std::env::var_os("VERON_AVATARS").is_some() {
+        click(&mut app.server.registry, Btn::Dress(Act::Item(1)));
+        click(&mut app.server.registry, Btn::Dress(Act::Expression(0)));
+        for i in 0..90 {
+            let now = app.server.registry.desktop.now + i as f32 / 90.;
+            let dressing = &mut app.server.registry.desktop.shell.dressing;
+            dressing.stick(now, [0., 1.]);
+        }
+        wait(&mut app, 200)?;
+        look(&app, "dressing-room-dressed")?
+    }
+    Ok(())
+}
+/// A folder that is gone after the test.
+fn pictures() -> impl std::ops::Deref<Target = std::path::PathBuf> {
+    let dir = std::env::temp_dir().join(format!("veron-pictures-{}", std::process::id()));
+    scopeguard::guard(dir, |dir| {
+        let _ = std::fs::remove_dir_all(dir);
+    })
+}
+/// Have them be seen, wearing the last of the avatars in VERON_AVATARS if
+/// that is set. Pictures of them go into `pictures`.
+fn dress(app: &mut App, pictures: &std::path::Path) -> Result<()> {
+    use ui::shell::{Btn, click, dressing::Act};
+    let shell = &mut app.server.registry.desktop.shell;
+    shell.gpu = Some(app.backend.gpu.clone());
+    shell.dressing.album.dir = Some(pictures.into());
+    let Some(avatars) = std::env::var_os("VERON_AVATARS") else {
+        return Ok(());
+    };
+    let worn = std::env::temp_dir().join(format!("veron-worn-{}.json", std::process::id()));
+    let worn = scopeguard::guard(worn, |at| {
+        let _ = std::fs::remove_file(at);
+    });
+    shell.dressing.closet.load(worn.clone(), avatars.into());
+    let start = Instant::now();
+    while shell.dressing.closet.avatars.len() < 2 {
+        anyhow::ensure!(start.elapsed() < Duration::from_secs(20), "no avatars");
+        std::thread::sleep(Duration::from_millis(10));
+        shell.dressing.closet.update()
+    }
+    let last = shell.dressing.closet.avatars.len() - 1;
+    click(&mut app.server.registry, Btn::Dress(Act::Avatar(last)));
     Ok(())
 }
 /// Run until the first window has risen into place and its chrome has
@@ -2768,6 +2876,10 @@ fn two_verons_watch_together() -> Result<()> {
         .link
         .settings
         .password = "paws".into();
+    let pictures = pictures();
+    for app in &mut apps {
+        dress(app, &pictures)?
+    }
     // Both talk, and what they hear is kept.
     let says = std::sync::Arc::new(crate::lobby::voice::speech());
     for app in &mut apps {
@@ -2775,11 +2887,13 @@ fn two_verons_watch_together() -> Result<()> {
         link.stage.says = says.clone();
         link.settings.captions = std::env::var_os("VERON_SPEECH_SAMPLE").is_some()
     }
+    // How the guest holds their left stick.
+    let push = std::cell::Cell::new([0.; 2]);
     let mut run = |apps: &mut [App; 2], what: &str, done: &dyn Fn(&[App; 2]) -> bool| {
         let start = Instant::now();
         while !done(apps) {
             anyhow::ensure!(start.elapsed() < Duration::from_secs(40), "never {what}");
-            for (app, time) in apps.iter_mut().zip(&mut times) {
+            for (i, (app, time)) in apps.iter_mut().zip(&mut times).enumerate() {
                 // Their hands, held up a little before them.
                 let head = eye([0.1, 1.2, 0.2], 0.3, 0.);
                 let hand = |x| Some(Pose(head).translate_local(x, -0.3, -0.35));
@@ -2787,6 +2901,7 @@ fn two_verons_watch_together() -> Result<()> {
                 let sample = input::Sample {
                     poses: hands,
                     hands,
+                    sticks: [if i == 1 { push.get() } else { [0.; 2] }, [0.; 2]],
                     ..Default::default()
                 };
                 *time += 16;
@@ -2839,14 +2954,11 @@ fn two_verons_watch_together() -> Result<()> {
             .iter()
             .all(|p| p[..3].iter().all(|v| *v < 12)))
     }
-    // The host, in theater, opens its menu from the button.
+    // The host, in theater, opens its menu.
     theater::show(&mut apps[0].server.registry, film);
     run(&mut apps, "rested", &rest(1500))?;
     apps[0].server.registry.desktop.shell.theater.menu = true;
     press(&mut apps[0], Btn::Open(Panel::Theater));
-    run(&mut apps, "rested", &rest(800))?;
-    look(&apps, 0, "lobby-button", panel)?;
-    press(&mut apps[0], Btn::Lobby(Act::Card));
     run(&mut apps, "rested", &rest(800))?;
     look(&apps, 0, "lobby-menu", panel)?;
     press(&mut apps[0], Btn::Lobby(Act::Host));
@@ -2946,6 +3058,22 @@ fn two_verons_watch_together() -> Result<()> {
     look(&apps, 1, "lobby-deck", [0., 0., 1.2])?;
     look(&apps, 1, "lobby-deck-beside", [1.2, -0.2, 1.])?;
     look(&apps, 1, "lobby-deck-other-side", [-1.2, -0.2, 1.])?;
+    // The guest gets up, walks to where the host can see them, and sits down
+    // again.
+    push.set([-0.5, -1.]);
+    run(&mut apps, "up", &rest(900))?;
+    push.set([0.; 2]);
+    run(&mut apps, "rested", &rest(700))?;
+    assert!(shell(&apps[1]).theater.stood());
+    assert!(shell(&apps[0]).lobby.link.others[0].body.stands);
+    look(&apps, 0, "lobby-stood", [-0.6, -0.2, 1.2])?;
+    look(&apps, 0, "lobby-stood-beside", [0.6, -0.2, 1.2])?;
+    look(&apps, 1, "lobby-walked", [0., 0., 1.2])?;
+    let seat = shell(&apps[1]).theater.seat();
+    press(&mut apps[1], Btn::Seat(seat));
+    run(&mut apps, "sat", &|a| {
+        !shell(&a[0]).lobby.link.others[0].body.stands
+    })?;
     // The host takes the film off the screen: both stay, the guest before a
     // black one, and it goes back on.
     assert!(!black(&mut apps[1])?, "there is no film");
@@ -3028,6 +3156,8 @@ fn a_browser_watches_along() -> Result<()> {
     link.stage.says = std::sync::Arc::new(lobby::voice::speech());
     let captions = std::env::var_os("VERON_SPEECH_SAMPLE").is_some();
     link.settings.captions = captions;
+    let pictures = pictures();
+    dress(&mut app, &pictures)?;
     theater::show(&mut app.server.registry, film);
     click(&mut app.server.registry, Btn::Lobby(Act::Host));
     let mut step = |app: &mut App| {
@@ -3082,7 +3212,7 @@ fn a_browser_watches_along() -> Result<()> {
             said |= people.iter().any(|p| p.said().split(' ').count() > 5);
         }
         // It has seen everything by now.
-        if came.is_some_and(|v| v.elapsed() > Duration::from_secs(28)) && link.status != Status::Off
+        if came.is_some_and(|v| v.elapsed() > Duration::from_secs(36)) && link.status != Status::Off
         {
             assert!(link.others.iter().any(|o| o.body.head.is_some()));
             click(&mut app.server.registry, Btn::Lobby(Act::Leave))

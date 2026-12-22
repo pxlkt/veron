@@ -20,17 +20,12 @@ export class Facing {
   /** Where the world stands to face `head`, or null when the head gives no
    *  bearing. */
   static toward(head: Matrix): Facing | null {
-    const h = Pose(head);
-    const forward = h.axis(2).map((v) => -v) as Point;
-    const up = h.axis(1);
-    const pitch = Math.asin(clamp(forward[1], -1, 1));
-    const [s, c] = [Math.sin(pitch), Math.cos(pitch)];
-    const [x, z] = [forward[0] * c - up[0] * s, forward[2] * c - up[2] * s];
-    if (Math.hypot(x, z) < 0.1) return null;
-    const azimuth = Math.atan2(x, -z);
+    const way = gaze(head);
+    if (!way) return null;
+    const [azimuth, pitch] = way;
     const t = clamp((pitch - LEAN[0]) / (LEAN[1] - LEAN[0]), 0, 1);
     const tilt = (pitch - HOME_RISE) * t * t * (3 - 2 * t);
-    return new Facing(h.origin(), azimuth, { azimuth, tilt });
+    return new Facing(Pose(head).origin(), azimuth, { azimuth, tilt });
   }
   /** The world's frame when it stands like this. */
   frame(): Matrix {
@@ -47,6 +42,17 @@ export class Facing {
   }
 }
 const LEAN: Pair = [0.2, 0.4];
+/** The bearing of a head's gaze and how far up it looks, or null when it gives
+ *  no bearing. */
+export function gaze(head: Matrix): Pair | null {
+  const h = Pose(head);
+  const forward = h.axis(2).map((v) => -v) as Point;
+  const up = h.axis(1);
+  const pitch = Math.asin(clamp(forward[1], -1, 1));
+  const [s, c] = [Math.sin(pitch), Math.cos(pitch)];
+  const [x, z] = [forward[0] * c - up[0] * s, forward[2] * c - up[2] * s];
+  return Math.hypot(x, z) < 0.1 ? null : [Math.atan2(x, -z), pitch];
+}
 export class Layout {
   private sizes = new Map<number, Pair>();
   center: Point = CENTER;

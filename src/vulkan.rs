@@ -1,3 +1,4 @@
+mod figure;
 mod raster;
 use crate::{geom::SCALE, registry::Layer, vr::Session};
 use anyhow::{Context, Result};
@@ -5,6 +6,7 @@ use ash::{
     Device, Entry, Instance,
     vk::{self, Handle},
 };
+pub use figure::{Figure, Shape, Skin, Wear, Worn};
 pub use raster::{
     Draw, Fill, Geometry, Mesh, Picture, Raster, Sheet, Sky, Vertex, Viewport, WorldDraw,
 };
@@ -400,6 +402,8 @@ struct Kind<'a> {
     opaque: bool,
     usage: Usage,
     samples: vk::SampleCountFlags,
+    /// Smaller and smaller sizes of it.
+    levels: u32,
     dma: Option<&'a Dmabuf>,
 }
 impl Kind<'_> {
@@ -408,6 +412,7 @@ impl Kind<'_> {
             opaque: false,
             usage,
             samples: vk::SampleCountFlags::TYPE_1,
+            levels: 1,
             dma: None,
         }
     }
@@ -428,6 +433,7 @@ impl Image {
             opaque,
             usage,
             samples,
+            levels,
             dma,
         } = kind;
         let d = &g.device;
@@ -448,7 +454,7 @@ impl Image {
                 height: size[1],
                 depth: 1,
             })
-            .mip_levels(1)
+            .mip_levels(levels)
             .array_layers(1)
             .samples(samples)
             .usage(usage);
@@ -508,7 +514,7 @@ impl Image {
                     .view_type(vk::ImageViewType::TYPE_2D)
                     .format(format)
                     .components(components)
-                    .subresource_range(range().aspect_mask(if depth {
+                    .subresource_range(range().level_count(levels).aspect_mask(if depth {
                         vk::ImageAspectFlags::DEPTH
                     } else {
                         vk::ImageAspectFlags::COLOR

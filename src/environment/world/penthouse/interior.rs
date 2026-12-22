@@ -40,6 +40,7 @@ pub(in crate::environment::world) fn living() -> Plan {
     Plan {
         outline: rect(-2.5, 7.5, 4.5, 3.5),
         stage: rect(-6.68, BAY, 0.27, 2.1),
+        floors: vec![[0., FLOOR]],
         home: 1,
         seats: (0..3)
             .map(|i| {
@@ -48,6 +49,12 @@ pub(in crate::environment::world) fn living() -> Plan {
                     row: 'A',
                     number: i + 1,
                     eye: [SOFA - FORWARD, 0.21, z],
+                    rest: Rest {
+                        cushion: 0.7,
+                        hips: 0.05,
+                        feet: 1.17,
+                        lying: false,
+                    },
                     shape: rect(SOFA - 0.17, z, 0.53, 0.465),
                 }
             })
@@ -58,6 +65,7 @@ pub(in crate::environment::world) fn bedroom() -> Plan {
     Plan {
         outline: rect(BED, 7.5, 2.5, 3.5),
         stage: rect(BED, canopy().center[2], canopy().half[0], 0.18),
+        floors: vec![[0., FLOOR]],
         home: 1,
         seats: (0..3)
             .map(|i| {
@@ -66,6 +74,12 @@ pub(in crate::environment::world) fn bedroom() -> Plan {
                     row: 'A',
                     number: i + 1,
                     eye: [x, EYE[1], EYE[2]],
+                    rest: Rest {
+                        cushion: 0.36,
+                        hips: 0.45,
+                        feet: 0.36,
+                        lying: true,
+                    },
                     shape: rect(x, PILLOW, 0.35, 0.37),
                 }
             })

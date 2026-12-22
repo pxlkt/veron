@@ -1,9 +1,16 @@
 //! Who is who in a lobby. Everyone has their name over their head, which
 //! fills with the color of voices while they speak, and what they say over
-//! that, if the lobby writes it down. Until there are avatars to choose from,
-//! everyone's picture is a grey Tworpian.
+//! that, if the lobby writes it down.
 use super::*;
-use crate::lobby::{avatar::EYES, wire::Body};
+use crate::{
+    avatar::{
+        Fetch, Look,
+        dressed::{Dressing, Which},
+        figure::{Now, Stance},
+    },
+    lobby::wire::Body,
+    vulkan::Gpu,
+};
 use std::sync::Arc;
 
 /// The name's pill and the picture in it, in mockup pixels, and room round it
@@ -27,9 +34,11 @@ const BESIDE: [f32; 2] = [15., 9.];
 /// They stay this long once they are complete, and longer for each letter.
 const STAY: f32 = 3.;
 const READ: f32 = 0.05;
-/// A tag is this far over the middle of the head, in meters. From `NEAR` it is as large as
+/// A tag is this far over the top of the head, in meters, and the top this far
+/// over the eyes of whoever is not there to be measured. From `NEAR` it is as large as
 /// it is made. Further away it is larger, though it does not look it.
-const OVER: f32 = 0.22;
+const OVER: f32 = 0.06;
+const TOP: f32 = 0.16;
 const NEAR: f32 = 1.3;
 const SIZES: std::ops::RangeInclusive<f32> = 0.7..=7.;
 const COMES: f32 = 0.4;
@@ -44,6 +53,9 @@ pub struct Person {
     pub id: u16,
     /// On its way to where they are.
     pub body: Body,
+    /// Their avatar, and the expression they have.
+    pub dressing: Dressing,
+    expression: Option<String>,
     name: String,
     /// How wide that is.
     wide: f32,
@@ -60,6 +72,8 @@ impl Person {
         Self {
             id,
             body,
+            dressing: Dressing::default(),
+            expression: None,
             name: String::new(),
             wide: 0.,
             muted: false,
@@ -71,8 +85,9 @@ impl Person {
             until: 0.,
         }
     }
-    /// They are here now, and speak this loud if they do.
-    pub fn update(&mut self, now: f32, since: f32, body: Body, level: Option<f32>) {
+    /// They are here now, sitting or standing like this, and speak this loud
+    /// if they do.
+    pub fn update(&mut self, now: f32, since: f32, body: Body, stance: Stance, level: Option<f32>) {
         let k = 1. - (-since * EASE).exp();
         let toward = |from: Option<Matrix>, to: Option<Matrix>| match (from, to) {
             (Some(from), Some(to)) => Some(Pose(Pose(from).blend(to, k)).squared()),
@@ -81,6 +96,13 @@ impl Person {
         self.body = Body {
             head: toward(self.body.head, body.head),
             hands: [0, 1].map(|i| toward(self.body.hands[i], body.hands[i])),
+            curls: [0, 1].map(|i| {
+                std::array::from_fn(|f| {
+                    let (from, to) = (self.body.curls[i][f], body.curls[i][f]);
+                    from + (to - from) * k
+                })
+            }),
+            stands: body.stands,
         };
         let (time, ease) = match level {
             Some(_) => (COMES, Ease::Spring),
@@ -88,6 +110,20 @@ impl Person {
         };
         self.speaks.toggle(now, level.is_some(), time, ease);
         self.level += (level.unwrap_or(0.) - self.level) * (since * FOLLOW).min(1.);
+        if let Some(head) = self.body.head {
+            // A mouth is never one shape for long.
+            let open = self.level.clamp(0., 1.);
+            let [wide, round] = [7.3, 5.1].map(|v: f32| (now * v + v).sin().max(0.) * open * 0.5);
+            let now = Now {
+                head,
+                hands: self.body.hands,
+                curls: self.body.curls,
+                stance,
+                mouth: [open, wide, round],
+                expression: self.expression.as_deref(),
+            };
+            self.dressing.step(&now, since)
+        }
         self.shown.toggle(now, now < self.until, QUICK, Ease::Out);
         if self.shown.target() == 0. && self.shown.settled(now) {
             self.words = None;
@@ -100,6 +136,26 @@ impl Person {
             self.name = name.into();
             self.wide = talk::plain(name, NAME, 1000.).1[0] + 3.
         }
+    }
+    /// They look like this.
+    pub fn wear(&mut self, gpu: Option<&Arc<Gpu>>, look: &Look, fetch: impl FnOnce() -> Fetch) {
+        if self.expression != look.expression {
+            self.expression = look.expression.clone()
+        }
+        if !self.dressing.has(look) {
+            self.dressing
+                .wear(gpu, &Which::of(look, fetch), &look.worn, self.id.into())
+        }
+    }
+    /// Where their eyes are, from their seat's. In a small avatar they are
+    /// lower than those of who wears it.
+    pub fn eyes(&self) -> Option<Matrix> {
+        let head = self.body.head?;
+        Some(self.dressing.figure().map_or(head, |f| f.eyes()))
+    }
+    /// The top of their head, over their eyes.
+    fn top(&self) -> f32 {
+        self.dressing.figure().map_or(TOP, |f| f.rig.top)
     }
     #[cfg(test)]
     pub fn said(&self) -> &str {
@@ -131,11 +187,16 @@ impl Person {
         }
     }
 }
-/// The placeholder: a grey Tworpian from the shoulders up, in a circle.
-pub fn face(c: &mut Canvas, [x, y]: [f32; 2], size: f32) {
+/// Someone's picture in a circle. The placeholder is a grey Tworpian from the
+/// shoulders up.
+pub fn face(c: &mut Canvas, [x, y]: [f32; 2], size: f32, picture: Option<&str>) {
     let at = |a: f32, b: f32| [x + a * size, y + b * size];
     let grey = |v: f64| [v, v, v, 1.];
-    c.fill([x, y, size, size], size / 2., grey(0.24));
+    let r = [x, y, size, size];
+    c.fill(r, size / 2., grey(0.24));
+    if picture.is_some_and(|path| c.art(r, size / 2., path, 1.)) {
+        return;
+    }
     // The body ends with the circle.
     c.solid(
         vec![
@@ -158,7 +219,7 @@ pub fn ring(c: &mut Canvas, [x, y]: [f32; 2], size: f32) {
     let r = [x - 2.5, y - 2.5, size + 5., size + 5.];
     c.outline(r, size / 2. + 2.5, 2., voice::HEARD)
 }
-fn tag(p: &Person, now: f32) -> Canvas {
+fn tag(p: &Person, picture: Option<&str>, now: f32) -> Canvas {
     let k = p.speaks.value(now);
     let full = k.clamp(0., 1.);
     let mark = if p.muted { MUTED } else { 0. };
@@ -181,7 +242,7 @@ fn tag(p: &Person, now: f32) -> Canvas {
         let seen = f64::from((full * 4.).min(1.));
         c.fill([x, y, run, HEIGHT], HEIGHT / 2., [r, g, b, seen])
     }
-    face(&mut c, [x + 4., y + 4.], PICTURE);
+    face(&mut c, [x + 4., y + 4.], PICTURE, picture);
     let over = f64::from(full * full);
     let ink = std::array::from_fn(|i| {
         let [bright, dark] = [[1., 1., 1., 0.94][i], [DARK[0], DARK[1], DARK[2], 1.][i]];
@@ -214,13 +275,12 @@ pub fn draw(d: &Desktop, out: &mut Vec<Spec>) {
         let Some(p) = m.people.iter().find(|p| p.id == id) else {
             continue;
         };
-        let [down, back] = EYES;
-        let middle = Pose(Pose(head).translate_local(0., -down, back)).origin();
+        let middle = Pose(head).origin();
         let away: [f32; 3] = std::array::from_fn(|i| middle[i] - viewer[i]);
         let away = crate::geom::dot(away, away).sqrt();
         let size = (away / NEAR).powf(0.85).clamp(*SIZES.start(), *SIZES.end());
         let mut hang = |c: Canvas, key: String, high: f32, alpha: f32| {
-            let by = OVER + high * UNIT * size;
+            let by = p.top() + OVER + high * UNIT * size;
             let at: [f32; 3] = std::array::from_fn(|i| middle[i] + up[i] * by);
             let pose = Pose(Pose::aimed(at, 0., 0.)).facing(viewer, up);
             let mut spec = c.finish(&key, pose, alpha * there);
@@ -229,7 +289,7 @@ pub fn draw(d: &Desktop, out: &mut Vec<Spec>) {
             spec.order = ZOrder::Raised;
             out.push(spec)
         };
-        let c = tag(p, d.now);
+        let c = tag(p, m.portrait(id), d.now);
         let high = c.size[1];
         hang(c, format!("tag.{id}"), high / 2., 1.);
         let shown = p.shown.value(d.now).clamp(0., 1.);
@@ -261,10 +321,10 @@ mod tests {
         assert!(*w <= WIDEST + 1. && *h < TEXT * talk::PLAIN * (LINES + 0.5));
         assert!(*h > TEXT * talk::PLAIN * 1.5);
         // It goes once there was time to read it.
-        p.update(p.until - 0.1, 0.01, Body::default(), None);
+        p.update(p.until - 0.1, 0.01, Body::default(), Stance::Shown, None);
         assert_eq!(p.shown.target(), 1.);
-        p.update(p.until + 0.1, 0.01, Body::default(), None);
-        p.update(p.until + 1., 0.01, Body::default(), None);
+        p.update(p.until + 0.1, 0.01, Body::default(), Stance::Shown, None);
+        p.update(p.until + 1., 0.01, Body::default(), Stance::Shown, None);
         assert!(p.words.is_none());
         // One word that is too long is cut nowhere, and shows nothing wrong.
         p.say(9., &"é".repeat(900));

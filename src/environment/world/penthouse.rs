@@ -30,6 +30,12 @@ pub(super) fn plan() -> Plan {
                 row: 'A',
                 number: (i + 2) as u8,
                 eye: [x, 0., 0.],
+                rest: Rest {
+                    cushion: 0.48,
+                    hips: 0.4,
+                    feet: 0.48,
+                    lying: true,
+                },
                 shape: [
                     [x - w, -FOOT],
                     [x + w, -FOOT],
@@ -49,6 +55,7 @@ pub(super) fn plan() -> Plan {
         home: 1,
         outline: vec![[-EDGE, RAIL], [EDGE, RAIL], [EDGE, FRONT], [-EDGE, FRONT]],
         stage: vec![[-w, RAIL], [w, RAIL], [w, -4.7], [-w, -4.7]],
+        floors: vec![[0., FLOOR]],
     }
 }
 pub(super) fn build(b: &mut Builder, world: World) {

@@ -46,6 +46,8 @@ enum Step {
     Head(Matrix),
     /// The stick, pushed right or left once.
     Turn(f32),
+    /// The left stick, held right and up this far from here on.
+    Walk([f32; 2]),
     /// The stick, held up or down for this many steps of 20 ms.
     Stick(f32, u32),
     /// An app opens a window, whose ID is the next number.
@@ -416,6 +418,7 @@ fn play(export: &mut Export, name: &str, steps: Vec<Step>) -> Result<Value> {
         }
         opening.join().unwrap()?
     };
+    app.server.registry.desktop.shell.lobby.browser = true;
     let mut looks = vec![];
     for step in &steps {
         let now = app.server.registry.desktop.now;
@@ -449,6 +452,13 @@ fn play(export: &mut Export, name: &str, steps: Vec<Step>) -> Result<Value> {
                 r.desktop.shell.view.latched = false
             }
             Head(head) => app.server.registry.desktop.shell.head = Some(head),
+            Walk([right, up]) => {
+                let sample = Sample {
+                    sticks: [[right, -up], [0.; 2]],
+                    ..Default::default()
+                };
+                theater::legs(&mut app.server.registry.desktop, sample);
+            }
             Stick(y, count) => {
                 for i in 1..=count {
                     let shell = &mut app.server.registry.desktop.shell;
@@ -491,6 +501,7 @@ fn play(export: &mut Export, name: &str, steps: Vec<Step>) -> Result<Value> {
                         name: name.into(),
                         seat,
                         muted: false,
+                        look: Default::default(),
                     })
                     .collect()
             }
@@ -624,7 +635,7 @@ fn cases() -> Vec<(&'static str, Vec<Step>)> {
         activity::Part,
         services::{CallAction, MediaAction},
         share::What,
-        theater::{Scene, Tab, TimeOfDay},
+        theater::{Scene, Side, Tab, TimeOfDay},
     };
     let mut cases = vec![];
     let theater = || {
@@ -633,12 +644,15 @@ fn cases() -> Vec<(&'static str, Vec<Step>)> {
         steps
     };
     // Each room and each of its seats.
-    for (name, world) in [
+    for (i, (name, world)) in [
         ("cinema", World::Cinema),
         ("deck", World::Deck),
         ("living", World::Living),
         ("bedroom", World::Bedroom),
-    ] {
+    ]
+    .into_iter()
+    .enumerate()
+    {
         let mut steps = theater();
         steps.extend([
             Press(Btn::Scene(Scene::Room(world))),
@@ -647,8 +661,18 @@ fn cases() -> Vec<(&'static str, Vec<Step>)> {
             Look(None),
             At(7000),
             Look(Some(name)),
+            Press(Btn::Side(Side::Seats)),
+            At(7001),
+            Look(Some(
+                [
+                    "cinema-seats",
+                    "deck-seats",
+                    "living-seats",
+                    "bedroom-seats",
+                ][i],
+            )),
         ]);
-        let mut time = 7000;
+        let mut time = 7010;
         let seats = world.plan().seats.len();
         for seat in (0..seats).chain([world.plan().home]) {
             steps.extend([
@@ -661,6 +685,7 @@ fn cases() -> Vec<(&'static str, Vec<Step>)> {
             time += 1000
         }
         if world.in_penthouse() {
+            steps.push(Press(Btn::Side(Side::Scenes)));
             for (time_of_day, name) in [
                 (TimeOfDay::Day, "day"),
                 (TimeOfDay::Night, "night"),
@@ -711,14 +736,17 @@ fn cases() -> Vec<(&'static str, Vec<Step>)> {
         let name = (e == Environment::Black).then_some("tiles");
         press(&mut steps, Btn::Scene(Scene::Ambient(e)), name)
     }
-    for b in [Btn::Curve, Btn::Lights, Btn::Glow] {
+    for b in [Btn::Lights, Btn::Glow] {
         press(&mut steps, b, None)
     }
+    press(&mut steps, Btn::Side(Side::Seats), Some("screen"));
+    press(&mut steps, Btn::Curve, None);
     for step in [1, 1, 1, 1, 1, 1, -1, -1, -1, -1, -1, -1, -1, -1, -1] {
         press(&mut steps, Btn::Size(step), None)
     }
     for b in [
         Btn::Curve,
+        Btn::Side(Side::Scenes),
         Btn::Tab(Tab::Rooms),
         Btn::Scene(Scene::Room(World::Deck)),
         Btn::Open(Panel::Theater),
@@ -726,6 +754,47 @@ fn cases() -> Vec<(&'static str, Vec<Step>)> {
         press(&mut steps, b, None)
     }
     cases.push(("switches", steps));
+    // Walking in each room, up its steps and against its walls, and back into
+    // the seat.
+    let mut steps = theater();
+    steps.push(Head(Pose::aimed([0.1, 1.3, 0.2], 0.4, 0.3)));
+    let mut time = 7000;
+    for world in World::ALL {
+        steps.extend([Press(Btn::Scene(Scene::Room(world))), At(time)]);
+        time += 1000;
+        steps.push(At(time));
+        for (push, frames) in [
+            ([0.3, 0.8], 60),
+            ([1., 0.], 90),
+            ([0.05, 0.], 5),
+            ([-0.7, -0.7], 200),
+        ] {
+            steps.push(Walk(push));
+            for _ in 0..frames {
+                time += 20;
+                steps.push(At(time))
+            }
+            steps.push(Look(None))
+        }
+        steps.push(Walk([0.; 2]));
+        if world == World::Cinema {
+            steps.extend([
+                Press(Btn::Side(Side::Seats)),
+                At(time + 20),
+                Look(Some("stood")),
+                Press(Btn::Side(Side::Scenes)),
+            ])
+        }
+        steps.extend([
+            Press(Btn::Seat(world.plan().home)),
+            At(time + 100),
+            Look(None),
+            At(time + 600),
+            Look(None),
+        ]);
+        time += 1000
+    }
+    cases.push(("walks", steps));
     // Turning, being faced, and leaving.
     let (s, c) = 60f32.to_radians().sin_cos();
     let mut steps = theater();
@@ -1077,10 +1146,10 @@ fn cases() -> Vec<(&'static str, Vec<Step>)> {
     let three: &[_] = &[("Pxl", 18), ("Fox", 17), ("Someone with a long name", 3)];
     let mut steps = theater();
     steps.extend([
-        Hover(Some(Btn::Lobby(lobby::Act::Card))),
+        Hover(Some(Btn::Lobby(lobby::Act::Type(lobby::Field::Code)))),
         At(6100),
         At(6300),
-        Look(Some("lobby-button")),
+        Look(Some("lobby-join")),
         Hover(None),
         Lobby(Some(1), three),
         At(6310),
@@ -1125,6 +1194,30 @@ fn cases() -> Vec<(&'static str, Vec<Step>)> {
         Look(None),
     ]);
     cases.push(("lobby", steps));
+    // What we wear.
+    let mut steps = theater();
+    let dress = |act| Press(Btn::Dress(act));
+    steps.extend([
+        Press(Btn::Open(Panel::Dressing)),
+        At(6010),
+        At(6200),
+        Look(None),
+        At(7000),
+        Look(Some("dressing-room")),
+        dress(dressing::Act::Avatar(0)),
+        Hover(Some(Btn::Dress(dressing::Act::Avatar(0)))),
+        At(7010),
+        At(7300),
+        Look(Some("dressing-room-lit")),
+        Hover(None),
+        Press(Btn::Open(Panel::Theater)),
+        At(7310),
+        At(7500),
+        Look(None),
+        At(8500),
+        Look(None),
+    ]);
+    cases.push(("dressing", steps));
     // Windows of the desktop pulled down beside the screen, and back again.
     let mut steps = vec![At(0), Open("chat", "Chat", [1000, 700]), At(16), At(900)];
     steps.extend([

@@ -11,7 +11,8 @@ layout(location=0) in vec2 uv;
 layout(location=0) out vec4 color;
 layout(input_attachment_index=0,binding=1) uniform subpassInputMS drawn;
 // How far green may be above red and blue, or 0 to leave every color alone.
-layout(push_constant) uniform Params { float limit; } p;
+// Then whether what is not covered stays see-through.
+layout(push_constant) uniform Params { float limit; float cut; } p;
 const int SAMPLES=4;
 const vec3 KEY=vec3(0.,1.,0.);
 vec3 guarded(vec3 c){
@@ -34,5 +35,5 @@ void main(){
         // Glass is not quite opaque, and would let a tinge of green through.
         c.rgb+=KEY*real*smoothstep(.05,.1,real);
     }
-    color=vec4(c.rgb,1.);
+    color=vec4(c.rgb,p.cut>.5 ? c.a : 1.);
 }

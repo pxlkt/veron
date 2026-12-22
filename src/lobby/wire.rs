@@ -2,6 +2,7 @@
 //! browser's side of it is web/src/app/lobby.ts. Text messages are JSON.
 //! Binary ones start with their `Kind`.
 use crate::{
+    avatar::{Look, figure::RELAXED},
     environment::{Environment, World},
     geom::{Matrix, Pose},
 };
@@ -12,6 +13,9 @@ pub const PATH: &str = "/lobby";
 pub const ABOUT: &str = "/lobby/about";
 /// How a room sounds is there, by its name and as a WAV file.
 pub const ACOUSTICS: &str = "/lobby/acoustics/";
+/// The files of avatars are there, each by the SHA-256 of what is in it. Those
+/// who wear one put it there, and everyone else gets it.
+pub const AVATAR: &str = "/lobby/avatar/";
 /// The host is always this one of the members.
 pub const HOST: u16 = 0;
 
@@ -37,6 +41,9 @@ pub struct Member {
     /// Their microphone is off.
     #[serde(default)]
     pub muted: bool,
+    /// Their avatar and what they have on.
+    #[serde(default)]
+    pub look: Look,
 }
 /// What someone has said since they last paused. More of it comes as they go
 /// on, and may put right what was there.
@@ -73,6 +80,7 @@ pub enum FromGuest {
     },
     Seat(usize),
     Muted(bool),
+    Look(Look),
 }
 /// The first byte of a binary message.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -141,26 +149,48 @@ pub fn stamp(bytes: &[u8]) -> Option<(u64, &[u8])> {
 }
 /// Where someone's head and hands are, from where their seat's eyes are. A
 /// hand that is not tracked is not there.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Body {
     pub head: Option<Matrix>,
     pub hands: [Option<Matrix>; 2],
+    /// How far each hand's fingers are curled, 0 to 1, from the thumb on.
+    pub curls: [[f32; FINGERS]; 2],
+    /// They have stood up from their seat.
+    pub stands: bool,
+}
+const FINGERS: usize = 5;
+impl Default for Body {
+    fn default() -> Self {
+        Self {
+            head: None,
+            hands: [None; 2],
+            curls: [RELAXED; 2],
+            stands: false,
+        }
+    }
 }
 /// Nobody gets this far from their seat, in meters.
 const FARTHEST: f32 = 50.;
+/// The bit that says they stand, after those of the parts.
+const STANDS: u8 = 1 << 3;
 /// Up, back and where it is: the third axis follows from these.
 const PART: usize = 9 * 4;
 impl Body {
-    /// A byte that says which of head, left and right hand follow, then each.
+    /// A byte that says which of head, left and right hand follow and whether
+    /// they stand, then each, a hand with a byte for each finger.
     pub fn write(&self, out: &mut Vec<u8>) {
         let parts = [self.head, self.hands[0], self.hands[1]];
-        let bits = (0..3).map(|i| (parts[i].is_some() as u8) << i).sum();
-        out.push(bits);
-        for part in parts.into_iter().flatten() {
+        let bits: u8 = (0..3).map(|i| (parts[i].is_some() as u8) << i).sum();
+        out.push(bits | if self.stands { STANDS } else { 0 });
+        for (i, part) in parts.into_iter().enumerate() {
+            let Some(part) = part else { continue };
             for axis in 1..4 {
                 for v in Pose(part).axis(axis) {
                     out.extend(v.to_le_bytes())
                 }
+            }
+            if i > 0 {
+                out.extend(self.curls[i - 1].map(|v| (v * 255.).round() as u8))
             }
         }
     }
@@ -168,20 +198,27 @@ impl Body {
     /// from strangers.
     pub fn read(from: &mut &[u8]) -> Option<Self> {
         let (bits, mut rest) = from.split_first()?;
-        let mut parts = [None; 3];
+        let (mut parts, mut curls) = ([None; 3], [RELAXED; 2]);
         for (i, part) in parts.iter_mut().enumerate() {
             if bits >> i & 1 == 0 {
                 continue;
             }
             let (bytes, after) = rest.split_first_chunk::<PART>()?;
             rest = after;
-            *part = Some(placed(bytes)?)
+            *part = Some(placed(bytes)?);
+            if i > 0 {
+                let (fingers, after) = rest.split_first_chunk::<FINGERS>()?;
+                rest = after;
+                curls[i - 1] = fingers.map(|v| f32::from(v) / 255.)
+            }
         }
         *from = rest;
         let [head, left, right] = parts;
         Some(Self {
             head,
             hands: [left, right],
+            curls,
+            stands: bits & STANDS != 0,
         })
     }
 }
@@ -222,6 +259,8 @@ mod tests {
         let body = Body {
             head: Some(head),
             hands: [None, Some(hand)],
+            curls: [RELAXED, [0., 0.2, 0.4, 0.6, 1.]],
+            stands: true,
         };
         let mut bytes = vec![];
         body.write(&mut bytes);
@@ -232,7 +271,8 @@ mod tests {
             (a.as_flattened().iter().zip(b.as_flattened())).all(|(a, b)| (a - b).abs() < 1e-5)
         };
         assert!(near(read.head.unwrap(), head) && near(read.hands[1].unwrap(), hand));
-        assert_eq!(read.hands[0], None);
+        assert_eq!((read.hands[0], read.curls), (None, body.curls));
+        assert!(read.stands);
         assert_eq!(Body::read(&mut rest), Some(Body::default()));
         assert!(rest.is_empty() && Body::read(&mut rest).is_none());
         // Cut short, flat, not a number, or a world away.

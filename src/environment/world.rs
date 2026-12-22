@@ -2,6 +2,7 @@
 //! snap turns and Face me carry it round and lean it. Its static geometry is
 //! built once on the compositor, shared by both eyes and by screenshot
 //! cameras.
+use crate::avatar::figure::Rest;
 use crate::vulkan::{Geometry, Gpu, Vertex};
 use anyhow::Result;
 use std::{
@@ -119,9 +120,36 @@ pub struct Plan {
     pub outline: Vec<[f32; 2]>,
     /// What stands under the screen.
     pub stage: Vec<[f32; 2]>,
+    /// The floor from the front back: how high it is from each z on.
+    pub floors: Vec<[f32; 2]>,
     pub seats: Vec<Seat>,
     /// The seat the world is built round, which is taken at first.
     pub home: usize,
+}
+/// Whoever walks stays this far from the walls and what stands under the
+/// screen.
+const CLEAR: f32 = 0.25;
+impl Plan {
+    /// How high the floor is here. Before the first of it, it goes on.
+    pub fn floor(&self, [_, z]: [f32; 2]) -> f32 {
+        let here = self.floors.iter().rev().find(|f| f[0] <= z);
+        here.unwrap_or(&self.floors[0])[1]
+    }
+    /// Whether someone can stand here.
+    pub fn open(&self, [x, z]: [f32; 2]) -> bool {
+        [[CLEAR, 0.], [-CLEAR, 0.], [0., CLEAR], [0., -CLEAR]]
+            .map(|[a, b]| [x + a, z + b])
+            .iter()
+            .all(|&p| within(&self.outline, p) && !within(&self.stage, p))
+    }
+}
+/// Whether a closed line goes round a point.
+fn within(line: &[[f32; 2]], [x, z]: [f32; 2]) -> bool {
+    let next = line.iter().cycle().skip(1);
+    let crossed = |([ax, az], [bx, bz]): (&[f32; 2], &[f32; 2])| {
+        (*az > z) != (*bz > z) && x < ax + (z - az) / (bz - az) * (bx - ax)
+    };
+    line.iter().zip(next).filter(|&v| crossed(v)).count() % 2 == 1
 }
 pub struct Seat {
     pub row: char,
@@ -130,6 +158,8 @@ pub struct Seat {
     pub number: u8,
     /// Where the eyes of someone in it are.
     pub eye: Point,
+    /// What holds the rest of them.
+    pub rest: Rest,
     /// The chair from above, in x and z.
     pub shape: Vec<[f32; 2]>,
 }

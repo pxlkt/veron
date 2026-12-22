@@ -1,5 +1,7 @@
 //! src/lobby/wire.rs: what a lobby's host and guests say to each other.
 //! Text messages are JSON. Binary ones start with their kind.
+import { type Curls, RELAXED } from "../avatar/figure.ts";
+import type { Look } from "../avatar/mod.ts";
 import { type Matrix, type Point, Pose, cross } from "../ui/geom.ts";
 import type { Caption, Member } from "../ui/shell/lobby.ts";
 import type { Body } from "../ui/shell/tags.ts";
@@ -10,6 +12,8 @@ export const PATH = "/lobby";
 export const ABOUT = "/lobby/about";
 /** How a room sounds is there, by its name and as a WAV file. */
 export const ACOUSTICS = "/lobby/acoustics/";
+/** The files of avatars are there, each by the SHA-256 of what is in it. */
+export const AVATAR = "/lobby/avatar/";
 
 export interface About {
   host: string;
@@ -23,7 +27,8 @@ export type ToGuest =
 export type FromGuest =
   | { join: { name: string; password: string } }
   | { seat: number }
-  | { muted: boolean };
+  | { muted: boolean }
+  | { look: Look };
 
 const [CONFIG, PICTURE, SOUND, BODIES, VOICE] = [1, 2, 3, 4, 5];
 export type Media =
@@ -37,6 +42,10 @@ export type Media =
   | { voice: Uint8Array<ArrayBuffer>; id: number };
 /** Up, back and where it is, in singles: the third axis follows. */
 const PART = 9 * 4;
+/** A hand has a byte for each finger after that. */
+const FINGERS = 5;
+/** The bit that says they stand, after those of the parts. */
+const STANDS = 1 << 3;
 
 export function read(message: ArrayBuffer): Media | null {
   const view = new DataView(message);
@@ -64,30 +73,37 @@ function bodies(view: DataView): Map<number, Body> {
     const id = view.getUint16(at, true);
     const bits = view.getUint8(at + 2);
     at += 3;
+    const curls: Curls = [RELAXED, RELAXED];
     const [head, left, right] = [0, 1, 2].map((i) => {
       if (!((bits >> i) & 1)) return null;
       const v = Array.from({ length: 9 }, (_, k) => view.getFloat32(at + k * 4, true));
       at += PART;
+      if (i > 0) {
+        curls[i - 1] = Array.from({ length: FINGERS }, (_, k) => view.getUint8(at + k) / 255);
+        at += FINGERS;
+      }
       const [up, back, origin] = [v.slice(0, 3), v.slice(3, 6), v.slice(6)] as [Point, Point, Point];
       const out = cross(up, back);
       return [0, 1, 2].map((k) => [out[k], up[k], back[k], origin[k]]) as Matrix;
     });
-    all.set(id, { head: head!, hands: [left!, right!] });
+    all.set(id, { head: head!, hands: [left!, right!], curls, stands: !!(bits & STANDS) });
   }
   return all;
 }
-export function body({ head, hands }: Body): Uint8Array<ArrayBuffer> {
+export function body({ head, hands, curls, stands }: Body): Uint8Array<ArrayBuffer> {
   const parts = [head, ...hands];
-  const there = parts.filter((p) => p !== null);
-  const view = new DataView(new ArrayBuffer(2 + there.length * PART));
+  const sizes = parts.map((p, i) => (p ? PART + (i > 0 ? FINGERS : 0) : 0));
+  const view = new DataView(new ArrayBuffer(2 + sizes.reduce((a, b) => a + b, 0)));
   view.setUint8(0, BODIES!);
-  view.setUint8(1, parts.reduce((bits, p, i) => bits | (p ? 1 << i : 0), 0));
+  view.setUint8(1, parts.reduce((bits, p, i) => bits | (p ? 1 << i : 0), stands ? STANDS : 0));
   let at = 2;
-  for (const part of there) {
+  for (const [i, part] of parts.entries()) {
+    if (!part) continue;
     for (const v of [1, 2, 3].flatMap((axis) => Pose(part).axis(axis))) {
       view.setFloat32(at, v, true);
       at += 4;
     }
+    for (const v of i > 0 ? curls[i - 1]! : []) view.setUint8(at++, Math.round(v * 255));
   }
   return new Uint8Array(view.buffer);
 }

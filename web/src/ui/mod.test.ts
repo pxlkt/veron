@@ -64,6 +64,7 @@ test("a hand takes a film to theater, moves seat and leaves", () => {
   step({ taskbar: true });
   step({}, 1);
   expect(r.desktop.frame.map((v) => v.key)).toEqual(["now.screen", "theater"]);
+  press({ Side: "Seats" });
   press({ Seat: 3 });
   expect(s.theater.world(r.desktop.now, r.desktop.layout.stands())!.blink).toBeGreaterThan(0);
   step({}, 1);

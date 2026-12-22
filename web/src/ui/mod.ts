@@ -9,6 +9,7 @@ import { type Registry, placement } from "./registry.ts";
 import type { Context, Item } from "./shell/canvas.ts";
 import * as shell from "./shell/mod.ts";
 import type { Cue } from "./shell/services.ts";
+import * as theater from "./shell/theater.ts";
 
 export class Desktop {
   /** Seconds on the frame clock. Every animation reads this. */
@@ -104,6 +105,8 @@ export interface Sample {
   /** Right and up, and the hand whose stick that is. */
   scroll: Pair;
   stick: number | null;
+  /** Both of them. */
+  sticks: [Pair, Pair];
   /** X, which calls the taskbar, and Y, which held brings the world round. */
   taskbar: boolean;
   face: boolean;
@@ -113,6 +116,7 @@ export const IDLE: Sample = {
   clicks: [false, false],
   scroll: [0, 0],
   stick: null,
+  sticks: [[0, 0], [0, 0]],
   taskbar: false,
   face: false,
 };
@@ -127,8 +131,9 @@ export class Router {
     return this.left ? 0 : 1;
   }
   /** Take in the hands, on the frame as it was last drawn. */
-  deliver(r: Registry, s: Sample): void {
+  deliver(r: Registry, sample: Sample): void {
     const d = r.desktop;
+    const s = theater.legs(d, sample);
     const h = d.highlights;
     [h.hover, h.held] = [null, null];
     h.near = [];

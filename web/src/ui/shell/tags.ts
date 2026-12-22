@@ -1,6 +1,9 @@
 //! src/ui/shell/tags.rs: who is who in a lobby. Everyone has their name over
 //! their head, which fills with the color of voices while they speak, and what
 //! they say over that, if the lobby writes it down.
+import { Dressing } from "../../avatar/dressed.ts";
+import type { Curls, Stance } from "../../avatar/figure.ts";
+import type { Fetch, Look } from "../../avatar/mod.ts";
 import { QUICK, Tween } from "../anim.ts";
 import { type Matrix, type Pair, type Point, Pose, aimed, clamp, dot } from "../geom.ts";
 import type { Desktop, Spec } from "../mod.ts";
@@ -31,12 +34,12 @@ const BESIDE: Pair = [15, 9];
 /** They stay this long once they are complete, and longer for each letter. */
 const STAY = 3;
 const READ = 0.05;
-/** The middle of the head is this far below and behind the eyes. */
-export const EYES = [0.02, 0.09] as const;
-/** A tag is this far over the middle of the head, in meters. From `NEAR` it is
- *  as large as it is made. Further away it is larger, though it does not look
+/** A tag is this far over the top of the head, in meters, and the top this far
+ *  over the eyes of whoever is not there to be measured. From `NEAR` it is as
+ *  large as it is made. Further away it is larger, though it does not look
  *  it. */
-const OVER = 0.22;
+const OVER = 0.06;
+const TOP = 0.16;
 const NEAR = 1.3;
 const SIZES: Pair = [0.7, 7];
 const COMES = 0.4;
@@ -51,6 +54,10 @@ const FOLLOW = 20;
 export interface Body {
   head: Matrix | null;
   hands: [Matrix | null, Matrix | null];
+  /** How far each hand's fingers are curled, 0 to 1, from the thumb on. */
+  curls: Curls;
+  /** They have stood up from their seat. */
+  stands: boolean;
 }
 /** Someone else, as they are seen. */
 export class Person {
@@ -64,23 +71,56 @@ export class Person {
   words: [talk.Page, Pair] | null = null;
   shown = Tween.at();
   private until = 0;
+  /** Their avatar, and the expression they have. */
+  dressing = new Dressing();
+  private expression: string | null = null;
   constructor(
     readonly id: number,
     /** On its way to where they are. */
     public body: Body,
   ) {}
-  /** They are here now, and speak this loud if they do. */
-  update(now: number, since: number, body: Body, level: number | null): void {
+  /** They look like this. */
+  wear(look: Look, fetch: Fetch): void {
+    this.expression = look.expression;
+    if (!this.dressing.has(look)) this.dressing.copy(look, fetch, this.id);
+  }
+  /** Where their eyes are, from their seat's. In a small avatar they are lower
+   *  than those of who wears it. */
+  eyes(): Matrix | null {
+    return this.body.head && (this.dressing.figure()?.eyes() ?? this.body.head);
+  }
+  /** The top of their head, over their eyes. */
+  top(): number {
+    return this.dressing.figure()?.rig.top ?? TOP;
+  }
+  /** They are here now, sitting or standing like this, and speak this loud if
+   *  they do. */
+  update(now: number, since: number, body: Body, stance: Stance, level: number | null): void {
     const k = 1 - Math.exp(-since * EASE);
     const toward = (from: Matrix | null, to: Matrix | null) =>
       from && to ? Pose(Pose(from).blend(to, k)).squared() : to;
     this.body = {
       head: toward(this.body.head, body.head),
       hands: [toward(this.body.hands[0], body.hands[0]), toward(this.body.hands[1], body.hands[1])],
+      curls: [0, 1].map((i) =>
+        body.curls[i]!.map((to, f) => {
+          const from = this.body.curls[i]![f]!;
+          return from + (to - from) * k;
+        }),
+      ) as Curls,
+      stands: body.stands,
     };
     if (level !== null) this.speaks.set(now, 1, COMES, "Spring");
     else this.speaks.set(now, 0, GOES, "Out");
     this.level += ((level ?? 0) - this.level) * Math.min(since * FOLLOW, 1);
+    if (this.body.head) {
+      // A mouth is never one shape for long.
+      const open = clamp(this.level, 0, 1);
+      const [wide, round] = [7.3, 5.1].map((v) => Math.max(Math.sin(now * v + v), 0) * open * 0.5);
+      const { head, hands, curls } = this.body;
+      const { expression } = this;
+      this.dressing.step({ head, hands, curls, stance, mouth: [open, wide!, round!], expression }, since);
+    }
     this.shown.toggle(now, now < this.until, QUICK, "Out");
     if (this.shown.target() === 0 && this.shown.settled(now)) [this.words, this.said] = [null, ""];
   }
@@ -113,11 +153,13 @@ export class Person {
     }
   }
 }
-/** The placeholder: a grey Tworpian from the shoulders up, in a circle. */
-export function face(c: Canvas, [x, y]: Pair, size: number): void {
+/** Someone's picture in a circle. The placeholder is a grey Tworpian from the
+ *  shoulders up. */
+export function face(c: Canvas, [x, y]: Pair, size: number, picture?: string): void {
   const at = (a: number, b: number): Pair => [x + a * size, y + b * size];
   const grey = (v: number): Color => [v, v, v, 1];
   c.fill([x, y, size, size], size / 2, grey(0.24));
+  if (picture && c.art([x, y, size, size], size / 2, picture, 1)) return;
   // The body ends with the circle.
   c.solid(
     [
@@ -136,7 +178,7 @@ export function face(c: Canvas, [x, y]: Pair, size: number): void {
 export function ring(c: Canvas, [x, y]: Pair, size: number): void {
   c.outline([x - 2.5, y - 2.5, size + 5, size + 5], size / 2 + 2.5, 2, HEARD);
 }
-function tag(p: Person, now: number): Canvas {
+function tag(p: Person, picture: string | undefined, now: number): Canvas {
   const k = p.speaks.value(now);
   const full = clamp(k, 0, 1);
   const mark = p.muted ? MUTED : 0;
@@ -156,7 +198,7 @@ function tag(p: Person, now: number): Canvas {
     const run = HEIGHT + (wide - HEIGHT) * full;
     c.fill([x, y, run, HEIGHT], HEIGHT / 2, [r, g, b, Math.min(full * 4, 1)]);
   }
-  face(c, [x + 4, y + 4], PICTURE);
+  face(c, [x + 4, y + 4], PICTURE, picture);
   const over = full * full;
   const dark: Color = [...DARK, 1];
   const ink = [1, 1, 1, 0.94].map((v, i) => v + (dark[i]! - v) * over) as Color;
@@ -179,18 +221,17 @@ export function draw(d: Desktop, out: Spec[]): void {
   const viewer = Pose(d.shell.head ?? own).origin();
   const there = d.shell.theater.amount(d.now);
   for (const [p, head] of lobby.heads(d)) {
-    const [down, back] = EYES;
-    const middle = Pose(Pose(head).translateLocal(0, -down, back)).origin();
+    const middle = Pose(head).origin();
     const away = middle.map((v, i) => v - viewer[i]!) as Point;
     const size = clamp((Math.sqrt(dot(away, away)) / NEAR) ** 0.85, ...SIZES);
     const hang = (c: Canvas, key: string, high: number, alpha: number) => {
-      const by = OVER + high * UNIT * size;
+      const by = p.top() + OVER + high * UNIT * size;
       const at = middle.map((v, i) => v + up[i]! * by) as Point;
       const pose = Pose(aimed(at, 0, 0)).facing(viewer, up);
       const spec = c.finish(key, pose, alpha * there);
       out.push(Object.assign(spec, { scale: size, solid: false, order: "Raised" }));
     };
-    const c = tag(p, d.now);
+    const c = tag(p, d.shell.lobby.portraits.get(p.id), d.now);
     const high = c.size[1];
     hang(c, `tag.${p.id}`, high / 2, 1);
     const shown = clamp(p.shown.value(d.now), 0, 1);

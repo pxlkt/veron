@@ -1,8 +1,7 @@
 //! What a guest makes of what a lobby's host sends.
 import { expect, test } from "bun:test";
-import shape from "../../../assets/tworpian.json";
+import { RELAXED } from "../avatar/figure.ts";
 import { type Matrix, type Point, Pose, aimed } from "../ui/geom.ts";
-import { pose } from "./avatar.ts";
 import { Due } from "./stream.ts";
 import type { Body } from "../ui/shell/tags.ts";
 import { Gate } from "./voice.ts";
@@ -12,7 +11,7 @@ const near = (a: Point, b: Point) => a.forEach((v, i) => expect(v).toBeCloseTo(b
 test("a body comes back as it was sent", () => {
   const head = aimed([0.1, 1.2, -0.3], 0.7, -0.2);
   const right = aimed([0.3, 0.9, -0.5], -1.1, 0.4);
-  const sent = body({ head, hands: [null, right] });
+  const sent = body({ head, hands: [null, right], curls: [RELAXED, [0, 0.2, 0.4, 0.6, 1]], stands: true });
   // The host puts whose it is before it.
   const relayed = new Uint8Array([4, 7, 1, ...sent.subarray(1), 9, 0, 0]);
   const media = read(relayed.buffer);
@@ -21,21 +20,16 @@ test("a body comes back as it was sent", () => {
   for (const [a, b] of [[them.head, head], [them.hands[1], right]] as [Matrix, Matrix][])
     for (const axis of [0, 1, 2, 3]) near(Pose(a).axis(axis), Pose(b).axis(axis));
   expect(them.hands[0]).toBeNull();
-  expect(media.bodies.get(9)).toEqual({ head: null, hands: [null, null] } as Body);
+  expect(them.curls).toEqual([RELAXED, [0, 0.2, 0.4, 0.6, 1]]);
+  expect(them.stands).toBe(true);
+  const nobody: Body = { head: null, hands: [null, null], curls: [RELAXED, RELAXED], stands: false };
+  expect(media.bodies.get(9)).toEqual(nobody);
 });
 test("a code is found in whatever was pasted", () => {
   const code = "seasonal-deck-organisms-sf";
   for (const text of [code, ` ${code.toUpperCase()}\n`, `https://${code}.trycloudflare.com/?a#b`])
     expect(codeIn(text)).toBe(code);
   for (const text of ["", "two words", "https://example.com/"]) expect(codeIn(text)).toBeNull();
-});
-test("arms reach for the hands", () => {
-  const at: Point = [-0.2, -0.45, -0.15];
-  const parts = pose({ head: aimed([0, 0, 0], 0.4, 0.5), hands: [aimed(at, 0, 0), null] })!;
-  expect(parts.length).toBe(6);
-  near(Pose(parts[3]!).apply([0, -shape.half_arm, 0]), at);
-  near(Pose(parts[2]!).apply([0, -shape.half_arm, 0]), Pose(parts[3]!).origin());
-  expect(pose({ head: null, hands: [null, null] })).toBeNull();
 });
 test("pictures are due a moment after they could be shown", () => {
   const due = new Due();

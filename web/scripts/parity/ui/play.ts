@@ -1,10 +1,13 @@
 //! Plays the steps of src/ui/shell/web.rs in the client.
+import { RELAXED } from "../../../src/avatar/figure.ts";
+import { PLAIN } from "../../../src/avatar/mod.ts";
 import type { Matrix, Pair } from "../../../src/ui/geom.ts";
 import { IDLE, Router, touch } from "../../../src/ui/mod.ts";
 import { Registry } from "../../../src/ui/registry.ts";
 import type { Message } from "../../../src/ui/shell/services.ts";
 import * as shell from "../../../src/ui/shell/mod.ts";
 import * as share from "../../../src/ui/shell/share.ts";
+import * as theater from "../../../src/ui/shell/theater.ts";
 
 type Step =
   | { At: number }
@@ -14,6 +17,7 @@ type Step =
   | "Menu"
   | { Head: Matrix }
   | { Turn: number }
+  | { Walk: Pair }
   | { Stick: Pair }
   | { Open: [string, string, Pair] }
   | { Resize: [number, Pair] }
@@ -71,7 +75,8 @@ export function* play(
     else if ("Turn" in step) {
       shell.shortcuts(new Router(), r, { ...IDLE, scroll: [step.Turn, 0] });
       d.shell.view.latched = false;
-    } else if ("Stick" in step) {
+    } else if ("Walk" in step) theater.legs(d, { ...IDLE, sticks: [step.Walk, [0, 0]] });
+    else if ("Stick" in step) {
       const [y, count] = step.Stick;
       for (let i = 1; i <= count; i++) d.shell.activity.stick(d.now + i * 0.02, y);
     } else if ("Open" in step) r.open(...step.Open);
@@ -83,10 +88,18 @@ export function* play(
     } else if ("Lobby" in step) {
       const [own, members] = step.Lobby;
       d.shell.lobby.own = own;
-      d.shell.lobby.members = members.map(([name, seat], id) => ({ id, name, seat, muted: false }));
+      d.shell.lobby.members = members.map(([name, seat], id) => ({
+        id,
+        name,
+        seat,
+        muted: false,
+        look: PLAIN,
+      }));
     } else if ("Others" in step) {
       const [heads, levels] = step.Others;
-      d.shell.lobby.bodies = new Map(heads.map(([id, head]) => [id, { head, hands: [null, null] }]));
+      d.shell.lobby.bodies = new Map(
+        heads.map(([id, head]) => [id, { head, hands: [null, null], curls: [RELAXED, RELAXED], stands: false }]),
+      );
       d.shell.lobby.levels = new Map(levels);
     } else if ("Say" in step) {
       const [id, text] = step.Say;

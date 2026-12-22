@@ -1,6 +1,4 @@
-//! Veron's WebGL2 / WebXR renderer. Built over three.js with a reachable
-//! light- and fog-free `scene` for future VRM avatars.
-import * as THREE from "three";
+//! Veron's WebGL2 / WebXR renderer.
 import { type Frame, type Matrix, PAGE_VIEW, type Placement, type Renderer, type Surface, type World } from "../contract.ts";
 import {
   eyeFrag,
@@ -21,6 +19,7 @@ import {
   linkProgram,
   queryCaps,
 } from "./gl.ts";
+import { Figures } from "./figures.ts";
 import {
   type Fov,
   BEAM_WIDTH,
@@ -32,13 +31,11 @@ import {
   clipMatrix,
   distToOrigin,
   identityMatrix,
-  setThreeProjection,
   tipMatrix,
   within,
 } from "./math.ts";
 import { type MeshLoader, RoomCache } from "./mesh.ts";
 import { RoomRenderer } from "./room-pass.ts";
-import { everyPart, skin } from "./people.ts";
 import { SurfaceManager } from "./surfaces.ts";
 import {
   type ControllerMesh,
@@ -46,7 +43,6 @@ import {
   type XrEyeView,
   XrSessionManager,
   createControllerMesh,
-  createMesh,
   disposeControllerMesh,
 } from "./xr.ts";
 
@@ -55,11 +51,8 @@ export interface StereoEyeSpec {
   fov: Fov;
 }
 
-/** Extended renderer surface for avatars, parity checks and benchmarking. */
+/** Extended renderer surface for parity checks and benchmarking. */
 export interface VeronRenderer extends Renderer {
-  /** Light- and fog-free three.js scene for VRM avatars. */
-  readonly scene: THREE.Scene;
-  readonly three: THREE.WebGLRenderer;
   readonly gl: WebGL2RenderingContext;
   readonly caps: Caps;
   /** Draws one eye with exact Veron tangents `[l, r, t, b]` into the canvas target. */
@@ -111,10 +104,20 @@ interface ModelUniforms {
 
 interface SortSlot {
   surface: Surface | null;
+  /** A place where the picture of us is. */
+  reflection: { place: Placement; alpha: number } | null;
   isScreen: boolean;
   dist: number;
   order: number;
 }
+
+const emptySlot = (): SortSlot => ({
+  surface: null,
+  reflection: null,
+  isScreen: false,
+  dist: 0,
+  order: 0,
+});
 
 const SHEET_STRIP_VERTS = 66;
 
@@ -134,23 +137,6 @@ export function createRenderer(canvas: HTMLCanvasElement): VeronRenderer {
 
   const caps = queryCaps(gl);
   const reversedZ = caps.clipControl !== null;
-
-  const three = new THREE.WebGLRenderer({
-    canvas,
-    context: gl,
-    antialias: false,
-    depth: false,
-    stencil: false,
-    alpha: false,
-    reversedDepthBuffer: reversedZ,
-  });
-  three.autoClear = false;
-  three.outputColorSpace = THREE.LinearSRGBColorSpace;
-
-  const scene = new THREE.Scene();
-  scene.fog = null;
-  const avatarCamera = new THREE.PerspectiveCamera();
-  avatarCamera.matrixAutoUpdate = false;
 
   const emptyVao = gl.createVertexArray()!;
   const blankTex = createTexture2D(gl, 1, 1, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, gl.NEAREST);
@@ -216,7 +202,7 @@ export function createRenderer(canvas: HTMLCanvasElement): VeronRenderer {
   const backdrop = new BackdropPipeline(gl, emptyVao, caps);
   const surfaces = new SurfaceManager(gl, emptyVao);
   const controllerMesh: ControllerMesh = createControllerMesh(gl);
-  const peopleMeshes = everyPart.map((p) => createMesh(gl, p.vertices, p.indices, skin));
+  const figures = new Figures(gl, caps, configureDepthState);
 
   let pageWidth = Math.max(1, canvas.width || 1280);
   let pageHeight = Math.max(1, canvas.height || 720);
@@ -237,7 +223,7 @@ export function createRenderer(canvas: HTMLCanvasElement): VeronRenderer {
   const pageFov: [number, number, number, number] = [-1, 1, 1, -1];
   const sortSlots: SortSlot[] = [];
   for (let i = 0; i < 64; i++) {
-    sortSlots.push({ surface: null, isScreen: false, dist: 0, order: 0 });
+    sortSlots.push(emptySlot());
   }
   const invColorArr = [gl.COLOR_ATTACHMENT0];
   const invDepthArr = [gl.DEPTH_ATTACHMENT];
@@ -345,21 +331,6 @@ export function createRenderer(canvas: HTMLCanvasElement): VeronRenderer {
     gl.uniform4fv(modelU.clip, scratchClip);
     gl.uniform4fv(modelU.view, scratchView);
     gl.drawElements(gl.TRIANGLES, mesh.indexCount, gl.UNSIGNED_SHORT, 0);
-  }
-
-  function drawAvatars(viewPose: Matrix, fov: Fov): void {
-    if (scene.children.length === 0) return;
-    const camMat = avatarCamera.matrixWorld.elements;
-    camMat[0] = viewPose[0][0]; camMat[4] = viewPose[0][1]; camMat[8] = viewPose[0][2];  camMat[12] = viewPose[0][3];
-    camMat[1] = viewPose[1][0]; camMat[5] = viewPose[1][1]; camMat[9] = viewPose[1][2];  camMat[13] = viewPose[1][3];
-    camMat[2] = viewPose[2][0]; camMat[6] = viewPose[2][1]; camMat[10] = viewPose[2][2]; camMat[14] = viewPose[2][3];
-    camMat[3] = 0;              camMat[7] = 0;              camMat[11] = 0;              camMat[15] = 1;
-    avatarCamera.matrixWorldInverse.copy(avatarCamera.matrixWorld).invert();
-    setThreeProjection(fov, reversedZ, avatarCamera.projectionMatrix.elements);
-    avatarCamera.projectionMatrixInverse.copy(avatarCamera.projectionMatrix).invert();
-    three.resetState();
-    three.render(scene, avatarCamera);
-    configureDepthState();
   }
 
   function drawEye(
@@ -496,18 +467,8 @@ export function createRenderer(canvas: HTMLCanvasElement): VeronRenderer {
       gl.bindVertexArray(null);
     }
 
-    // 4. Everyone else in the lobby, and optional VRM avatars in the three.js
-    // scene (both stand in the room with depth).
-    if (frame.people?.length) {
-      beginModels();
-      for (const parts of frame.people) {
-        for (let i = 0; i < parts.length; i++) {
-          drawModel(peopleMeshes[i]!, viewPose, fov, parts[i]!, sky.shade);
-        }
-      }
-      gl.bindVertexArray(null);
-    }
-    drawAvatars(viewPose, fov);
+    // 4. Everyone else in the lobby, who stands in the room with depth.
+    if (frame.people?.length) figures.draw(frame.people, viewPose, fov, sky.shade);
 
     // 5. Desktop layer over the room: zero 2nd depth clear via depthRange [0.5, 1.0]!
     const hasDesktop =
@@ -525,6 +486,7 @@ export function createRenderer(canvas: HTMLCanvasElement): VeronRenderer {
       if (!screenInRoom && hasDrawScreen) {
         const slot = sortSlots[slotCount++]!;
         slot.surface = null;
+        slot.reflection = null;
         slot.isScreen = true;
         slot.dist = distToOrigin(screen!.place.pose, eyeX, eyeY, eyeZ);
         slot.order = 2;
@@ -533,14 +495,21 @@ export function createRenderer(canvas: HTMLCanvasElement): VeronRenderer {
       for (let i = 0; i < surfList.length; i++) {
         const s = surfList[i]!;
         if (s.alpha <= 0) continue;
-        if (slotCount >= sortSlots.length) {
-          sortSlots.push({ surface: null, isScreen: false, dist: 0, order: 0 });
-        }
-        const slot = sortSlots[slotCount++]!;
+        const slot = (sortSlots[slotCount++] ??= emptySlot());
         slot.surface = s;
+        slot.reflection = null;
         slot.isScreen = false;
         slot.dist = distToOrigin(s.place.pose, eyeX, eyeY, eyeZ);
         slot.order = 6 + s.order;
+      }
+      for (const at of figures.reflection() ? (frame.mirror?.places ?? []) : []) {
+        if (at.alpha <= 0) continue;
+        const slot = (sortSlots[slotCount++] ??= emptySlot());
+        slot.surface = null;
+        slot.reflection = at;
+        slot.isScreen = false;
+        slot.dist = distToOrigin(at.place.pose, eyeX, eyeY, eyeZ);
+        slot.order = 6;
       }
 
       const simpleOverlay = controllerCount === 0 && slotCount <= 1;
@@ -606,6 +575,10 @@ export function createRenderer(canvas: HTMLCanvasElement): VeronRenderer {
                 !simpleOverlay,
               );
             }
+          } else if (slot.reflection) {
+            const { place, alpha } = slot.reflection;
+            const tex = figures.reflection()!;
+            drawSheet(viewPose, fov, place, alpha, 0, STEP * slot.order, tex, !simpleOverlay);
           } else if (slot.surface) {
             const tex = surfaces.textureOf(slot.surface.key);
             if (tex) {
@@ -676,6 +649,9 @@ export function createRenderer(canvas: HTMLCanvasElement): VeronRenderer {
         roomRenderer.prepareFrame(baker, baked, room, frame.sky.shade, forceBackdrop);
       }
     }
+    const { people = [], mirror } = frame;
+    figures.prepare(mirror ? [...people, mirror.person] : people);
+    figures.reflect(mirror);
     backdrop.updateFilm(frame.screen, nowMs, forceBackdrop);
     if (frame.surfaces.length > 0) {
       backdrop.updatePanorama(frame.sky, nowMs, forceBackdrop);
@@ -818,8 +794,6 @@ export function createRenderer(canvas: HTMLCanvasElement): VeronRenderer {
   }
 
   return {
-    scene,
-    three,
     gl,
     caps,
     prepare(world: World): Promise<void> {
@@ -850,6 +824,9 @@ export function createRenderer(canvas: HTMLCanvasElement): VeronRenderer {
       canvas.width = pw;
       canvas.height = ph;
     },
+    photograph(person, view, size) {
+      return figures.photograph(person, view, size);
+    },
     async present(session: XRSession | null): Promise<void> {
       await xr.setSession(session);
     },
@@ -870,7 +847,7 @@ export function createRenderer(canvas: HTMLCanvasElement): VeronRenderer {
       backdrop.dispose();
       surfaces.dispose();
       disposeControllerMesh(gl, controllerMesh);
-      for (const mesh of peopleMeshes) disposeControllerMesh(gl, mesh);
+      figures.dispose();
       if (pageTarget) disposeEyeTarget(gl, pageTarget);
       if (stereoTarget) disposeEyeTarget(gl, stereoTarget);
       gl.deleteProgram(eyeProg);
@@ -878,7 +855,6 @@ export function createRenderer(canvas: HTMLCanvasElement): VeronRenderer {
       gl.deleteProgram(modelProg);
       gl.deleteTexture(blankTex);
       gl.deleteVertexArray(emptyVao);
-      three.dispose();
     },
   };
 }

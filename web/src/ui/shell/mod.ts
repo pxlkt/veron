@@ -10,6 +10,7 @@ import { type Desktop, type Router, type Sample, type Spec, touch } from "../mod
 import type { Registry } from "../registry.ts";
 import * as activity from "./activity.ts";
 import { UNIT } from "./canvas.ts";
+import * as dressing from "./dressing.ts";
 import * as lobby from "./lobby.ts";
 import * as now from "./now.ts";
 import { Pins } from "./pins.ts";
@@ -51,6 +52,7 @@ const PANELS = [
   "Theater",
   "Share",
   "Activity",
+  "Dressing",
 ] as const;
 export type Panel = (typeof PANELS)[number];
 export type Btn =
@@ -63,6 +65,8 @@ export type Btn =
   | "Recenter"
   | { Answer: [number, boolean] }
   | { Tab: theater.Tab }
+  /** Have theater's picker show this. */
+  | { Side: theater.Side }
   | { Scene: theater.Scene }
   /** A seat of the room, by its place in the room's plan. */
   | { Seat: number }
@@ -79,6 +83,8 @@ export type Btn =
   | "Cinema"
   | "Exit"
   | { Lobby: lobby.Act }
+  /** In the Dressing Room. */
+  | { Dress: dressing.Act }
   | { Close: number }
   /** This small window and theater's screen trade places. */
   | { Swap: number }
@@ -124,12 +130,17 @@ export class Shell {
   activity = new activity.State();
   share = new share.State();
   lobby = new lobby.State();
+  dressing = new dressing.State();
+  /** Whether avatars can be drawn. In tests, nobody is seen. */
+  sees = false;
   pins = new Pins();
   /** What the panorama shows now: the desktop's or the theater's. */
   environment: Environment = ENVIRONMENTS[0]!;
   /** Brightness of the environment. */
   shade = 0;
   show(now: number, p: Panel | null): void {
+    if (p === "Dressing" && this.open !== p) this.dressing.enter();
+    if (p === "Theater" && this.open !== p) this.theater.side = "Scenes";
     this.open = p;
     for (const panel of PANELS) this.panels[panel].toggle(now, p === panel, PANEL, "Out");
   }
@@ -220,8 +231,9 @@ export function update(r: Registry, time: number): void {
   }
   const s = d.shell;
   look(s.view, d.layout, now_);
-  theater.update(r);
-  s.lobby.update(now_, since);
+  theater.update(r, since);
+  dressing.update(d, since);
+  s.lobby.update(d, since);
   share.update(r);
   const open = [...r.windows.values()].map((w): [number, string] => [w.id, chrome.label(w)[0]]);
   open.sort((a, b) => a[0] - b[0]);
@@ -275,6 +287,7 @@ export function surfaces(r: Registry): Spec[] {
     ["Theater", (a) => theater.draw(r, a)],
     ["Share", (a) => share.draw(r, a)],
     ["Activity", (a) => activity.draw(d, a)],
+    ["Dressing", (a) => dressing.draw(d, a)],
   ] as [Panel, (a: number) => Spec][]) {
     const a = s.progress(d.now, p);
     if (a <= 0) continue;
@@ -309,7 +322,8 @@ export function click(r: Registry, b: Btn): void {
   const s = r.desktop.shell;
   if (b === "Recenter") recenter(r.desktop);
   else if (b === "Exit") theater.exit(r);
-  else if (b === "Curve" || b === "Lights" || b === "Glow") s.theater.click(now, b, head);
+  else if (b === "Curve" || b === "Lights" || b === "Glow")
+    s.theater.click(now, b, head);
   else if (b === "Cinema") {
     if (s.theater.cinema.unavailable === null) s.send({ cinema: !s.theater.cinema.active });
   } else if (b === "Decline") s.show(now, null);
@@ -329,10 +343,15 @@ export function click(r: Registry, b: Btn): void {
     } else for (const id of ids) r.minimize(id, true);
   } else if ("Answer" in b) theater.answer(r, ...b.Answer);
   else if ("Lobby" in b)
-    s.send({ lobby: ({ Card: "join", Leave: "leave", Mic: "mic" } as const)[b.Lobby] });
+    s.send({
+      lobby: typeof b.Lobby === "object" ? "join" : b.Lobby === "Leave" ? "leave" : "mic",
+    });
+  else if ("Dress" in b) dressing.click(r.desktop, b.Dress);
   // The host has the seats, and says whether this one is free.
-  else if ("Seat" in b && s.lobby.guest()) s.send({ lobby: { seat: b.Seat } });
-  else if ("Tab" in b || "Scene" in b || "TimeOfDay" in b || "Seat" in b || "Size" in b)
+  // Back into their own, the host need not be asked.
+  else if ("Seat" in b && s.lobby.guest() && b.Seat !== s.theater.seat[0].seat)
+    s.send({ lobby: { seat: b.Seat } });
+  else if ("Side" in b || "Tab" in b || "Scene" in b || "TimeOfDay" in b || "Seat" in b || "Size" in b)
     s.theater.click(now, b, head);
   else if ("Media" in b) s.send({ media: { id: b.Media[0], action: b.Media[1] } });
   else if ("Call" in b) s.send({ call: b.Call });
@@ -413,6 +432,12 @@ export function shortcuts(router: Router, r: Registry, sample: Sample): void {
   }
   const [x, y] = sample.scroll;
   if (Math.abs(x) < 0.3) view.latched = false;
+  // In the Dressing Room it scrolls what there is to wear, and turns who wears
+  // it.
+  if (s.open === "Dressing") {
+    s.dressing.stick(now, [x, y]);
+    view.latched ||= Math.abs(x) >= 0.3;
+  }
   const up = s.open === "Activity" && Math.abs(y) > Math.abs(x);
   s.activity.stick(now, up ? y : 0);
   // A scroll that drifts sideways is not a turn.

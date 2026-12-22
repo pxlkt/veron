@@ -3,6 +3,7 @@
 import type { Environment, Sky, World } from "../contract.ts";
 import { environments } from "../../generated/ui/index.json";
 import worlds from "../../generated/worlds.json";
+import type { Rest } from "../avatar/figure.ts";
 import { type Matrix, type Pair, type Point, Pose, aimed, clamp } from "./geom.ts";
 import type { Desktop } from "./mod.ts";
 export type { Environment, Room, World } from "../contract.ts";
@@ -17,6 +18,8 @@ export function thumbnail(e: Environment): boolean {
 export interface Plan {
   outline: Pair[];
   stage: Pair[];
+  /** The floor from the front back: how high it is from each z on. */
+  floors: Pair[];
   seats: Seat[];
   /** The seat the room is built round, which is taken at first. */
   home: number;
@@ -26,6 +29,8 @@ export interface Seat {
   number: number;
   /** Where the eyes of someone in it are. */
   eye: Point;
+  /** What holds them there. */
+  rest: Rest;
   /** The chair from above, in x and z. */
   shape: Pair[];
 }
@@ -50,6 +55,31 @@ export function nameOf(of: World | Environment): string {
 export const plan = (w: World): Plan => MODELS[w].plan;
 export const screen = (w: World): Screen => MODELS[w].screen;
 export const inPenthouse = (w: World): boolean => MODELS[w].inPenthouse;
+/** How high the floor is here. Before the first of it, it goes on. */
+export function floorAt(w: World, [, z]: Pair): number {
+  const { floors } = plan(w);
+  return (floors.findLast((f) => f[0] <= z) ?? floors[0]!)[1];
+}
+/** Whoever walks stays this far from the walls and what stands under the
+ *  screen. */
+const CLEAR = 0.25;
+/** Whether someone can stand here. */
+export function isOpen(w: World, [x, z]: Pair): boolean {
+  const { outline, stage } = plan(w);
+  const round: Pair[] = [[CLEAR, 0], [-CLEAR, 0], [0, CLEAR], [0, -CLEAR]];
+  return round.every(([a, b]) => {
+    const at: Pair = [x + a, z + b];
+    return within(outline, at) && !within(stage, at);
+  });
+}
+/** Whether a closed line goes round a point. */
+function within(line: Pair[], [x, z]: Pair): boolean {
+  const crossed = line.filter(([ax, az], i) => {
+    const [bx, bz] = line[(i + 1) % line.length]!;
+    return az > z !== bz > z && x < ax + ((z - az) / (bz - az)) * (bx - ax);
+  });
+  return crossed.length % 2 === 1;
+}
 /** Whether the room stays level when the desktop leans back. */
 export const level = (w: World): boolean => MODELS[w].level;
 /** `Screen::pose` in Rust. */

@@ -1,18 +1,24 @@
 //! A guest's side of a lobby: the connection to its host, and everyone else in
 //! it as they are seen. src/ui/shell/lobby.rs is Veron's own.
+import type { Curls } from "../avatar/figure.ts";
+import { needs } from "../avatar/folder.ts";
+import { type Bytes, type Look, sameParts } from "../avatar/mod.ts";
 import { type Matrix, Pose } from "../ui/geom.ts";
 import type { Desktop } from "../ui/mod.ts";
-import { heads, others, own } from "../ui/shell/lobby.ts";
+import { heads, own } from "../ui/shell/lobby.ts";
 import type { Hosted } from "../ui/shell/theater.ts";
-import * as avatar from "./avatar.ts";
 import { Stream } from "./stream.ts";
 import { Voice } from "./voice.ts";
-import { type FromGuest, PATH, type ToGuest, body, read, voice } from "./wire.ts";
+import { AVATAR, type FromGuest, PATH, type ToGuest, body, read, voice } from "./wire.ts";
 
 /** Where we are goes out this often, in milliseconds. */
 const OFTEN = 33;
 /** Where it is kept whether their microphone is off. */
 const MUTED = "muted";
+/** A file of our avatar is sent again after this many milliseconds, longer each
+ *  time, this many times. */
+const AGAIN = 500;
+const TRIES = 6;
 
 export interface Hears {
   /** We are in. */
@@ -28,6 +34,9 @@ export class Lobby {
   private voice: Voice;
   private told = 0;
   private left = false;
+  /** How everyone sees us, and what of it the host has got. */
+  private shown: Look | null = null;
+  private brought = new Set<string>();
   constructor(
     private d: Desktop,
     context: AudioContext,
@@ -66,6 +75,11 @@ export class Lobby {
     const { lobby } = this.d.shell;
     if ("welcome" in message) {
       lobby.own = message.welcome;
+      lobby.fetch = async (sum) => {
+        const got = await fetch(AVATAR + sum);
+        if (!got.ok) throw new Error("an avatar is still on its way");
+        return new Uint8Array(await got.arrayBuffer());
+      };
       this.hears.welcome();
       this.hush(localStorage.getItem(MUTED) === "true", false);
     } else if ("lobby" in message) {
@@ -88,6 +102,7 @@ export class Lobby {
       bodies: new Map(),
       levels: new Map(),
       said: [],
+      fetch: null,
     });
     this.hears.over(why);
   }
@@ -108,8 +123,33 @@ export class Lobby {
     this.voice.mute(muted);
     this.say({ muted });
   }
+  /** Have everyone see us as we have dressed. */
+  private dress(): void {
+    const { closet } = this.d.shell.dressing;
+    const look = closet.shown();
+    if (JSON.stringify(look) === JSON.stringify(this.shown)) return;
+    this.say({ look });
+    // They have what was brought to them until we wear another.
+    if (this.shown && !sameParts(this.shown.parts, look.parts)) this.brought.clear();
+    this.shown = look;
+    if (!Object.keys(look.parts).length) return;
+    const { avatar } = closet;
+    for (const name of needs(avatar.folder, look.worn)) {
+      if (this.brought.has(name)) continue;
+      this.brought.add(name);
+      void avatar.get(name).then((bytes) => this.bring(avatar.parts[name]!, bytes));
+    }
+  }
+  private async bring(sum: string, body: Bytes): Promise<void> {
+    for (let i = 1; i <= TRIES && !this.left; i++) {
+      const put = await fetch(AVATAR + sum, { method: "PUT", body }).catch(() => null);
+      if (put?.ok) return;
+      await new Promise((done) => setTimeout(done, AGAIN * i));
+    }
+    if (!this.left) console.error("a file of the avatar did not get to the host");
+  }
   /** Tell the host where we are, and hear everyone from where they are. */
-  update(time: number, hands: [Matrix | null, Matrix | null]): void {
+  update(time: number, hands: [Matrix | null, Matrix | null], curls: Curls): void {
     const { shell } = this.d;
     const { lobby, theater } = shell;
     const seat = Pose(own(this.d)).at;
@@ -117,9 +157,10 @@ export class Lobby {
     if (time - this.told >= OFTEN && this.socket.readyState === WebSocket.OPEN) {
       this.told = time;
       const [left, right] = hands;
-      this.socket.send(body({ head: within(shell.head), hands: [within(left), within(right)] }));
+      this.socket.send(body({ head: within(shell.head), hands: [within(left), within(right)], curls, stands: theater.stood() }));
     }
     if (lobby.own === null) return;
+    this.dress();
     const room = theater.immersion.target() > 0 ? theater.room : theater.environment;
     this.voice.stand(
       shell.head ?? seat,
@@ -128,12 +169,5 @@ export class Lobby {
       room === "Passthrough" ? null : room,
     );
     lobby.levels = this.voice.levels(lobby.own);
-  }
-  /** Where each part of everyone else stands. */
-  people(): Matrix[][] {
-    return others(this.d).flatMap(([person, seat]) => {
-      const parts = avatar.pose(person.body);
-      return parts ? [parts.map((m) => Pose(seat).then(m))] : [];
-    });
   }
 }

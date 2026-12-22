@@ -264,11 +264,15 @@ The control panel picks the desktop environment and the theater panel picks
 theater's own, which goes back when theater ends. Switching cross-fades.
 Theater opens in The Marquee, an Art Deco cinema. The Rooms tab shows the
 room's own plan, seen from above, with your seat on it, and switches for the
-house lights and screen glow. Press another seat to sit there: the view goes
+house lights and screen glow. It opens from **Change Seat** under the rooms.
+Press another seat to sit there: the view goes
 dark for a blink and the room is then seen from that seat. Your facing
 stays the same. The room stands so that the seat's eyes are where your head
 was when you sat down, however low you sit, and from every seat the whole
-picture clears the chairs in front. Ambient restores the sky choices and the adjustable
+picture clears the chairs in front. The left stick stands you up and walks,
+1.8 m a second, the way you look: eyes 1.6 m over the floor, which knows the
+rows' steps, through furniture but not through walls or the stage
+(`Plan::open`). Press a seat to sit down again. Ambient restores the sky choices and the adjustable
 size and curve. The room
 fits the film to its flat screen and stays fixed when the desktop moves.
 
@@ -370,6 +374,7 @@ src/glass.comp blurs the panorama and the nearest window behind it.
 | Either trigger | Left click, and press shell buttons |
 | Grip tap, either hand | Right click; holding the grip still grabs |
 | Grip, either hand | Grab pills, windows and their group bars, the taskbar or a panel by any bare part, the separate keyboard; carry an app icon |
+| Left stick, in a room | Stand up and walk; the right one turns and scrolls |
 | Either stick left/right | Snap turn by 30°, or choose a game in the launcher's Games tab |
 | Either stick up/down | Scroll, also the launcher's games, turn its pages, or push and pull a held group |
 | A | Dictation on and off |
@@ -584,8 +589,9 @@ reachable. The code friends type is the tunnel's name without its
 ```
 
 - **One socket each.** Text messages are JSON: who joined, the room, the seats.
-  Binary ones are pictures, sound, and where everyone's head and hands are
-  (src/lobby/wire.rs). Guests send only their seat, head, hands and voice. The
+  Binary ones are pictures, sound, and where everyone's head, hands and
+  fingers are (src/lobby/wire.rs). Guests send only their seat, those, their voice
+  and the files of their avatar. The
   screen is output only, and nothing of theirs reaches the host's apps.
 - **The film** (film.rs) is the window on the theater screen, scaled on the GPU
   and encoded by the graphics card if it can. Resolution and frame rate are the
@@ -624,11 +630,16 @@ reachable. The code friends type is the tunnel's name without its
   window or leaving theater leaves the lobby.
 - **Guests in a browser** get web/dist from the host, so both are always of the
   same version. Build it with `bun run build` in web; without it no lobby opens.
-- **Everyone** is a grey Tworpian for now (avatar.rs, assets/tworpian.json, made
-  by web/scripts/tworpian.ts): a head, a body that follows it, and arms that
-  reach for the hands.
+- **Everyone** wears their avatar ([AVATARS](AVATARS.md), src/avatar): the head
+  and hands go where theirs are, fingers curl as theirs do on the controllers,
+  the seat or the way they walk poses the rest, and the mouth follows their
+  voice. Whoever has chosen none is a grey Tworpian (assets/avatars/tworpian,
+  made by web/scripts/tworpian.ts). The card on the right of the panel shows
+  yours and leads to the Dressing Room (src/ui/shell/dressing.rs).
 
 Name, password, quality, microphone and captions are in `~/.config/veron/lobby.json`.
+Password, quality and captions are under **Host Settings**, beside Change Seat,
+which opens with the code when a lobby does.
 
 ## Integration
 
@@ -734,7 +745,9 @@ Set `VERON_GAMES` to a file with one `games` event of the companion's to see
 the Games tab of shell_readback with real pictures.
 
 two_verons_watch_together and a_browser_watches_along host a lobby and join it,
-the second with Chrome through web/scripts/guest.ts. Both talk, into no real
+the second with Chrome through web/scripts/guest.ts. Set `VERON_AVATAR` to an
+avatar's folder to have the browser wear it, and `VERON_AVATARS` to a folder of
+them to have the verons wear the last. Both talk, into no real
 microphone and out of no real speaker. Set `VERON_SPEECH_SAMPLE` to a 16 kHz mono
 WAV of someone speaking English to have captions too. Set `VERON_TUNNEL=1` to have
 them go through Cloudflare rather than stay on this computer.

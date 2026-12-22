@@ -30,6 +30,8 @@ const SHADER_SOURCES = [
   "src/sheet.frag",
   "src/model.vert",
   "src/model.frag",
+  "src/figure.vert",
+  "src/figure.frag",
   "src/iris.frag",
   "src/glass.comp",
   "src/lighting.comp",
@@ -101,6 +103,7 @@ export function glsl450ToEs3(file: string, stage: "vert" | "frag"): string {
   code = inlineIncludes(code);
   code = rewritePushConstants(code);
   code = code.replace(/layout\s*\(\s*binding\s*=\s*\d+\s*\)\s*/g, "");
+  code = code.replace(/\(\s*std140\s*,\s*binding\s*=\s*\d+\s*\)/g, "(std140)");
   if (stage === "vert") {
     code = code.replace(
       /layout\s*\(\s*location\s*=\s*\d+\s*\)\s*((?:flat\s+|smooth\s+|centroid\s+)*out\b)/g,
@@ -1390,6 +1393,8 @@ function buildShadersModule(): string {
     sheetFrag: glsl450ToEs3("sheet.frag", "frag"),
     modelVert: glsl450ToEs3("model.vert", "vert"),
     modelFrag: glsl450ToEs3("model.frag", "frag"),
+    figureVert: glsl450ToEs3("figure.vert", "vert"),
+    figureFrag: glsl450ToEs3("figure.frag", "frag"),
     irisFrag: glsl450ToEs3("iris.frag", "frag"),
     glassFrag: computeToFragmentEs3("glass.comp"),
     lightingFrag: computeToFragmentEs3("lighting.comp"),

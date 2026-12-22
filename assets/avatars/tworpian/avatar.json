@@ -1,0 +1,75 @@
+{
+  "format": 1,
+  "name": "Tworpian",
+  "model": "body.glb",
+  "eyes": [
+    0,
+    0.84641,
+    0.09
+  ],
+  "skeleton": {
+    "chest": "Body",
+    "head": "Head",
+    "left": {
+      "upper_arm": "Left Upper Arm",
+      "lower_arm": "Left Forearm",
+      "hand": "Left Hand"
+    },
+    "right": {
+      "upper_arm": "Right Upper Arm",
+      "lower_arm": "Right Forearm",
+      "hand": "Right Hand"
+    }
+  },
+  "looks": {
+    "Eyes": {
+      "color": [
+        0.02,
+        0.02,
+        0.02
+      ]
+    },
+    "Side 1": {
+      "color": [
+        0.66373,
+        0.66373,
+        0.66373
+      ]
+    },
+    "Side 2": {
+      "color": [
+        0.69076,
+        0.69076,
+        0.69076
+      ]
+    },
+    "Side 3": {
+      "color": [
+        0.62,
+        0.62,
+        0.62
+      ]
+    },
+    "Side 4": {
+      "color": [
+        0.54924,
+        0.54924,
+        0.54924
+      ]
+    },
+    "Side 5": {
+      "color": [
+        0.57627,
+        0.57627,
+        0.57627
+      ]
+    },
+    "Skin": {
+      "color": [
+        0.7,
+        0.7,
+        0.7
+      ]
+    }
+  }
+}

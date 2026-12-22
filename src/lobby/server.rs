@@ -2,15 +2,16 @@
 //! tunnel makes reachable. It hands out the browser's Veron and speaks `wire`
 //! with everyone who joins.
 use super::{
-    hall::{Hall, Media, Talk},
+    hall::{Hall, Media, Talk, Wants},
     voice::acoustics,
     wire::{self, Body, FromGuest, Kind, Refusal, ToGuest},
 };
+use crate::avatar::folder::LARGEST;
 use anyhow::{Context, Result};
 use axum::{
     Json, Router,
     extract::{
-        Path as Name, State, WebSocketUpgrade,
+        Path as Name, Request, State, WebSocketUpgrade,
         ws::{Message, WebSocket},
     },
     http::{HeaderMap, StatusCode, Uri, header},
@@ -34,13 +35,16 @@ const PING: Duration = Duration::from_secs(10);
 const PATIENCE: Duration = Duration::from_secs(15);
 /// A wrong password is answered only after this.
 const WRONG: Duration = Duration::from_secs(1);
-/// Guests have only short things to say.
-const LONGEST: usize = 4096;
+/// Guests have only short things to say. The longest is what they look like.
+const LONGEST: usize = 16 << 10;
 /// How many packets of a voice may come at once, and how many a second: no
 /// more than there are when someone speaks, and what waited before it.
 const SPOKEN: [f32; 2] = [60., 55.];
 /// Connections at a time, those that have yet to join too.
 const CONNECTIONS: usize = 48;
+/// Files of avatars that come in at a time, and how long one may take.
+const PARCELS: usize = 6;
+const DELIVERY: Duration = Duration::from_secs(120);
 
 type Files = HashMap<String, (&'static str, bytes::Bytes)>;
 #[derive(Clone)]
@@ -48,6 +52,7 @@ struct Shared {
     hall: Arc<Hall>,
     files: Arc<Files>,
     open: Arc<Semaphore>,
+    parcels: Arc<Semaphore>,
 }
 pub struct Server {
     pub port: u16,
@@ -63,6 +68,7 @@ impl Server {
             hall,
             files: Arc::new(files),
             open: Arc::new(Semaphore::new(CONNECTIONS)),
+            parcels: Arc::new(Semaphore::new(PARCELS)),
         };
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
@@ -75,6 +81,10 @@ impl Server {
             .route(wire::PATH, get(connect))
             .route(wire::ABOUT, get(about))
             .route(&format!("{}{{name}}", wire::ACOUSTICS), get(answer))
+            .route(
+                &format!("{}{{sum}}", wire::AVATAR),
+                get(wardrobe).put(parcel),
+            )
             .fallback(get(file))
             .with_state(shared);
         // Small messages do not wait for more.
@@ -164,6 +174,53 @@ async fn answer(Name(name): Name<String>) -> Response {
     ];
     let wav = tokio::task::spawn_blocking(|| place.wav()).await;
     (headers, wav.unwrap_or_default()).into_response()
+}
+/// A file of an avatar that someone here wears. Only those who are here know
+/// what it is called.
+async fn wardrobe(State(shared): State<Shared>, Name(sum): Name<String>) -> Response {
+    let Some(bytes) = shared.hall.worn(&sum) else {
+        // It may be on its way.
+        let headers = [(header::CACHE_CONTROL, "no-store")];
+        return (StatusCode::NOT_FOUND, headers).into_response();
+    };
+    let headers = [
+        (header::CONTENT_TYPE, "application/octet-stream"),
+        (
+            header::CACHE_CONTROL,
+            "private, max-age=31536000, immutable",
+        ),
+        (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+    ];
+    (headers, bytes).into_response()
+}
+/// Someone brings a file of the avatar they have said they wear.
+async fn parcel(
+    State(shared): State<Shared>,
+    Name(sum): Name<String>,
+    headers: HeaderMap,
+    request: Request,
+) -> StatusCode {
+    if !own(&headers) {
+        return StatusCode::FORBIDDEN;
+    }
+    match shared.hall.wants(&sum) {
+        Wants::HasIt => return StatusCode::OK,
+        Wants::Unknown => return StatusCode::NOT_FOUND,
+        Wants::Wanted => {}
+    }
+    let Ok(_place) = shared.parcels.acquire().await else {
+        return StatusCode::SERVICE_UNAVAILABLE;
+    };
+    let body = axum::body::to_bytes(request.into_body(), LARGEST as usize);
+    let Ok(Ok(bytes)) = timeout(DELIVERY, body).await else {
+        return StatusCode::PAYLOAD_TOO_LARGE;
+    };
+    let hall = shared.hall.clone();
+    let hung = tokio::task::spawn_blocking(move || hall.hang(&sum, bytes)).await;
+    match hung {
+        Ok(true) => StatusCode::OK,
+        _ => StatusCode::UNPROCESSABLE_ENTITY,
+    }
 }
 /// Whether a page of this very server asks, or something that is no page.
 fn own(headers: &HeaderMap) -> bool {
@@ -259,6 +316,7 @@ async fn attend(socket: &mut WebSocket, hall: &Hall, id: u16) -> Option<()> {
                         match serde_json::from_str(&text) {
                             Ok(FromGuest::Seat(seat)) => hall.sit(id, seat),
                             Ok(FromGuest::Muted(muted)) => hall.mute(id, muted),
+                            Ok(FromGuest::Look(look)) => hall.dress(id, look),
                             _ => {}
                         }
                     }

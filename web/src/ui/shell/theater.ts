@@ -2,6 +2,7 @@
 //! everything else steps away and the room goes dark. Its panel picks the
 //! environment and the screen's size, curve, lights and glow, and has the
 //! lobby's card.
+import type { Stance } from "../../avatar/figure.ts";
 import type { Glow } from "../../contract.ts";
 import { PANEL as PANEL_TIME, Tween } from "../anim.ts";
 import * as chrome from "../chrome.ts";
@@ -12,7 +13,9 @@ import {
   type Screen,
   WORLDS,
   type World,
+  floorAt,
   inPenthouse,
+  isOpen,
   level,
   nameOf,
   plan as planOf,
@@ -35,8 +38,9 @@ import {
   tenths,
 } from "../geom.ts";
 import type { Glyph } from "../glyph.ts";
-import type { Facing } from "../layout.ts";
-import type { Desktop, Spec } from "../mod.ts";
+import { SCROLL_REST } from "../input.ts";
+import { type Facing, gaze } from "../layout.ts";
+import type { Desktop, Sample, Spec } from "../mod.ts";
 import type { Registry } from "../registry.ts";
 import {
   BUTTON_RADIUS,
@@ -49,6 +53,7 @@ import {
   WHITE,
 } from "./canvas.ts";
 import * as control from "./control.ts";
+import * as dressing from "./dressing.ts";
 import * as lobby from "./lobby.ts";
 import { type Btn, aside, stance } from "./mod.ts";
 import type { Cinema } from "./services.ts";
@@ -67,6 +72,12 @@ const ENTER = 2;
 const EXIT = 1.3;
 const ASK_IN = 0.35;
 const ASK_OUT = 0.2;
+/** Meters a second with the stick all the way, and how high up the eyes of
+ *  someone who stands are. */
+const WALK = 1.8;
+const EYES = 1.6;
+/** Standing up and going up steps take about this long. */
+const STEPS = 0.15;
 const CURVE_TIME = 0.8;
 const GLOW_TIME = 0.6;
 /** The other windows sink down and back as they fade. */
@@ -93,16 +104,22 @@ const PULL = 0.6;
  *  the room is swapped. */
 const BLINK = 0.36;
 const SHUT = 0.4;
-/** The panel: the picker, the ticket and the lobby's card side by side. A
- *  guest has no picker. */
+/** The panel: the picker, the lobby's card and who we are, side by side. The
+ *  seats of a room are behind the picker's button. A guest has nothing to pick
+ *  but a seat, so they have those in its place. */
 const HEIGHT = lobby.HEIGHT;
-const PICKER = 206;
-const TICKET = 236;
+const PICKER = 236;
+/** What the picker has room for between its edges. */
+const INSET = 12;
+const INNER = PICKER - 2 * INSET;
 const GAP = 10;
 const TILT = 10;
 /** A seat someone else has, in the color of the screen on the plan. */
 const TAKEN: Color = [1, 0.85, 0.6, 0.6];
 
+/** What the picker shows: the rooms, or their seats, which without a room are
+ *  the screen's size and curve. A browser hosts nothing. */
+export type Side = "Scenes" | "Seats";
 export type Tab = "Rooms" | "Ambient";
 export type Scene = { Ambient: Environment } | { Room: World };
 export type { Glow } from "../../contract.ts";
@@ -126,10 +143,12 @@ interface Trade {
   along: Tween;
 }
 /** A seat, and where the head of whoever took it was from the center point.
- *  The room stands so that the seat's eyes are theirs. */
+ *  The room stands so that the seat's eyes are theirs. Once they have stood up,
+ *  it stands by where their eyes are in it instead. */
 interface Seated {
   seat: number;
   head: Point;
+  stood: Point | null;
 }
 export interface Mini {
   id: number;
@@ -152,15 +171,18 @@ export class Theater {
   /** The seat taken in the room, the one before it, and the blink between
    *  them, 0 to 1. */
   seat: [Seated, Seated] = [
-    { seat: planOf("Cinema").home, head: [0, 0, 0] },
-    { seat: planOf("Cinema").home, head: [0, 0, 0] },
+    { seat: planOf("Cinema").home, head: [0, 0, 0], stood: null },
+    { seat: planOf("Cinema").home, head: [0, 0, 0], stood: null },
   ];
   blink = Tween.at(1);
   /** How much of the way from the center point to their head whoever is seated
    *  still has. */
   aside = Tween.at(1);
+  /** Where the left stick has them walk, right and up. */
+  push: Pair = [0, 0];
   immersion = Tween.at(1);
   tab: Tab = "Rooms";
+  side: Side = "Scenes";
   /** The taskbar has been called back with X. */
   menu = false;
   size = 0;
@@ -186,6 +208,15 @@ export class Theater {
     return this.transition.target() > 0;
   }
   /** Only watching: in theater with the taskbar away. */
+  /** How whoever has this seat holds themselves with their head at `head` from
+   *  its eyes, or null without a room. They stand if `stands`. */
+  stance(seat: number, head: Matrix | null, stands: boolean): Stance | null {
+    const taken = this.immersion.target() > 0 && planOf(this.room).seats[seat];
+    if (!taken) return null;
+    if (!stands || !head) return { Seated: taken.rest };
+    const [x, , z] = Pose(seatFrame(this.room, seat)).apply(Pose(head).origin());
+    return { Standing: { floor: taken.eye[1] - floorAt(this.room, [x, z]) } };
+  }
   watching(): boolean {
     return this.active() && !this.menu;
   }
@@ -195,7 +226,11 @@ export class Theater {
     if (level(this.room)) stands.lean = { azimuth: 0, tilt: 0 };
     const amount = this.amount(now) * this.immersion.value(now);
     const [seat, blink] = this.seated(now);
-    const viewer = seatFrame(this.room, seat.seat);
+    const { stood } = seat;
+    const there = seatFrame(this.room, seat.seat);
+    const viewer = stood
+      ? (there.map(([a, b, c], i) => [a, b, c, stood[i]!]) as unknown as Matrix)
+      : there;
     const aside = this.aside.value(now);
     stands.center = stands.center.map((v, i) => v + seat.head[i]! * aside) as Point;
     if (amount <= 0) return null;
@@ -220,9 +255,43 @@ export class Theater {
     const was = before.head.map((v) => v * aside) as Point;
     this.aside = Tween.at(1);
     this.seat = [
-      { seat, head },
-      { seat: before.seat, head: was },
+      { seat, head, stood: null },
+      { ...before, head: was },
     ];
+  }
+  /** Whether the left stick walks: in a room, and not while they are between
+   *  two places in it. */
+  walks(now: number): boolean {
+    const there = this.amount(now) * this.immersion.value(now);
+    return this.active() && there > 0.5 && this.blink.value(now) >= 1;
+  }
+  /** Whether they have stood up from their seat. */
+  stood(): boolean {
+    return this.seat[0].stood !== null;
+  }
+  /** The next `since` seconds of walking with their head at `head` in the room,
+   *  which begins by standing up. */
+  walk(since: number, head: Matrix): void {
+    const [seat] = this.seat;
+    const pushed = Math.hypot(...this.push) > SCROLL_REST;
+    if (pushed) seat.stood ??= planOf(this.room).seats[seat.seat]!.eye;
+    if (!seat.stood) return;
+    let [x, y, z] = seat.stood;
+    const way = pushed && gaze(head);
+    if (way) {
+      const [s, c] = [Math.sin(way[0]), Math.cos(way[0])];
+      const [right, up] = this.push;
+      const [across, along] = [c * right + s * up, s * right - c * up].map(
+        (v) => v * WALK * since,
+      ) as Pair;
+      // Along a wall rather than into it, and out of a corner that is too
+      // tight.
+      const tight = !isOpen(this.room, [x, z]);
+      if (tight || isOpen(this.room, [x + across, z])) x += across;
+      if (tight || isOpen(this.room, [x, z + along])) z += along;
+    }
+    y += (floorAt(this.room, [x, z]) + EYES - y) * (1 - Math.exp(-since / STEPS));
+    seat.stood = [x, y, z];
   }
   /** The world comes round to the user, and its center point to their head. */
   face(now: number): void {
@@ -274,6 +343,7 @@ export class Theater {
       this.glow = !this.glow;
       this.spill.toggle(now, this.glow, GLOW_TIME, "Out");
     } else if (typeof b !== "object") return;
+    else if ("Side" in b) this.side = b.Side;
     else if ("Tab" in b) this.tab = b.Tab;
     else if ("Scene" in b) {
       if ("Ambient" in b.Scene) {
@@ -282,7 +352,7 @@ export class Theater {
       } else {
         const room = b.Scene.Room;
         if (this.room !== room) {
-          for (const seated of this.seat) seated.seat = planOf(room).home;
+          for (const seated of this.seat) [seated.seat, seated.stood] = [planOf(room).home, null];
         }
         this.room = room;
         this.immersion.toggle(now, true, CURVE_TIME, "InOut");
@@ -290,7 +360,8 @@ export class Theater {
     } else if ("TimeOfDay" in b) this.daylight.set(now, phase(b.TimeOfDay), 1.5, "InOut");
     else if ("Seat" in b) {
       const seat = b.Seat;
-      if (seat < planOf(this.room).seats.length && seat !== this.seat[0].seat) {
+      const elsewhere = seat !== this.seat[0].seat || this.stood();
+      if (seat < planOf(this.room).seats.length && elsewhere) {
         this.sit(now, seat, head);
         this.blink = Tween.at();
         this.blink.set(now, 1, BLINK, "InOut");
@@ -300,6 +371,18 @@ export class Theater {
       this.zoom.set(now, this.size, PANEL_TIME, "Spring");
     }
   }
+}
+/** Take the left stick for walking, where there is a room to walk in. The other
+ *  one scrolls and turns then. */
+export function legs(d: Desktop, sample: Sample): Sample {
+  const t = d.shell.theater;
+  const [left, right] = sample.sticks;
+  if (!t.walks(d.now)) {
+    t.push = [0, 0];
+    return sample;
+  }
+  t.push = left;
+  return { ...sample, scroll: right, stick: right[0] || right[1] ? 1 : null };
 }
 /** A client asks to be fullscreen or no longer. */
 export function request(r: Registry, id: number, on: boolean): void {
@@ -441,9 +524,11 @@ export function unmapped(r: Registry, id: number): void {
   if (t.screen === id) exit(r);
 }
 /** Finish transitions that have run out. */
-export function update(r: Registry): void {
+export function update(r: Registry, since: number): void {
   const d = r.desktop;
   const t = d.shell.theater;
+  const room = t.world(d.now, d.layout.stands());
+  if (room && t.walks(d.now) && d.shell.head) t.walk(since, Pose(room.frame).within(d.shell.head));
   if (t.asking.target() === 0 && t.asking.value(d.now) === 0) t.prompt = null;
   if (t.trade && t.trade.along.value(d.now) >= 1) t.trade = null;
   if (t.screen !== null && !t.active() && t.amount(d.now) === 0) {
@@ -615,40 +700,63 @@ export function extras(r: Registry, out: Spec[]): void {
     out.push(pill);
   }
 }
+/** Where the lobby's card begins, and where our own does. */
+function columns(d: Desktop): { lobby: number; own: number } {
+  const { theater: t, lobby: m } = d.shell;
+  // Without a room, a guest has nothing to choose.
+  const at = m.guest() && t.immersion.target() === 0 ? 0 : PICKER + GAP;
+  return { lobby: at, own: at + lobby.CARD + GAP };
+}
+/** The panel's place and size, and where on it our own card begins. */
+export function own(d: Desktop): { pose: Matrix; size: Pair; left: number } {
+  const { own } = columns(d);
+  const pose = d.shell.above(d, "Theater", HEIGHT, TILT);
+  return { pose, size: [own + dressing.CARD[0], HEIGHT], left: own };
+}
 export function draw(r: Registry, a: number): Spec {
   const d = r.desktop;
   const s = d.shell;
   const [t, m] = [s.theater, s.lobby];
-  const guest = m.guest();
   const room = t.immersion.target() > 0;
-  const ticketAt = guest ? 0 : PICKER + GAP;
-  // Without a room, a guest has nothing to choose.
-  const cardAt = guest && !room ? 0 : ticketAt + TICKET + GAP;
-  const c = new Canvas(cardAt + lobby.width(m, d.now), HEIGHT);
-  if (!guest) picker(c, t, d.now);
-  if (cardAt > 0) {
-    c.fill([ticketAt, 0, TICKET, HEIGHT], 22, GLASS);
-    if (room) ticket(c, t, m, ticketAt);
-    else screen(c, t, ticketAt + 14, d.now);
+  const at = columns(d).lobby;
+  const { pose, size, left } = own(d);
+  const c = new Canvas(...size);
+  if (at > 0) {
+    c.fill([0, 0, PICKER, HEIGHT], 22, GLASS);
+    if (!m.guest() && t.side === "Scenes") picker(c, t, room, d.now);
+    else if (room) ticket(c, t, m);
+    else screen(c, t, d.now);
   }
-  lobby.draw(c, m, cardAt, d.now);
-  return c.finish("theater", s.above(d, "Theater", HEIGHT, TILT), a);
+  lobby.draw(c, m, at);
+  dressing.card(c, s.dressing, left);
+  return c.finish("theater", pose, a);
+}
+/** What the picker has given way to, and the way back to it. */
+function heading(c: Canvas, title: string): void {
+  const back: Rect = [8, 6, 26, 26];
+  c.glyph("Left", back, 21, "Bright");
+  c.hit(back, 9, { Side: "Scenes" });
+  c.line([40, 6, INNER - 28, 26], title, 13, "Bright");
 }
 /** Without a room: the screen's size and curve. */
-function screen(c: Canvas, t: Theater, left: number, now: number): void {
-  const wide = TICKET - 28;
-  c.line([left, 11, wide, 16], "Screen", 11.5, "Dim");
+function screen(c: Canvas, t: Theater, now: number): void {
+  const [left, wide] = [INSET, INNER];
+  heading(c, "Screen");
   const size = `${tenths(sum(WIDTH, single(t.size * single(STEP))))} m`;
   control.step(c, [left, 40], wide, "Size", size, (n) => ({ Size: n }));
   const [curve, on] = [t.curve ? "Curved" : "Flat", clamp(t.bend.value(now), 0, 1)];
   control.tile(c, [left, 130], wide, "Curve", curve, on, "Curve");
 }
-/** Left: theater environments, as Rooms and Ambient tabs, and the light in
- *  them. */
-function picker(c: Canvas, t: Theater, now: number): void {
-  c.fill([0, 0, PICKER, HEIGHT], 22, GLASS);
-  const card = (i: number): Rect => [12 + (i % 2) * 94, 38 + Math.floor(i / 2) * 74, 88, 52];
-  const name = ([x, y, w, h]: Rect): Rect => [x, y + h, w, 20];
+/** The `i`th of so many side by side, together as wide as the picker has room
+ *  for. */
+function row(i: number, count: number, y: number, h: number): Rect {
+  const wide = (INNER - (count - 1) * 8) / count;
+  return [INSET + i * (wide + 8), y, wide, h];
+}
+/** Theater environments, as Rooms and Ambient tabs, the way to the seats, and
+ *  the light. `there` if we are in a room. */
+function picker(c: Canvas, t: Theater, there: boolean, now: number): void {
+  const name = ([x, y, w, h]: Rect): Rect => [x - 4, y + h, w + 8, 20];
   for (const [i, [tab, label]] of (
     [
       ["Rooms", "Rooms"],
@@ -662,40 +770,47 @@ function picker(c: Canvas, t: Theater, now: number): void {
   }
   if (t.tab === "Ambient") {
     for (const [i, e] of ENVIRONMENTS.entries()) {
-      c.preview(card(i), e);
-      if (t.immersion.target() === 0 && t.environment === e) c.ring(card(i));
-      c.text(name(card(i)), nameOf(e), 11);
-      c.hit(card(i), BUTTON_RADIUS, { Scene: { Ambient: e } });
+      const card = row(i % 3, 3, 38 + Math.floor(i / 3) * 68, 46);
+      c.preview(card, e);
+      if (!there && t.environment === e) c.ring(card);
+      c.text(name(card), nameOf(e), 11);
+      c.hit(card, BUTTON_RADIUS, { Scene: { Ambient: e } });
     }
   } else {
     for (const [i, room] of WORLDS.entries()) {
-      const [x, y, w, h] = card(i);
-      c.roomPreview(card(i), room);
+      const card = row(i % 2, 2, 38 + Math.floor(i / 2) * 74, 52);
+      const [x, y, w] = card;
+      c.roomPreview(card, room);
       c.fill([x + w - 30, y + 6, 24, 15], 5, GLASS);
       c.text([x + w - 30, y + 6, 24, 15], "3D", 9.5);
-      if (t.immersion.target() > 0 && t.room === room) c.ring(card(i));
-      c.text(name([x, y, w, h]), nameOf(room), 11);
-      c.hit(card(i), BUTTON_RADIUS, { Scene: { Room: room } });
+      if (there && t.room === room) c.ring(card);
+      c.text(name(card), nameOf(room), 11);
+      c.hit(card, BUTTON_RADIUS, { Scene: { Room: room } });
     }
-    if (t.immersion.target() > 0 && inPenthouse(t.room)) daylight(c, t);
+    if (there && inPenthouse(t.room)) daylight(c, t);
   }
+  const label = there ? "Change Seat" : "Change Screen";
+  const way = row(0, 1, 190, 34);
+  c.fill(way, BUTTON_RADIUS, HI);
+  c.label(way, label, 12.5, "Bright");
+  c.hit(way, BUTTON_RADIUS, { Side: "Seats" });
   for (const [i, [label, on, b]] of (
     [
       ["Lights", t.house, "Lights"],
       ["Glow", t.spill, "Glow"],
     ] as [string, Tween, Btn][]
   ).entries()) {
-    const [x, y, w, h] = [12 + i * 94, HEIGHT - 44, 88, 32];
+    const [x, y, w, h] = row(i, 2, HEIGHT - 44, 32);
     c.fill([x, y, w, h], BUTTON_RADIUS, HI);
-    c.line([x + 9, y, 44, h], label, 11.5, "Bright");
-    c.switch(x + 51, y + 7, clamp(on.value(now), 0, 1));
+    c.line([x + 10, y, 50, h], label, 12, "Bright");
+    c.switch(x + w - 38, y + 7, clamp(on.value(now), 0, 1));
     c.hit([x, y, w, h], BUTTON_RADIUS, b);
   }
 }
 /** The time of day, in a room that has windows. */
 function daylight(c: Canvas, t: Theater): void {
   for (const [i, time] of (["Day", "Sunset", "Night"] as TimeOfDay[]).entries()) {
-    const r: Rect = [12 + i * 62, HEIGHT - 82, 58, 30];
+    const r = row(i, 3, HEIGHT - 82, 30);
     const selected = t.daylight.target() === phase(time);
     c.fill(r, 10, selected ? WHITE : HI);
     c.label(r, time, 11.5, selected ? "Dark" : "Bright");
@@ -705,12 +820,11 @@ function daylight(c: Canvas, t: Theater): void {
 /** In a room: its own plan, with its screen up, on which a seat is taken by
  *  pressing it. Seats that others in the lobby have are not there to be
  *  taken. */
-function ticket(c: Canvas, t: Theater, m: lobby.State, at: number): void {
-  const area: Rect = [at + 27, 40, 194, HEIGHT - 54];
+function ticket(c: Canvas, t: Theater, m: lobby.State): void {
+  const area: Rect = [27, 40, 194, HEIGHT - 54];
   const plan = planOf(t.room);
-  const left = at + 14;
-  const title = `${nameOf(t.room)} · Pick a seat`;
-  c.line([left, 11, 210, 16], title, 11.5, "Dim");
+  if (m.guest()) c.line([14, 11, 210, 16], `${nameOf(t.room)} · Pick a seat`, 11.5, "Dim");
+  else heading(c, "Change Seat");
   // Rotate the plan to put the screen at the top, even on a side wall.
   const picture: Screen = screenOf(t.room);
   const [sin, cos] = [Math.sin(picture.angles[0]), Math.cos(picture.angles[0])];
@@ -750,7 +864,7 @@ function ticket(c: Canvas, t: Theater, m: lobby.State, at: number): void {
     }
     row = seat.row;
     const taken = m.taken(i);
-    const color: Color = t.seat[0].seat === i ? WHITE : taken ? TAKEN : [1, 1, 1, 0.24];
+    const color: Color = t.seat[0].seat === i && !t.stood() ? WHITE : taken ? TAKEN : [1, 1, 1, 0.24];
     c.shape(shape, color);
     if (!taken) c.hit([x, y, size[0], size[1]], 3, { Seat: i });
   }

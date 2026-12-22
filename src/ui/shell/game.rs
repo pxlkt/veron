@@ -99,9 +99,10 @@ impl Held {
         // Which hand's B it was shows only while B does.
         let b = s.buttons[crate::registry::Action::Radial as usize];
         s.radial = s.radial.map(|down| down && b);
-        self.stick &= s.scroll.iter().any(|v| v.abs() >= STICK_REST);
+        let sticks = s.sticks.as_flattened().iter().chain(&s.scroll);
+        self.stick &= sticks.into_iter().any(|v| v.abs() >= STICK_REST);
         if self.stick {
-            s.scroll = [0.; 2]
+            (s.scroll, s.sticks) = ([0.; 2], [[0.; 2]; 2])
         }
         s
     }

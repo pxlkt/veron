@@ -34,6 +34,8 @@ pub struct Desktop {
     /// Where each hand was when this frame's input was read. The beams
     /// are steadied; drawn, each keeps its turn from its hand.
     pub aims: [Option<Matrix>; 2],
+    /// How far each hand's fingers are curled, where that is known.
+    pub curls: [Option<[f32; 5]>; 2],
     /// Hover and press lighting for shell buttons and window controls.
     pub highlights: Highlights,
     pub environment: crate::environment::Environment,
@@ -289,7 +291,7 @@ impl Router {
                 })?;
             (distance < 10.).then_some((ray, distance))
         });
-        r.desktop.aims = s.hands;
+        (r.desktop.aims, r.desktop.curls) = (s.hands, s.curls);
         self.buttons = s.buttons;
         self.grips = s.grips;
         self.clicks = s.clicks;

@@ -2,7 +2,6 @@
 //! encoders; a guest, in a browser or in another Veron, has a connection to
 //! it. This is what the interface knows of either: `status` says how things
 //! stand, and everything else follows from it. `ui/shell/lobby.rs` draws it.
-pub mod avatar;
 pub mod film;
 pub mod guest;
 pub mod hall;
@@ -12,11 +11,15 @@ mod sound;
 mod tunnel;
 pub mod voice;
 pub mod wire;
-use crate::dictation::captions;
+use crate::{
+    avatar::{Avatar, Fetch, Look},
+    dictation::captions,
+};
 use film::Quality;
 use hall::{Hall, Talk};
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::BTreeSet,
     ffi::OsString,
     path::PathBuf,
     sync::Arc,
@@ -133,6 +136,11 @@ pub struct Lobby {
     pub others: Vec<Other>,
     host: Option<Host>,
     guest: Option<guest::Link>,
+    /// The lobby we are a guest in.
+    code: String,
+    /// How we look, as its host was told, and the files of it they have.
+    shown: Option<Look>,
+    brought: BTreeSet<String>,
     /// Everyone's voices, ours too.
     voice: Option<Voice>,
     /// What has been said and not yet shown.
@@ -210,6 +218,7 @@ impl Lobby {
         self.leave();
         let display = self.display.clone();
         let voice = self.voice();
+        self.code = code.into();
         self.guest = Some(guest::Link::join(
             code,
             &self.settings.name,
@@ -280,6 +289,8 @@ impl Lobby {
         self.said.clear();
         self.host = None;
         self.guest = None;
+        self.shown = None;
+        self.brought.clear();
         self.status = Status::Off;
         self.trouble = None;
         self.room = None;
@@ -365,7 +376,7 @@ impl Lobby {
     pub fn pretend(&mut self, heads: &[(u16, crate::geom::Matrix)], levels: &[(u16, f32)]) {
         let body = |head| Body {
             head: Some(head),
-            hands: [None; 2],
+            ..Body::default()
         };
         let bodies: Vec<_> = heads.iter().map(|(id, head)| (*id, body(*head))).collect();
         self.stand(&bodies);
@@ -414,6 +425,45 @@ impl Lobby {
                 guest.stand(body)
             }
         }
+    }
+    /// Have everyone see us like this, in this avatar.
+    pub fn dress(&mut self, avatar: &Arc<Avatar>, look: Look) {
+        if let Some(host) = &self.host {
+            if host.hall.watched() && self.shown.as_ref() != Some(&look) {
+                host.hall.show_off(avatar, look.clone());
+                self.shown = Some(look)
+            }
+        } else if let Some(guest) = self.guest.as_ref().filter(|_| self.watching()) {
+            if self.shown.as_ref() == Some(&look) {
+                return;
+            }
+            guest.look(look.clone());
+            // They have what was brought to them until we wear another.
+            if self.shown.as_ref().is_some_and(|s| s.parts != look.parts) {
+                self.brought.clear()
+            }
+            if !look.parts.is_empty() {
+                let needs = avatar
+                    .folder
+                    .needs(&look.worn)
+                    .into_iter()
+                    .map(String::from);
+                let new = needs.filter(|name| self.brought.insert(name.clone()));
+                guest::bring(&self.code, avatar.clone(), new.collect())
+            }
+            self.shown = Some(look)
+        }
+    }
+    /// Where the files of everyone's avatars come from.
+    pub fn fetch(&self) -> Fetch {
+        if let Some(host) = &self.host {
+            let hall = Arc::downgrade(&host.hall);
+            return Arc::new(move |sum| {
+                let bytes = hall.upgrade().and_then(|hall| hall.worn(sum));
+                bytes.ok_or_else(|| anyhow::anyhow!("it has not come yet"))
+            });
+        }
+        guest::fetch(&self.code)
     }
     /// Everyone speaks from where they are now.
     pub fn listen(&mut self, scene: Scene) {

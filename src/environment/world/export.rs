@@ -18,6 +18,7 @@ struct SeatJson {
     row: char,
     number: u8,
     eye: Point,
+    rest: Rest,
     shape: Vec<[f32; 2]>,
 }
 
@@ -25,6 +26,7 @@ struct SeatJson {
 struct PlanJson {
     outline: Vec<[f32; 2]>,
     stage: Vec<[f32; 2]>,
+    floors: Vec<[f32; 2]>,
     seats: Vec<SeatJson>,
     home: usize,
 }
@@ -65,6 +67,7 @@ fn world_json(world: World) -> WorldJson {
         plan: PlanJson {
             outline: plan.outline.clone(),
             stage: plan.stage.clone(),
+            floors: plan.floors.clone(),
             seats: plan
                 .seats
                 .iter()
@@ -72,6 +75,7 @@ fn world_json(world: World) -> WorldJson {
                     row: s.row,
                     number: s.number,
                     eye: s.eye,
+                    rest: s.rest,
                     shape: s.shape.clone(),
                 })
                 .collect(),

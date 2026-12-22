@@ -6,6 +6,7 @@ use super::{
     voice::Ears,
     wire::{self, Body, Caption, FromGuest, Kind, Member, Refusal, Room, ToGuest, stamp},
 };
+use crate::avatar::{Avatar, Fetch, Look, folder::LARGEST};
 use anyhow::{Context, Result};
 use bytes::Bytes;
 use futures_util::{SinkExt, StreamExt};
@@ -46,6 +47,7 @@ pub enum Told {
 enum Say {
     Seat(usize),
     Muted(bool),
+    Look(Look),
     Body(Body),
     Voice(Bytes),
 }
@@ -63,12 +65,64 @@ pub struct Link {
     say: queue::UnboundedSender<Say>,
     told: mpsc::Receiver<Told>,
 }
-/// Where the lobby with this code is. One in development is on this computer.
-fn address(code: &str) -> String {
+/// Where the lobby with this code is, for a WebSocket or for files. One in
+/// development is on this computer.
+fn address(code: &str, protocol: [&str; 2], path: &str) -> String {
+    let [plain, secure] = protocol;
     match code.strip_prefix("localhost:") {
-        Some(port) => format!("ws://localhost:{port}{}", wire::PATH),
-        None => format!("wss://{code}{DOMAIN}{}", wire::PATH),
+        Some(port) => format!("{plain}://localhost:{port}{path}"),
+        None => format!("{secure}://{code}{DOMAIN}{path}"),
     }
+}
+const FILES: [&str; 2] = ["http", "https"];
+/// A file of an avatar takes no longer than this to come or go.
+const DELIVERY: Duration = Duration::from_secs(120);
+fn agent() -> ureq::Agent {
+    use ureq::tls::{TlsConfig, TlsProvider};
+    let tls = TlsConfig::builder()
+        .provider(TlsProvider::NativeTls)
+        .build();
+    let config = ureq::Agent::config_builder().timeout_global(Some(DELIVERY));
+    config.tls_config(tls).build().into()
+}
+/// Gets files of avatars from the lobby with this code.
+pub fn fetch(code: &str) -> Fetch {
+    let (from, agent) = (address(code, FILES, wire::AVATAR), agent());
+    std::sync::Arc::new(move |sum| {
+        let mut answer = agent.get(format!("{from}{sum}")).call()?;
+        let bytes = answer
+            .body_mut()
+            .with_config()
+            .limit(LARGEST)
+            .read_to_vec()?;
+        anyhow::ensure!(crate::avatar::sum(&bytes) == sum, "it is another file");
+        Ok(bytes.into())
+    })
+}
+/// Bring the lobby with this code these files of our avatar, by their names.
+/// It takes them once it has heard that we wear them.
+pub fn bring(code: &str, avatar: std::sync::Arc<Avatar>, files: Vec<String>) {
+    let to = address(code, FILES, wire::AVATAR);
+    std::thread::spawn(move || {
+        let agent = agent();
+        let bring = |name: &str| -> Result<()> {
+            let (bytes, sum) = (avatar.get(name)?, &avatar.parts[name]);
+            let mut tries = 0;
+            loop {
+                match agent.put(format!("{to}{sum}")).send(&bytes[..]) {
+                    Ok(_) => return Ok(()),
+                    Err(e) if tries == TRIES => return Err(e.into()),
+                    Err(_) => tries += 1,
+                }
+                std::thread::sleep(APART / 4 * tries as u32)
+            }
+        };
+        for name in files {
+            if let Err(e) = bring(&name) {
+                eprintln!("lobby: {name}: {e:#}")
+            }
+        }
+    });
 }
 impl Link {
     /// `display` is where the film's window opens, and `ears` hear the others.
@@ -81,7 +135,7 @@ impl Link {
     ) -> Self {
         let (say, said) = queue::unbounded_channel();
         let (tell, told) = mpsc::channel();
-        let address = address(code);
+        let address = address(code, ["ws", "wss"], wire::PATH);
         let join = FromGuest::Join {
             name: name.into(),
             password: password.into(),
@@ -112,6 +166,9 @@ impl Link {
     }
     pub fn mute(&self, muted: bool) {
         let _ = self.say.send(Say::Muted(muted));
+    }
+    pub fn look(&self, look: Look) {
+        let _ = self.say.send(Say::Look(look));
     }
     pub fn mouth(&self) -> Mouth {
         Mouth(self.say.downgrade())
@@ -161,6 +218,7 @@ async fn attend(
                     }
                     Some(Say::Seat(seat)) => text(&FromGuest::Seat(seat))?,
                     Some(Say::Muted(muted)) => text(&FromGuest::Muted(muted))?,
+                    Some(Say::Look(look)) => text(&FromGuest::Look(look))?,
                     Some(Say::Voice(opus)) => {
                         let bytes = [&[Kind::Voice as u8], &opus[..]].concat();
                         Message::Binary(bytes.into())
@@ -310,9 +368,10 @@ fn write(file: &mut Writer, message: &[u8]) -> Vec<u8> {
 }
 #[test]
 fn a_code_says_where_its_lobby_is() {
+    let of = |code| address(code, ["ws", "wss"], wire::PATH);
     assert_eq!(
-        address("seasonal-deck-organisms-sf"),
+        of("seasonal-deck-organisms-sf"),
         "wss://seasonal-deck-organisms-sf.trycloudflare.com/lobby"
     );
-    assert_eq!(address("localhost:80"), "ws://localhost:80/lobby")
+    assert_eq!(of("localhost:80"), "ws://localhost:80/lobby")
 }

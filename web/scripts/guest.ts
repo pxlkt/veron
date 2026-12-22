@@ -6,6 +6,8 @@ import { join } from "node:path";
 import { browse } from "./parity/ui/browser.ts";
 
 const [address, password, out] = process.argv.slice(2);
+/** The folder of an avatar to wear. Without, they are as anyone new is. */
+const avatar = process.env.VERON_AVATAR;
 /** What they say into their microphone. Without, it beeps. */
 const speech = process.env.VERON_SPEECH_SAMPLE;
 if (!address) throw new Error("which lobby?");
@@ -30,7 +32,7 @@ const browser = await browse(address, [
   ...(speech ? [`--use-file-for-fake-audio-capture=${speech}`] : []),
 ]);
 /** Where the page has the button for the microphone, with their menu open. */
-const MIC = [0.517, 0.63] as const;
+const MIC = [0.482, 0.629] as const;
 const until = async (what: string, script: string) => {
   for (let i = 0; i < 150; i++) {
     if (await browser.run<boolean>(script)) return;
@@ -112,6 +114,14 @@ try {
   if (!seen.peak) throw new Error("the film is silent");
   console.log(`${seen.voices} parts of a voice, peak ${seen.loudest}`);
   if (seen.voices < 50 || seen.loudest < 0.02) throw new Error("the host is not heard");
+  if (avatar) {
+    await browser.choose("#folder", avatar);
+    await Bun.sleep(3500);
+    await shot("web-dressing");
+    // It has opened the menu by itself.
+    await browser.run(`document.querySelector("#menu").click()`);
+    await Bun.sleep(800);
+  }
   await browser.run(`document.querySelector("#menu").click()`);
   await Bun.sleep(1500);
   await shot("web-menu");
@@ -121,7 +131,7 @@ try {
   await shot("web-muted");
   await press(...MIC);
   // A seat of the second row, on the plan.
-  await press(0.428, 0.489);
+  await press(0.392, 0.489);
   await Bun.sleep(2000);
   await shot("web-seat");
   await key("KeyX", 100);
@@ -132,7 +142,6 @@ try {
   await shot("web-other-side");
   await key("ArrowRight", 900);
   await key("KeyS", 1500);
-  await key("KeyE", 400);
   await Bun.sleep(300);
   await shot("web-walked");
   await until("over", `!document.querySelector("#join").hidden`);

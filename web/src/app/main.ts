@@ -3,6 +3,8 @@
 import mono from "../../../assets/gsc.woff2?url";
 import italic from "../../../assets/gsc-italic.woff2?url";
 import flex from "../../../assets/gsf.woff2?url";
+import { Avatar } from "../avatar/mod.ts";
+import { Album } from "../avatar/photo.ts";
 import type { Frame } from "../contract.ts";
 import { createRenderer } from "../render/index.ts";
 import { Clock } from "../ui/environment.ts";
@@ -12,6 +14,8 @@ import { HOME, HOME_RISE, around } from "../ui/layout.ts";
 import { Router, type Sample, prepare, touch } from "../ui/mod.ts";
 import * as pango from "../ui/pango.ts";
 import { Registry, placement } from "../ui/registry.ts";
+import * as dressing from "../ui/shell/dressing.ts";
+import { people } from "../ui/shell/lobby.ts";
 import * as shell from "../ui/shell/mod.ts";
 import * as theater from "../ui/shell/theater.ts";
 import { APP, Clip, type Film, Pattern, act, player } from "./film.ts";
@@ -27,6 +31,8 @@ const WINDOW: Pair = [1280, 720];
 const NAME = "name";
 /** After a longer wait than this, in seconds, a frame goes on as from here. */
 const LONGEST = 0.1;
+/** Radians that each pixel of the wheel turns us by in the Dressing Room. */
+const ROLL = 0.005;
 
 const find = <T extends Element>(what: string) => document.querySelector<T>(what)!;
 const canvas = find<HTMLCanvasElement>("canvas");
@@ -40,6 +46,8 @@ const password = find<HTMLInputElement>("#password");
 const menu = find<HTMLButtonElement>("#menu");
 const said = find<HTMLOutputElement>("output");
 const enter = find<HTMLButtonElement>("#enter");
+const folder = find<HTMLInputElement>("#folder");
+const own = find<HTMLButtonElement>("#avatar");
 
 const renderer = createRenderer(canvas);
 export const r = new Registry((r) => {
@@ -69,6 +77,8 @@ let last = 0;
 let known = "";
 
 s.guest = true;
+s.sees = true;
+s.dressing.album = new Album((...shot) => renderer.photograph(...shot));
 s.told({ event: "cinema", unavailable: "" });
 s.services = (request) => {
   if ("media" in request && film) act(film, request.media.action);
@@ -166,13 +176,12 @@ function obey(): void {
 }
 /** The room is as its host has it, and we sit where they say. */
 function attend(room: theater.Hosted, now: number): void {
-  // On the page they sit straight, wherever they have walked to.
+  // On the page they sit straight.
   const head = headset ? shell.aside(d) : ([0, 0, 0] as [number, number, number]);
   s.theater.follow(now, room, head);
   const seat = s.lobby.members.find((p) => p.id === s.lobby.own)?.seat;
   if (seat === undefined || seat === s.theater.seat[0].seat) return;
   s.theater.click(now, { Seat: seat }, head);
-  page.sit();
 }
 function tell(): void {
   const items = film && !lobby ? [player(film, s.theater.active())] : [];
@@ -180,16 +189,21 @@ function tell(): void {
   if (now !== known) s.told({ event: "media", items });
   known = now;
 }
-function step(time: number, { head, sample }: Hands): void {
+/** The wheel: down the Dressing Room's list, or us round. */
+function roll([x, y]: Pair): void {
+  if (s.open !== "Dressing") return;
+  if (y) s.dressing.down(d.now, y);
+  if (x) s.dressing.turn(x * ROLL);
+}
+function step(time: number, { head, sample, curls }: Hands): void {
   if (head) s.head = head;
   if (moved && head) {
     moved = false;
     shell.click(r, "Recenter");
   }
-  const [before, open] = [router.last, s.theater.menu];
+  const before = router.last;
   router.deliver(r, sample);
-  // Their menu is where they sit.
-  if (s.theater.menu && !open) page.sit();
+  roll(page.wheel());
   press(sample, before);
   tell();
   if (lobby?.room) attend(lobby.room, time / 1000);
@@ -197,14 +211,14 @@ function step(time: number, { head, sample }: Hands): void {
   // They left by the theater's own button.
   if (lobby && !s.theater.active()) lobby.leave();
   obey();
-  lobby?.update(time, headset ? sample.poses : [null, null]);
+  lobby?.update(time, headset ? sample.poses : [null, null], curls);
   prepare(r);
   for (const [cue, hand] of d.cues.splice(0)) headset?.feel(cue, hand);
   const on = s.theater.active();
   start.hidden = about !== null || on || s.theater.prompt !== null;
   join.hidden = about === null || lobby !== null;
   menu.hidden = !on || headset !== null;
-  page.walks = on;
+  own.hidden = lobby === null || headset !== null;
   page.still = s.pressed;
   canvas.style.cursor = d.highlights.hover ? "pointer" : "";
 }
@@ -225,7 +239,8 @@ function frame(): Frame {
       order: 0,
     })),
     // On the page they would start in the eye.
-    people: lobby?.people() ?? [],
+    people: people(d),
+    mirror: dressing.mirror(d),
     beams: headset ? d.beams.flatMap((b) => (b ? [{ ray: b[0], length: b[1] }] : [])) : [],
   };
 }
@@ -283,6 +298,22 @@ file.addEventListener("change", async () => {
     said.value = `${chosen.name} does not play here`;
   }
 });
+own.addEventListener("click", () => folder.click());
+folder.addEventListener("change", async () => {
+  const files = [...(folder.files ?? [])];
+  folder.value = "";
+  if (!files.length) return;
+  said.value = "";
+  try {
+    dressing.add(d, await Avatar.open(files));
+    s.theater.menu = true;
+    s.show(d.now, "Dressing");
+  } catch (error) {
+    console.error(error);
+    said.value = `Not an avatar: ${(error as Error).message}`;
+  }
+  own.blur();
+});
 menu.addEventListener("click", () => {
   page.tap("KeyX");
   // The keys are the page's again.
@@ -338,7 +369,11 @@ const previews = import.meta.glob<string>("../../generated/ui/previews/*.png", {
 });
 const icon = (path: string) => path.slice(path.lastIndexOf("/") + 1, -".png".length);
 icons.use(
-  new icons.Files({}, Object.fromEntries(Object.entries(previews).map(([p, at]) => [icon(p), at]))),
+  new icons.Files(
+    {},
+    Object.fromEntries(Object.entries(previews).map(([p, at]) => [icon(p), at])),
+    (name) => s.dressing.album.picture(name),
+  ),
 );
 resize();
 /** Whose lobby this page is of, if it came from one. */

@@ -1,18 +1,18 @@
-//! src/ui/shell/lobby.rs, of which a browser has the guest's side: a button
-//! beside theater's panel, and once they are in a lobby its card.
-import { PANEL, Tween } from "../anim.ts";
-import { type Matrix, type Pair, Pose, clamp } from "../geom.ts";
+//! src/ui/shell/lobby.rs, of which a browser has the guest's side: the way
+//! into a lobby, and once they are in one who is there.
+import { type Matrix, type Pair, Pose } from "../geom.ts";
 import type { Glyph } from "../glyph.ts";
 import type { Desktop } from "../mod.ts";
 import { BUTTON_RADIUS, type Canvas, GLASS, HI, type Ink, type Rect, WHITE } from "./canvas.ts";
 import type { World } from "../environment.ts";
 import { plan, seatFrame } from "../environment.ts";
+import type { Person } from "../../contract.ts";
+import type { Avatar, Fetch, Look } from "../../avatar/mod.ts";
+import type * as dressing from "./dressing.ts";
 import * as tags from "./tags.ts";
 
-/** The card, the button in its place while it is closed, and how tall both
- *  are. */
+/** The card. */
 export const CARD = 340;
-export const BUTTON = 52;
 export const HEIGHT = 312;
 const EDGE = 14;
 const INNER = CARD - 2 * EDGE;
@@ -24,10 +24,12 @@ const FOOT = HEIGHT - EDGE - LAST;
 const ROWS = 6;
 const ROW = 33;
 const PICTURE = 25;
-/** Without a room, everyone stands this far beside the next. */
+/** Without a room, everyone stands this far beside the next, with a floor this
+ *  far below their eyes. */
 const BESIDE = 0.9;
+const FLOOR = 1.45;
 
-export type Act = "Card" | "Leave" | "Mic";
+export type Act = { Type: "Code" } | "Leave" | "Mic";
 /** Someone in a lobby. The first is its host. */
 export interface Member {
   id: number;
@@ -36,6 +38,8 @@ export interface Member {
   seat: number;
   /** Their microphone is off. */
   muted: boolean;
+  /** Their avatar and what they have on. */
+  look: Look;
 }
 /** What someone has said since they last paused. */
 export interface Caption {
@@ -54,53 +58,66 @@ export class State {
   bodies = new Map<number, tags.Body>();
   levels = new Map<number, number>();
   said: Caption[] = [];
+  /** Gets the files of everyone's avatars. */
+  fetch: Fetch | null = null;
   /** Everyone else, as they are seen. */
   people: tags.Person[] = [];
-  /** How much of the card is out. */
-  out = Tween.at();
+  /** Pictures of everyone, by who they are. */
+  portraits = new Map<number, string>();
   /** In someone else's lobby, whose host decides about the room. */
   guest(): boolean {
     return this.own !== null;
   }
-  update(now: number, since: number): void {
-    this.out.toggle(now, this.guest(), PANEL, "Out");
+  update(d: Desktop, since: number): void {
+    const { now, shell } = d;
     const before = this.people;
-    this.people = this.members.flatMap(({ id, name, muted }) => {
+    this.people = this.members.flatMap(({ id, name, muted, seat, look }) => {
       const body = id === this.own ? undefined : this.bodies.get(id);
       if (!body) return [];
       const person = before.find((p) => p.id === id) ?? new tags.Person(id, body);
       person.call(name, muted);
-      person.update(now, since, body, this.levels.get(id) ?? null);
+      if (shell.sees && this.fetch) person.wear(look, this.fetch);
+      const stance = shell.theater.stance(seat, body.head, body.stands) ?? { Standing: { floor: FLOOR } };
+      person.update(now, since, body, stance, this.levels.get(id) ?? null);
       return [person];
     });
     for (const { id, text } of this.said.splice(0)) this.people.find((p) => p.id === id)?.say(now, text);
+    this.portray(shell.dressing);
+  }
+  /** Everyone has a picture of how they look now, or as they looked until there
+   *  is one. Tworpians all look the same, and have the placeholder. */
+  private portray({ closet, album }: dressing.State): void {
+    const all = this.people.map((p): [number, [Avatar, string[]] | null] => [p.id, p.dressing.on()]);
+    if (this.own !== null) all.push([this.own, [closet.avatar, closet.worn()]]);
+    for (const id of this.portraits.keys())
+      if (!this.members.some((p) => p.id === id)) this.portraits.delete(id);
+    for (const [id, on] of all) {
+      if (!on) continue;
+      const [avatar, worn] = on;
+      if (!Object.keys(avatar.parts).length) {
+        this.portraits.delete(id);
+        continue;
+      }
+      const shot = { Portrait: worn };
+      album.want(avatar, shot);
+      const picture = album.of(avatar, shot);
+      if (picture) this.portraits.set(id, picture);
+    }
   }
   /** Whether someone else sits there. */
   taken(seat: number): boolean {
     return this.members.some((p) => p.id !== (this.own ?? 0) && p.seat === seat);
   }
 }
-/** The button at `x`, or what has come out of the card. Says how wide it
- *  is. */
-export function width(s: State, now: number): number {
-  const out = clamp(s.out.value(now), 0, 1);
-  return out > FULL ? CARD : BUTTON + (CARD - BUTTON) * out;
-}
-/** The last few pixels take it as long as all before them. */
-const FULL = 0.98;
-export function draw(c: Canvas, s: State, x: number, now: number): void {
-  const out = clamp(s.out.value(now), 0, 1);
-  c.fill([x, 0, width(s, now), HEIGHT], 22, GLASS);
-  if (out > FULL) card(c, s, x);
-  else if (out < 0.5) {
-    c.glyph("Group", [x, 0, BUTTON, HEIGHT], 27, { Alpha: 0.94 * (1 - 2 * out) });
-    c.hit([x, 0, width(s, now), HEIGHT], 22, { Lobby: "Card" });
-  }
-}
-function card(c: Canvas, s: State, x: number): void {
+/** The card, `x` from the left. */
+export function draw(c: Canvas, s: State, x: number): void {
+  c.fill([x, 0, CARD, HEIGHT], 22, GLASS);
   const left = x + EDGE;
   c.line([left + 2, 12, 200, 26], s.guest() ? "People here" : "Watch together", 16, "Bright");
-  if (!s.guest()) return;
+  if (!s.guest()) {
+    c.button([left, 250, INNER, 48], { Text: "Join" }, { Lobby: { Type: "Code" } });
+    return;
+  }
   members(c, s, left);
   const half = (INNER - 8) / 2;
   mic(c, s, [left, FOOT, half, LAST]);
@@ -134,7 +151,7 @@ function members(c: Canvas, s: State, left: number): void {
  *  their microphone is off. */
 function row(c: Canvas, s: State, member: Member, host: boolean, [x, y, w, h]: Rect): void {
   const picture: Pair = [x + 3, y + (h - PICTURE) / 2];
-  tags.face(c, picture, PICTURE);
+  tags.face(c, picture, PICTURE, s.portraits.get(member.id));
   if (s.levels.has(member.id)) tags.ring(c, picture, PICTURE);
   const from = PICTURE + 14;
   let end = w - 2;
@@ -175,7 +192,15 @@ export function others(d: Desktop): [tags.Person, Matrix][] {
 }
 /** Where their heads are. */
 export function heads(d: Desktop): [tags.Person, Matrix][] {
-  return others(d).flatMap(([p, at]): [tags.Person, Matrix][] =>
-    p.body.head ? [[p, Pose(at).then(p.body.head)]] : [],
-  );
+  return others(d).flatMap(([p, at]): [tags.Person, Matrix][] => {
+    const eyes = p.eyes();
+    return eyes ? [[p, Pose(at).then(eyes)]] : [];
+  });
+}
+/** All of them, where they are. */
+export function people(d: Desktop): Person[] {
+  return others(d).flatMap(([p, pose]) => {
+    const worn = p.dressing.seen;
+    return p.body.head && worn.length ? [{ worn, pose }] : [];
+  });
 }
