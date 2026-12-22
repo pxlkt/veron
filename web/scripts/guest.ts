@@ -34,7 +34,7 @@ const browser = await browse(address, [
 /** Where the page has the button for the microphone, with their menu open. */
 const MIC = [0.482, 0.629] as const;
 const until = async (what: string, script: string) => {
-  for (let i = 0; i < 150; i++) {
+  for (let i = 0; i < 300; i++) {
     if (await browser.run<boolean>(script)) return;
     await Bun.sleep(100);
   }
