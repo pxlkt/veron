@@ -3,6 +3,8 @@
 //! `Canvas`; this module owns what they share: which panel is open, pointer
 //! routing, and the per-frame update.
 pub mod activity;
+#[cfg(test)]
+mod art;
 mod canvas;
 mod control;
 pub mod dressing;

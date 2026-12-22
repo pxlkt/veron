@@ -1,0 +1,142 @@
+<!doctype html>
+<!--
+  The windows on the landing page: a view inside Veron, put together from
+  window screenshots (shots/). The pill, group bar and taskbar follow
+  src/chrome.rs and src/ui/shell/taskbar.rs. The glass has its blur of
+  Sclimmer baked in, as src/glass.comp has it, so the page needs no
+  backdrop-filter. render.py takes it twice, for colour and with #mask for
+  coverage, and writes ../img/windows.png.
+-->
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: 'Google Sans Flex'; src: url(../fonts/google-sans-flex.woff2) format('woff2'); font-weight: 100 1000; }
+html, body { margin: 0; background: #000; overflow: hidden; }
+.stage { position: relative; width: 2200px; height: 800px; overflow: hidden; font-family: 'Google Sans Flex', sans-serif; color: rgba(255,255,255,.94); }
+/* What glass shows: blurred, saturated, 92%. */
+#env { position: absolute; inset: 0; width: 100%; height: 100%; filter: blur(28px) saturate(1.5) brightness(.92); }
+.mask #env { display: none; }
+.mask, .mask body { background: none; }
+.mask .pill, .mask .gbar, .mask .taskbar .glass { background: #fff; border-color: #fff; }
+.world { position: absolute; inset: 0; perspective: 1600px; perspective-origin: 50% 300px; }
+/* The ring's center is the eye: everything placed in it is pushed out along a yaw. */
+.ring { position: absolute; left: 50%; top: 300px; width: 0; height: 0; transform-style: preserve-3d; transform: translateZ(1600px); }
+.ring > * { position: absolute; transform-style: preserve-3d; }
+
+.win { left: 0; top: 0; }
+.win img.surface { display: block; position: absolute; }
+/* The pill: 180 × 22 units of chrome.rs, one unit = 1em. */
+.pill {
+  position: absolute; left: 50%; width: 180em; height: 22em; margin-left: -90em; box-sizing: border-box;
+  border-radius: 11em; border: .5em solid rgba(255,255,255,.28);
+  background: linear-gradient(rgba(38,31,48,.78), rgba(15,10,26,.8));
+  display: flex; align-items: center;
+}
+.pill img { position: absolute; left: 7em; top: 4.5em; width: 13em; height: 13em; }
+.pill .t { position: absolute; width: calc(90em / 10.5); left: calc(26em / 10.5); font-size: 10.5em; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; line-height: 1.4; }
+.pill svg { position: absolute; top: 5em; width: 12em; height: 12em; margin-left: -6em; fill: rgba(255,255,255,.94); }
+.gbar { position: absolute; left: 50%; height: 4em; border-radius: 2em; background: rgba(255,255,255,.34); }
+
+.taskbar { display: flex; gap: 10em; }
+.taskbar .glass { background: rgba(12,9,18,.42); border-radius: 22em; height: 64em; position: relative; }
+.taskbar .launch { width: 64em; display: grid; place-items: center; }
+.taskbar svg { fill: rgba(255,255,255,.94); }
+.taskbar .launch, .taskbar .bar { flex: none; }
+.taskbar .slot { position: absolute; top: 13em; width: 38em; height: 38em; }
+.taskbar .run { position: absolute; top: 56em; width: 14em; height: 3em; border-radius: 1.5em; background: #fff; }
+.taskbar .tool { position: absolute; top: 6em; width: 52em; height: 52em; display: grid; place-items: center; }
+.taskbar .clock { position: absolute; top: 6em; right: 30em; width: 104em; text-align: center; }
+.taskbar .clock b { display: block; font-weight: 500; font-size: 19em; line-height: 1.2; margin-top: .26em; }
+.taskbar .clock span { display: block; font-size: 12em; line-height: 1.2; opacity: .6; margin-top: .2em; }
+</style>
+</head>
+<body>
+<div class="stage" id="stage">
+  <canvas id="env"></canvas>
+  <div class="world"><div class="ring" id="ring"></div></div>
+</div>
+<script src="../sclimmer.js"></script>
+<script>
+if (location.hash === '#mask') document.documentElement.classList.add('mask');
+var G = {
+  minimize: 'M240-440q-17 0-28.5-11.5T200-480q0-17 11.5-28.5T240-520h480q17 0 28.5 11.5T760-480q0 17-11.5 28.5T720-440H240Z',
+  seat: 'M200-120q-17 0-28.5-11.5T160-160v-120q0-33 23.5-56.5T240-360h480q33 0 56.5 23.5T800-280v120q0 17-11.5 28.5T760-120q-17 0-28.5-11.5T720-160v-120H240v120q0 17-11.5 28.5T200-120Zm-20-280q-25 0-42.5-17.5T120-460q0-25 17.5-42.5T180-520q25 0 42.5 17.5T240-460q0 25-17.5 42.5T180-400Zm100 0v-360q0-33 23.5-56.5T360-840h240q33 0 56.5 23.5T680-760v360H280Zm500 0q-25 0-42.5-17.5T720-460q0-25 17.5-42.5T780-520q25 0 42.5 17.5T840-460q0 25-17.5 42.5T780-400Z',
+  close: 'M480-424 284-228q-11 11-28 11t-28-11q-11-11-11-28t11-28l196-196-196-196q-11-11-11-28t11-28q11-11 28-11t28 11l196 196 196-196q11-11 28-11t28 11q11 11 11 28t-11 28L536-480l196 196q11 11 11 28t-11 28q-11 11-28 11t-28-11L480-424Z',
+  apps: 'M240-160q-33 0-56.5-23.5T160-240q0-33 23.5-56.5T240-320q33 0 56.5 23.5T320-240q0 33-23.5 56.5T240-160Zm240 0q-33 0-56.5-23.5T400-240q0-33 23.5-56.5T480-320q33 0 56.5 23.5T560-240q0 33-23.5 56.5T480-160Zm240 0q-33 0-56.5-23.5T640-240q0-33 23.5-56.5T720-320q33 0 56.5 23.5T800-240q0 33-23.5 56.5T720-160ZM240-400q-33 0-56.5-23.5T160-480q0-33 23.5-56.5T240-560q33 0 56.5 23.5T320-480q0 33-23.5 56.5T240-400Zm240 0q-33 0-56.5-23.5T400-480q0-33 23.5-56.5T480-560q33 0 56.5 23.5T560-480q0 33-23.5 56.5T480-400Zm240 0q-33 0-56.5-23.5T640-480q0-33 23.5-56.5T720-560q33 0 56.5 23.5T800-480q0 33-23.5 56.5T720-400ZM240-640q-33 0-56.5-23.5T160-720q0-33 23.5-56.5T240-800q33 0 56.5 23.5T320-720q0 33-23.5 56.5T240-640Zm240 0q-33 0-56.5-23.5T400-720q0-33 23.5-56.5T480-800q33 0 56.5 23.5T560-720q0 33-23.5 56.5T480-640Zm240 0q-33 0-56.5-23.5T640-720q0-33 23.5-56.5T720-800q33 0 56.5 23.5T800-720q0 33-23.5 56.5T720-640Z',
+  keyboard: 'M160-200q-33 0-56.5-23.5T80-280v-400q0-33 23.5-56.5T160-760h640q33 0 56.5 23.5T880-680v400q0 33-23.5 56.5T800-200H160Zm200-120h240q17 0 28.5-11.5T640-360q0-17-11.5-28.5T600-400H360q-17 0-28.5 11.5T320-360q0 17 11.5 28.5T360-320ZM240-560q17 0 28.5-11.5T280-600q0-17-11.5-28.5T240-640q-17 0-28.5 11.5T200-600q0 17 11.5 28.5T240-560Zm120 0q17 0 28.5-11.5T400-600q0-17-11.5-28.5T360-640q-17 0-28.5 11.5T320-600q0 17 11.5 28.5T360-560Zm120 0q17 0 28.5-11.5T520-600q0-17-11.5-28.5T480-640q-17 0-28.5 11.5T440-600q0 17 11.5 28.5T480-560Zm120 0q17 0 28.5-11.5T640-600q0-17-11.5-28.5T600-640q-17 0-28.5 11.5T560-600q0 17 11.5 28.5T600-560Zm120 0q17 0 28.5-11.5T760-600q0-17-11.5-28.5T720-640q-17 0-28.5 11.5T680-600q0 17 11.5 28.5T720-560ZM240-440q17 0 28.5-11.5T280-480q0-17-11.5-28.5T240-520q-17 0-28.5 11.5T200-480q0 17 11.5 28.5T240-440Zm120 0q17 0 28.5-11.5T400-480q0-17-11.5-28.5T360-520q-17 0-28.5 11.5T320-480q0 17 11.5 28.5T360-440Zm120 0q17 0 28.5-11.5T520-480q0-17-11.5-28.5T480-520q-17 0-28.5 11.5T440-480q0 17 11.5 28.5T480-440Zm120 0q17 0 28.5-11.5T640-480q0-17-11.5-28.5T600-520q-17 0-28.5 11.5T560-480q0 17 11.5 28.5T600-440Zm120 0q17 0 28.5-11.5T760-480q0-17-11.5-28.5T720-520q-17 0-28.5 11.5T680-480q0 17 11.5 28.5T720-440Z',
+  drag: 'M360-160q-33 0-56.5-23.5T280-240q0-33 23.5-56.5T360-320q33 0 56.5 23.5T440-240q0 33-23.5 56.5T360-160Zm240 0q-33 0-56.5-23.5T520-240q0-33 23.5-56.5T600-320q33 0 56.5 23.5T680-240q0 33-23.5 56.5T600-160ZM360-400q-33 0-56.5-23.5T280-480q0-33 23.5-56.5T360-560q33 0 56.5 23.5T440-480q0 33-23.5 56.5T360-400Zm240 0q-33 0-56.5-23.5T520-480q0-33 23.5-56.5T600-560q33 0 56.5 23.5T680-480q0 33-23.5 56.5T600-400ZM360-640q-33 0-56.5-23.5T280-720q0-33 23.5-56.5T360-800q33 0 56.5 23.5T440-720q0 33-23.5 56.5T360-640Zm240 0q-33 0-56.5-23.5T520-720q0-33 23.5-56.5T600-800q33 0 56.5 23.5T680-720q0 33-23.5 56.5T600-640Z',
+  bell: 'M200-200q-17 0-28.5-11.5T160-240q0-17 11.5-28.5T200-280h40v-280q0-83 50-147.5T420-792v-28q0-25 17.5-42.5T480-880q25 0 42.5 17.5T540-820v28q80 20 130 84.5T720-560v280h40q17 0 28.5 11.5T800-240q0 17-11.5 28.5T760-200H200ZM480-80q-33 0-56.5-23.5T400-160h160q0 33-23.5 56.5T480-80Z'
+};
+function glyph(name, style) {
+  return '<svg viewBox="0 -960 960 960" style="' + (style || '') + '"><path d="' + G[name] + '"/></svg>';
+}
+
+// Scene numbers, all in ring px. R is the windows' distance from the eye.
+var R = 2400, GAP = 60;
+var WINDOWS = [
+  { img: 'helium', icon: 'helium', w: 1569, h: 961, scale: 0.56, title: 'It finally happened... - YouTube - Helium' },
+  { img: 't3code', icon: 't3code', w: 1527, h: 865, scale: 0.66, title: 'T3 Code (Nightly)' },
+  { img: 'discord', icon: 'discord', w: 1280, h: 720, scale: 0.68, title: '#general | Infinite Fan Group - Discord' }
+];
+var ring = document.getElementById('ring');
+
+function yawOf(width) { return 2 * Math.atan(width / 2 / R) * 180 / Math.PI; }
+function gapYaw() { return yawOf(GAP); }
+
+// Sides are laid out from the center window outwards, edge to edge with GAP between.
+var sizes = WINDOWS.map(function (w) { return [w.w * w.scale, w.h * w.scale]; });
+var yaws = [0, 0, 0];
+yaws[0] = (yawOf(sizes[1][0]) + yawOf(sizes[0][0])) / 2 + gapYaw();
+yaws[2] = -((yawOf(sizes[1][0]) + yawOf(sizes[2][0])) / 2 + gapYaw());
+
+WINDOWS.forEach(function (w, i) {
+  var W = sizes[i][0], H = sizes[i][1];
+  var el = document.createElement('div');
+  el.className = 'win';
+  // windows of a row share their bottom edge
+  var bottom = 250;
+  el.style.transform = 'rotateY(' + yaws[i] + 'deg) translateZ(' + (-R) + 'px)';
+  var k = 2.35;  // px per pill unit
+  el.innerHTML =
+    '<img class="surface" src="shots/' + w.img + '.png" style="left:' + (-W / 2) + 'px;top:' + (bottom - H) + 'px;width:' + W + 'px;height:' + H + 'px">' +
+    '<div class="pill" style="font-size:' + k + 'px;top:' + (bottom + 44) + 'px">' +
+      '<img src="shots/' + w.icon + '-icon.png" alt="">' +
+      '<span class="t">' + w.title + '</span>' +
+      glyph('minimize', 'left:129em') + glyph('seat', 'left:148em') + glyph('close', 'left:167em') +
+    '</div>' +
+    (i !== 1 ? '' : '<div class="gbar" style="font-size:' + k + 'px;width:96em;margin-left:-48em;top:' + (bottom + 44 + 22 * k + 12 * k) + 'px"></div>');  // one group, one bar
+  ring.appendChild(el);
+});
+
+// The taskbar, nearer and lower, tilted back 34°.
+var tb = document.createElement('div');
+tb.className = 'taskbar';
+var apps = ['helium', 't3code', 'discord'];
+var span = apps.length * 56, bw = 82 + span + 50 + 296 - 74;
+var slots = apps.map(function (a, i) {
+  var x = 8 + i * 56;
+  return '<img class="slot" src="shots/' + a + '-icon.png" style="left:' + (x + 7) + 'em">' +
+    '<i class="run" style="left:' + (x + 19) + 'em"></i>';
+}).join('');
+var tools = 8 + span + 50 + 40;
+tb.innerHTML =
+  '<div class="glass launch">' + glyph('apps', 'width:38em;height:38em') + '</div>' +
+  '<div class="glass bar" style="width:' + bw + 'em">' + slots +
+    '<div class="tool" style="left:' + tools + 'em">' + glyph('keyboard', 'width:30em;height:30em') + '</div>' +
+    '<div class="tool" style="left:' + (tools + 60) + 'em">' + glyph('bell', 'width:29em;height:29em') + '</div>' +
+    '<div class="clock"><b>15:56</b><span>Mon 21 Dec</span></div>' +
+    '<div class="tool" style="right:-6em;opacity:.5">' + glyph('drag', 'width:22em;height:22em') + '</div>' +
+  '</div>';
+tb.style.fontSize = '1px';
+tb.style.width = (64 + 10 + bw) + 'px';
+tb.style.left = -(64 + 10 + bw) / 2 + 'px';
+tb.style.transform = 'translateY(300px) translateZ(-1500px) rotateX(34deg)';
+ring.appendChild(tb);
+
+// Veron's own Sclimmer: the "pxlkt" scene in the sunset palette (src/environment.glsl).
+var c = document.getElementById('env');
+new Sclimmer(c, { seed: 'pxlkt', settings: { exposure: 0.85 }, maxPixels: 6000000 });
+</script>
+</body>
+</html>

@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Veron</title>
+  <meta name="description" content="Bring your windows into 3D space">
+  <meta name="theme-color" content="#000000">
+  <meta name="color-scheme" content="dark">
+  <link rel="preload" href="fonts/saira.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <canvas id="sky" aria-hidden="true"></canvas>
+  <header>
+    <a class="logo" href="./">veron</a>
+    <button id="join" type="button">Join with a code</button>
+  </header>
+  <main>
+    <section class="hero">
+      <div class="title">
+        <h1>Bring your windows into 3D space</h1>
+        <p>Not a 2D screen. Use your computer in a way that just makes sense for VR.</p>
+        <p class="actions">
+          <a class="button primary" href="https://github.com/pxlkt/veron/releases/latest">
+            <svg viewBox="0 -960 960 960" aria-hidden="true"><path d="M480-320 280-520l56-58 104 104v-326h80v326l104-104 56 58-200 200ZM240-160q-33 0-56.5-23.5T160-240v-120h80v120h480v-120h80v120q0 33-23.5 56.5T720-160H240Z"/></svg>
+            Download
+          </a>
+          <a class="button" href="https://github.com/pxlkt/veron">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.58.11.79-.25.79-.56v-1.97c-3.2.7-3.87-1.54-3.87-1.54-.52-1.33-1.28-1.69-1.28-1.69-1.04-.71.08-.7.08-.7 1.15.08 1.76 1.18 1.76 1.18 1.03 1.76 2.69 1.25 3.35.96.1-.75.4-1.25.73-1.54-2.55-.29-5.24-1.28-5.24-5.68 0-1.25.45-2.28 1.18-3.08-.12-.29-.51-1.46.11-3.04 0 0 .97-.31 3.17 1.18a11 11 0 0 1 5.77 0c2.2-1.49 3.17-1.18 3.17-1.18.63 1.58.23 2.75.11 3.04.74.8 1.18 1.83 1.18 3.08 0 4.41-2.69 5.38-5.25 5.67.41.36.78 1.06.78 2.14v3.17c0 .31.21.68.8.56A11.5 11.5 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5z"/></svg>
+            GitHub
+          </a>
+        </p>
+      </div>
+      <!-- Made by hero/render.py -->
+      <div class="windows"><img src="img/windows.png" width="3784" height="1077" alt="Helium, T3 Code and Discord side by side above Veron's taskbar"></div>
+    </section>
+    <!-- The pictures are made by panels.py -->
+    <section class="feature">
+      <div class="words">
+        <h2>View your apps at a glance</h2>
+        <p>Veron integrates with Discord, T3 Code, and media players. View and interact with them without opening their apps.</p>
+      </div>
+      <div class="shots now">
+        <img src="img/call-pill.png" width="615" height="74" loading="lazy" alt="A Discord call: who is in it, and buttons for the microphone, sound and leaving">
+        <img src="img/music-pill.png" width="480" height="74" loading="lazy" alt="A song that is playing">
+        <img src="img/threads-pill.png" width="491" height="161" loading="lazy" alt="Three agent threads: working, needing input and done">
+      </div>
+    </section>
+    <section class="feature">
+      <div class="words">
+        <h2>Type without typing</h2>
+        <p>This isn’t iOS - simply press a button to dictate in any window with high quality transcriptions.</p>
+      </div>
+      <div class="shots">
+        <img src="img/dictation.png" width="739" height="67" loading="lazy" alt="Speech written down as it is said">
+        <img src="img/taskbar.png" width="1001" height="108" loading="lazy" alt="The taskbar, its turquoise bars moving with the voice">
+      </div>
+    </section>
+    <section class="feature">
+      <div class="words">
+        <h2>A big screen, anywhere</h2>
+        <p>Switch any window to theater mode to watch &amp; play in a 3D environment.</p>
+      </div>
+      <div class="shots wide">
+        <img src="img/theater.png" width="760" height="524" loading="lazy" alt="The theater panel: four rooms and a seat map">
+      </div>
+    </section>
+    <section class="feature">
+      <div class="words">
+        <h2>Open a game without reaching for a controller</h2>
+        <p>Launch any game from Steam, and double tap your controllers together to use them to control your experience.</p>
+      </div>
+      <div class="shots wide">
+        <img src="img/games.png" width="1005" height="679" loading="lazy" alt="The launcher with a library of games">
+      </div>
+    </section>
+    <section class="feature">
+      <div class="words">
+        <h2>Bring your friends</h2>
+        <p>Send anyone a code to join your theater in their browser or headset. Stream a game, watch a movie together, or just chat.</p>
+      </div>
+      <div class="shots">
+        <img src="img/lobby.png" width="908" height="524" loading="lazy" alt="A lobby, with its code, picture settings and five players">
+      </div>
+    </section>
+  </main>
+  <footer>&copy; 2026 pxlkt</footer>
+
+  <!-- The code form of ../web/index.html -->
+  <dialog aria-labelledby="ask">
+    <form>
+      <h2 id="ask">Join with a code</h2>
+      <div>
+        <input aria-label="First word" autocapitalize="off" autocomplete="off" spellcheck="false" required>
+        <i></i>
+        <input aria-label="Second word" autocapitalize="off" autocomplete="off" spellcheck="false" required>
+        <i></i>
+        <input aria-label="Third word" autocapitalize="off" autocomplete="off" spellcheck="false" required>
+        <i></i>
+        <input aria-label="Fourth word" autocapitalize="off" autocomplete="off" spellcheck="false">
+      </div>
+      <button class="button primary">Join</button>
+    </form>
+  </dialog>
+  <script src="sclimmer.js"></script>
+  <script src="main.js"></script>
+</body>
+</html>
