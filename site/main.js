@@ -121,10 +121,14 @@ for (const film of document.querySelectorAll(".film")) {
       if (i !== now || !scene.here || paused || (waits && !scene.there)) return;
       await videos[i].play();
       // The next one is there by the time this one is over.
-      await get((i + 1) % videos.length);
+      get((i + 1) % videos.length).catch(console.warn);
     } catch (e) {
-      // Being paused before it began is no trouble, and else its picture stays.
-      if (e.name !== "AbortError") console.warn(e);
+      // Being paused before it began is no trouble. Else its picture stays, and the
+      // button says that it does not play: an iPhone that saves power has it asked for.
+      if (e.name === "AbortError" || i !== now || paused) return;
+      console.warn(e);
+      paused = true;
+      update();
     }
   };
   let gone;
