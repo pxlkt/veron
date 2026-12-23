@@ -55,8 +55,39 @@ jobs:
           path: packaging/out/*
           compression-level: 0
           if-no-files-found: error
-  publish:
+  # Each is installed on a system that has nothing yet, and starts there.
+  try:
     needs: [arch, portable]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - image: archlinux:latest
+            install: >-
+              printf '[multilib]\nInclude = /etc/pacman.d/mirrorlist\n' >> /etc/pacman.conf &&
+              pacman -Syu --noconfirm && pacman -U --noconfirm ./veron-x86_64.pkg.tar.zst
+          - image: ubuntu:24.04
+            install: apt-get update && apt-get install -y ./veron-amd64.deb
+          - image: debian:13
+            install: apt-get update && apt-get install -y ./veron-amd64.deb
+          - image: fedora:latest
+            install: dnf install -y ./veron-x86_64.rpm
+          - image: opensuse/tumbleweed
+            install: zypper --non-interactive install --allow-unsigned-rpm ./veron-x86_64.rpm
+    name: try (${{ matrix.image }})
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: out
+          merge-multiple: true
+      - name: Install it and start it
+        env:
+          IMAGE: ${{ matrix.image }}
+          INSTALL: ${{ matrix.install }}
+        run: docker run --rm -v "$PWD/out:/out" -w /out "$IMAGE" sh -ec "$INSTALL; veron --version"
+  publish:
+    needs: [arch, portable, try]
     runs-on: ubuntu-latest
     permissions:
       contents: write

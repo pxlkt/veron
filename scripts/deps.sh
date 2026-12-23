@@ -20,17 +20,18 @@ elif has apt-get; then
         mesa-vulkan-drivers pipewire pipewire-bin pipewire-pulse pkg-config procps pulseaudio-utils python3 \
         python3-gi swh-plugins unzip xdg-utils xwayland
 elif has dnf || has zypper; then
-    # By what is in them, as the two call their packages differently.
-    set -- gcc-c++ clang-devel cmake curl git unzip /usr/bin/glslc /usr/bin/pkg-config /usr/bin/Xwayland \
-        /usr/bin/pw-cat /usr/bin/pactl /usr/bin/pgrep /usr/bin/xdg-open
+    set -- clang-devel cmake curl gcc-c++ git ladspa-swh-plugins pipewire-pulseaudio pulseaudio-utils unzip \
+        xdg-utils
+    # Both know a library by its .pc file, however they call its package.
     for library in gdk-pixbuf-2.0 libavcodec libavfilter libavutil libdrm libpipewire-0.3 libswscale openssl \
         pangocairo vulkan xkbcommon; do
         set -- "$@" "pkgconfig($library)"
     done
     if has dnf; then
-        root dnf install "$@" ladspa-swh-plugins mesa-vulkan-drivers pipewire-pulseaudio python3-gobject-base
+        root dnf install "$@" glslc mesa-vulkan-drivers pipewire-utils procps-ng python3-gobject-base \
+            xorg-x11-server-Xwayland
     else
-        root zypper install "$@" ladspa-swh-plugins pipewire-pulseaudio python3-gobject
+        root zypper install "$@" pipewire-tools procps python3-gobject shaderc xwayland
     fi
 else
     echo 'No package manager here that this knows. docs/ARCHITECTURE.md, under Run, says what veron needs.' >&2
