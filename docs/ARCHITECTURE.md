@@ -29,7 +29,10 @@ its apps stay when SteamVR, Steam or the headset go.
 
 ## Run
 
-Use Linux with Rust, CMake, a C++ compiler, libclang, libxkbcommon,
+`scripts/deps.sh` installs all of this on Arch, Debian, Ubuntu, Fedora and
+openSUSE, and .github/workflows/build.yml builds veron with it on each.
+
+Use Linux with Rust, Bun, CMake, a C++ compiler, libclang, libxkbcommon,
 PangoCairo, GdkPixbuf, glslc, FFmpeg's libraries with pkg-config, and a
 Vulkan 1.1 graphics/compute device with VK_KHR_push_descriptor. Install
 Xwayland for X11 clients. The binary uses the actions, services, scripts and

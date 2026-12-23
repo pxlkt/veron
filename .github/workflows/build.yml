@@ -1,0 +1,48 @@
+# Builds veron as the README says to, on every system that scripts/deps.sh knows.
+name: Build from source
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, 'build/**']
+    paths: [scripts/deps.sh, scripts/build.sh, scripts/vulkan-sdk.sh, build.rs, Cargo.lock, .github/workflows/build.yml]
+permissions:
+  contents: read
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        # What the interface is drawn with for the browser: no graphics card here.
+        include:
+          - image: archlinux:base-devel
+            before: pacman -Syu --noconfirm git vulkan-swrast
+          - image: ubuntu:24.04
+            before: apt-get update && apt-get install -y git
+          - image: debian:13
+            before: apt-get update && apt-get install -y git
+          - image: fedora:latest
+            before: dnf install -y git
+          - image: opensuse/tumbleweed
+            before: zypper --non-interactive install git libvulkan_lvp
+    name: ${{ matrix.image }}
+    runs-on: ubuntu-latest
+    container: ${{ matrix.image }}
+    steps:
+      - name: Prepare
+        run: ${{ matrix.before }}
+      - uses: actions/checkout@v4
+      - name: Install what it needs
+        shell: sh
+        run: |
+          # Nobody is here to say yes.
+          mkdir -p /etc/apt/apt.conf.d && echo 'APT::Get::Assume-Yes "true";' > /etc/apt/apt.conf.d/yes
+          ! command -v dnf || echo 'assumeyes=True' >> /etc/dnf/dnf.conf
+          ! command -v zypper || { mkdir -p /ci && printf '#!/bin/sh\nexec /usr/bin/zypper --non-interactive "$@"\n' > /ci/zypper && chmod +x /ci/zypper; }
+          ! command -v pacman || { mkdir -p /ci && printf '#!/bin/sh\nexec /usr/bin/pacman --noconfirm "$@"\n' > /ci/pacman && chmod +x /ci/pacman; }
+          PATH=/ci:$PATH scripts/deps.sh
+      - name: Build
+        shell: bash
+        run: |
+          . packaging/env.sh
+          scripts/build.sh
+          test -x target/release/veron && test -f web/dist/index.html

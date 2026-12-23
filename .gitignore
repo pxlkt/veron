@@ -1,5 +1,7 @@
 /target
 /.vulkan-sdk
+# cloudflared, from scripts/deps.sh
+/bin
 __pycache__/
 # Mockups, renders and sound sources: too big, and not all of it is ours.
 /design

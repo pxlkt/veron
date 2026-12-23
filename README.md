@@ -40,15 +40,14 @@ There are also release packages in the Releases tab.
 
 ## Compiling
 
-```zsh
-sudo pacman -S --needed base-devel git rust cmake clang shaderc vulkan-headers spirv-headers \
-  pango gdk-pixbuf2 libxkbcommon xorg-xwayland python-gobject pipewire-audio pipewire-pulse libpulse swh-plugins ffmpeg
+```sh
 git clone https://github.com/pxlkt/veron && cd veron
+scripts/deps.sh
 scripts/build.sh
 scripts/steam-install.py
 ```
 
-You also need [Bun](https://bun.sh), which builds the page that friends without Veron join lobbies in. Close SteamVR before that last step, then open Veron from your SteamVR library. Keep the folder, since Veron runs from it.
+`deps.sh` installs what Veron needs on Arch, Debian, Ubuntu, Fedora and openSUSE, plus [Rust](https://rustup.rs) and [Bun](https://bun.sh) if you don't have them. On anything else, [here's what to install](docs/ARCHITECTURE.md#run). Close SteamVR before the last step, then open Veron from your SteamVR library. Keep the folder, since Veron runs from it.
 
 ## License
 
