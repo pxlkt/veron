@@ -87,7 +87,7 @@ main { overflow-x: clip; }
 .stage { position: relative; width: 100%; height: 100vh; height: 100svh; overflow: hidden; }
 .js .scene { height: calc((1 + var(--turn) + var(--stay)) * 100svh); --turn: .8; --stay: .55; pointer-events: none; }
 .js .scene + .scene { margin-top: calc((-1 - var(--turn)) * 100svh); height: calc((1 + 2 * var(--turn) + var(--stay)) * 100svh); }
-.js .scene:last-child { height: calc((1 + var(--turn)) * 100svh); }
+.js .scene:last-child { height: calc(var(--turn) * 100svh + 100lvh); }
 .js .stage { position: sticky; top: 0; opacity: calc(var(--in, 1) * (1 - var(--out, 0))); }
 .js .here .stage { pointer-events: auto; }
 /* A scene does not only fade: it is still going past. */
@@ -128,6 +128,10 @@ main { overflow-x: clip; }
 }
 .words p { max-width: 44ch; margin: 16px 0 0; font-size: clamp(17px, 1.5vw, 21px); line-height: 1.4; color: rgb(255 255 255 / 84%); text-wrap: pretty; text-shadow: 0 0 16px rgb(0 0 0 / 70%); }
 .reel, .reel > div, .reel img, .reel video { position: absolute; inset: 0; width: 100%; height: 100%; }
+/* A phone's address bar goes as one scrolls, and leaves more to fill than a stage:
+   what meets the bottom edge goes on as far as that can be. */
+:is(.film, .speech) .stage { overflow: visible; }
+.reel { height: 100lvh; overflow: hidden; }
 .reel img, .reel video { object-fit: cover; }
 /* The one that comes fades in over the one that goes, which still moves. */
 .reel > div { visibility: hidden; }
@@ -204,7 +208,7 @@ main { overflow-x: clip; }
 .speech h2 span { transition: opacity .25s, color .5s; }
 .speech h2 .unsaid { opacity: 0; }
 .speech h2 .fresh { color: #3ee8d6; }
-.speech canvas { position: absolute; inset: auto 0 0; width: 100%; height: 46%; }
+.speech canvas { position: absolute; inset: auto 0 calc(100svh - 100lvh); width: 100%; height: 46%; }
 
 .install .stage { display: grid; grid-template-columns: minmax(0, 1fr); align-content: center; justify-items: center; padding: 0 20px; text-align: center; }
 .install h2 { font-size: clamp(54px, min(10vw, 22svh), 180px); }
@@ -237,7 +241,7 @@ main { overflow-x: clip; }
   .glance h2 { font-size: min(11.4vw, 72px); }
   /* The film ends behind the words, so that what is in it stands above them. */
   .reel { background: #0b0810; }
-  .reel img, .reel video { height: 80%; mask-image: linear-gradient(#000 72%, transparent); }
+  .reel img, .reel video { height: 80svh; mask-image: linear-gradient(#000 72%, transparent); }
   .reel:has([data-film="friends"]) :is(img, video) { object-position: 58% 50%; }
   .over:has(#play) { align-items: center; }
   .over #play { font-size: min(9.6vw, 56px); }

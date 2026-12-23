@@ -18,8 +18,10 @@ try {
 document.documentElement.classList.add("js");
 const scenes = [...document.querySelectorAll(".scene")].map((el) => ({ el, in: 0, out: 0, near: false, here: false, there: false, told: [] }));
 const smooth = (v) => ((v = Math.min(Math.max(v, 0), 1)), v * v * (3 - 2 * v));
+const stage = document.querySelector(".stage");
 function place() {
-  const high = innerHeight;
+  // As the scenes are, whether or not a phone shows its address bar.
+  const high = stage.offsetHeight;
   const tops = scenes.map((s) => s.el.getBoundingClientRect().top);
   // As --turn in style.css.
   const turn = high * 0.8;
@@ -66,7 +68,7 @@ const sceneOf = (el) => scenes.find((s) => s.el.contains(el));
 document.querySelector("main").addEventListener("focusin", (e) => {
   const i = scenes.indexOf(sceneOf(e.target));
   if (scenes[i].el.classList.contains("here")) return;
-  scrollTo({ top: scrollY + scenes[i].el.getBoundingClientRect().top + (i ? innerHeight * 0.85 : 0), behavior: "instant" });
+  scrollTo({ top: scrollY + scenes[i].el.getBoundingClientRect().top + (i ? stage.offsetHeight * 0.85 : 0), behavior: "instant" });
 });
 
 const draw = (button, path) => {
