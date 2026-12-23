@@ -30,9 +30,13 @@ There's more to discover.
 
 ## Installation
 
-Right now, Veron is tied to Arch Linux, x86-64, and SteamVR. How well it works on NVIDIA GPUs is untested. Here's the install command:
+Right now, Veron is tied to x86-64 and SteamVR, plus it shall forever only work on Linux. How well it works on NVIDIA GPUs is untested. Here's the install command:
 
-Is what I WOULD say if there was a release yet. But there isn't. Compile it yourself
+```sh
+curl -fsSL https://raw.githubusercontent.com/pxlkt/veron/main/packaging/install.sh | sh
+```
+
+There are also release packages in the Releases tab.
 
 ## Compiling
 
