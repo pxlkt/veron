@@ -3,12 +3,13 @@ import tworpian from "../../../../assets/avatars/tworpian/avatar.json";
 import { read } from "../../../src/avatar/folder.ts";
 import { Avatar, PLAIN } from "../../../src/avatar/mod.ts";
 import type { Matrix, Pair } from "../../../src/ui/geom.ts";
-import { IDLE, Router, type Sample, touch } from "../../../src/ui/mod.ts";
+import { type Desktop, IDLE, Router, type Sample, touch } from "../../../src/ui/mod.ts";
 import { Registry } from "../../../src/ui/registry.ts";
 import type { Message } from "../../../src/ui/shell/services.ts";
 import * as camera from "../../../src/ui/shell/camera.ts";
 import * as shell from "../../../src/ui/shell/mod.ts";
 import * as share from "../../../src/ui/shell/share.ts";
+import { worn } from "../../../src/ui/shell/lobby.ts";
 import { NOBODY } from "../../../src/ui/shell/tags.ts";
 import * as theater from "../../../src/ui/shell/theater.ts";
 
@@ -60,6 +61,8 @@ export function* play(
     }
   });
   const d = r.desktop;
+  // Waves go by the clock that is played.
+  d.shell.theater.tides = 0;
   let [n, last] = [0, "the start"];
   for (const step of steps) {
     if (typeof step === "object" && "Look" in step) {
@@ -144,6 +147,13 @@ export function* play(
     } else share.ready(r, step.Live);
   }
 }
+/** How they stir the water, at a few places round them, and whether drops fly. */
+function stirred({ shell: { splash, theater } }: Desktop): [boolean, number[]] | null {
+  const { walk } = theater.seat[0];
+  if (!splash || !walk) return null;
+  const [x, , z] = walk.at;
+  return [splash.count() > 0, [0, 1, 2, 3, 4].map((i) => splash.at([x + 0.4 * i, z + 0.2 * i]))];
+}
 function look(r: Registry, rust: Look): Look {
   const d = r.desktop;
   const s = d.shell;
@@ -163,6 +173,9 @@ function look(r: Registry, rust: Look): Look {
       return met && { key: met.spec.key, distance: met.distance, action: met.action };
     }),
     world: s.theater.world(d.now, d.layout.stands()),
+    worn: worn(d).map(({ item, pose }) => [item, pose]),
+    splash: stirred(d),
+    steps: s.steps.taken,
     glowing: s.theater.glowing,
     amount: s.theater.amount(d.now),
     watching: s.theater.watching(),

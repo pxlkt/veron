@@ -16,7 +16,14 @@ void main(){
     float a;
     if(p.look.x<.5){
         // A premultiplied picture.
-        color=texture(picture,uv)*p.shape.w;
+        // One on a small screen far off has many pixels in one of ours, which
+        // would flicker as the head moves.
+        vec2 wide=fwidth(uv);
+        ivec2 n=clamp(ivec2(wide*vec2(textureSize(picture,0))*.5+.5),1,4);
+        color=vec4(0.);
+        for(int j=0;j<n.y;j++)for(int i=0;i<n.x;i++)
+            color+=textureLod(picture,uv+wide*((vec2(i,j)+.5)/vec2(n)-.5),0.);
+        color*=p.shape.w/float(n.x*n.y);
         a=color.a;
     }else if(p.look.x<2.5){
         if(p.look.x<1.5){

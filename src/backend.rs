@@ -206,6 +206,9 @@ impl Backend {
             .filter(|id| self.panels.get(id).is_some_and(|p| p.revision > 0));
         let sky = self.clock.sky(&r.desktop, screen.is_some());
         isolate(self.light(&sky, screen), "environment")?;
+        if let (Some((_, hall)), Some(splash)) = (&mut self.room, &r.desktop.shell.splash) {
+            isolate(hall.stir(splash), "water")?
+        }
         let backdrop = Backdrop {
             sky: &self.panorama,
             windows: films(&self.panels),
@@ -391,6 +394,7 @@ impl Backend {
             film: self.film.image(),
             quads: blank.into_iter().chain(film).collect(),
             people: shell::camera::people(r),
+            worn: shell::lobby::worn(&r.desktop),
             own: None,
             controllers: false,
             porthole: None,
@@ -512,6 +516,7 @@ impl Backend {
             film: self.film.image(),
             quads,
             people: shell::lobby::people(r),
+            worn: shell::lobby::worn(d),
             own: shell::me::person(d),
             controllers: d.shell.theater.menu || !d.shell.me.handed(),
             porthole: d.shell.porthole.seen(d.now),

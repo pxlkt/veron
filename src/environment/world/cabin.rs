@@ -67,6 +67,7 @@ pub(super) fn part() -> Part {
     Part {
         label: Some(("Cabin", [0.6, 38.7])),
         screen: TV,
+        copies: vec![],
         stage: turned(CHEST, [CHESTS[0], CHESTS[1]], TV.angles[0]),
         across,
         area: [[-far, DOORWAY], [far; 2]],
@@ -150,13 +151,15 @@ pub(super) fn seats() -> impl Iterator<Item = Seat> {
     bench.chain(indoors).chain(stools)
 }
 
-pub(super) fn floors() -> [Floor; 2] {
+pub(super) fn floors() -> [Floor; 3] {
     [
-        Floor::new([[-WIDE, PORCH], [WIDE, FRONT]], BOARDS),
+        Floor::new([[-WIDE, PORCH], [WIDE, FRONT]], BOARDS).of(Tread::Boards),
         Floor::new(
             [[-SIDE - THICK, FRONT - THICK], [SIDE + THICK, BACK + THICK]],
             FLOOR,
         ),
+        // The rug.
+        Floor::new([[-1.7, 37.75], [1., 39.75]], FLOOR).of(Tread::Carpet),
     ]
 }
 pub(super) fn walls() -> impl Iterator<Item = Area> {

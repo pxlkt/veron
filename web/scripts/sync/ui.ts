@@ -12,7 +12,7 @@ const SOURCES = [
   "src/ui/**/*.rs",
   "src/{chrome,environment,geom,glyph,icons,input,layout,registry}.rs",
   "src/environment/world.rs",
-  "src/environment/world/{cabin,cinema,lake,penthouse,walk}.rs",
+  "src/environment/world/{cabin,cinema,lake,penthouse,splash,walk,waves}.rs",
   "src/environment/world/penthouse/*.rs",
   "assets/**/*",
   "thumbnails/*",

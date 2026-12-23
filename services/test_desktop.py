@@ -77,6 +77,23 @@ class ServicesTest(unittest.TestCase):
             hear("100", "80")
             child.kill()
 
+    def test_the_screens_app_is_heard_while_it_makes_sound(self):
+        events = []
+        audio = Audio(lambda event, **data: events.append(data) if event == "heard" else None)
+        stream = {"index": 1, "corked": True, "sink": 0, "volume": {"l": {"value": 5}},
+                  "properties": {"application.process.id": str(os.getpid())}}
+        with patch("audio.run", side_effect=lambda *a: json.dumps([stream])):
+            audio.pid = os.getpid()
+            audio.refresh()
+            self.assertEqual(events, [])
+            stream["corked"] = False
+            audio.refresh()
+            audio.refresh()
+            self.assertEqual(events, [{"on": True}])
+            audio.pid = None
+            audio.refresh()
+            self.assertEqual(events, [{"on": True}, {"on": False}])
+
     def test_cinema_reports_missing_plugin(self):
         events = []
         with patch.dict(os.environ, {"LADSPA_PATH": "/nonexistent"}), patch("audio.run", return_value="[]") as run:

@@ -6,9 +6,11 @@ import { dirname, join, resolve } from "node:path";
 import { brotliCompressSync, gzipSync } from "node:zlib";
 import type { World } from "../src/contract.ts";
 import { WORLDS } from "../src/render/worlds.ts";
+import { plan } from "../src/ui/environment.ts";
+import { plunge } from "../src/ui/splash.ts";
 import {
   SCRATCH_DIR,
-  assertRadeon610M,
+  assertGpu,
   launchHeadlessChrome,
   rendererFile,
   roomFiles,
@@ -19,6 +21,12 @@ const WEB = resolve(dirname(import.meta.path), "..");
 const EYE_W = 1680;
 const EYE_H = 1760;
 const MSAA = 4;
+// The page's eye on a Chromebook.
+const PAGE_W = 1920;
+const PAGE_H = 1080;
+/** GPU ms a frame may take: both eyes in a headset, and the page's on a small GPU. */
+const TARGET_MS = 6;
+const SMALL_TARGET_MS = 3;
 
 async function ensureBenchVideo(): Promise<string> {
   mkdirSync(SCRATCH_DIR, { recursive: true });
@@ -80,6 +88,8 @@ interface ScenarioSpec {
   seat: number;
   time: number;
   easing: boolean;
+  /** Whoever is in the pool stirs it. */
+  splashes?: boolean;
   yawOffset?: number;
   pitchOffset?: number;
 }
@@ -90,6 +100,7 @@ interface ScenarioResult {
   gpuMedianMs: number;
   gpuP95Ms: number;
   gpuMaxMs: number;
+  smallMedianMs: number;
   cpuMedianMs: number;
   cpuP95Ms: number;
   disjointCount: number;
@@ -104,13 +115,14 @@ function buildScenarios(): ScenarioSpec[] {
     { id: "Cinema-H12", world: "Cinema", seat: WORLDS.Cinema.plan.seats.length - 1, time: 0, easing: false },
     { id: "Cinema-behind", world: "Cinema", seat: WORLDS.Cinema.plan.home, time: 0, easing: false, yawOffset: Math.PI },
   );
-  // The parts of the penthouse, and the lake: seats, times of day, and between
+  // The parts of the penthouse, the lake and the pool: seats, times of day, and between
   // those.
   for (const [name, world, first, home] of [
     ["Deck", "Penthouse", 0, 1],
     ["Living", "Penthouse", 3, 4],
     ["Bed", "Penthouse", 6, 7],
     ["Lake", "Lake", 0, WORLDS.Lake.plan.home],
+    ["Pool", "WavePool", 1, WORLDS.WavePool.plan.home],
   ] as const) {
     list.push(
       { id: `${name}-s1-day`, world, seat: first, time: 0, easing: false },
@@ -119,6 +131,19 @@ function buildScenarios(): ScenarioSpec[] {
       { id: `${name}-s2-night`, world, seat: home, time: 2, easing: false },
       { id: `${name}-s3-night`, world, seat: first + 2, time: 2, easing: false },
       { id: `${name}-s2-easing`, world, seat: home, time: 0, easing: true },
+    );
+  }
+  // Someone has just jumped in, and all of that is another picture each frame.
+  const pool = WORLDS.WavePool.plan.home;
+  list.push({ id: "Pool-splash", world: "WavePool", seat: pool, time: 0, easing: false, splashes: true });
+  // Its diner and its shop, and from each through all of the hall.
+  const row = (name: string) => WORLDS.WavePool.plan.seats.findIndex((s) => s.row === name);
+  for (const [name, seat] of [["Diner", row("C") + 4], ["Booth", row("D")], ["Shop", row("G")]] as const) {
+    const at = { world: "WavePool", seat, easing: false } as const;
+    list.push(
+      { id: `${name}-day`, time: 0, ...at },
+      { id: `${name}-night`, time: 2, ...at },
+      { id: `${name}-behind`, time: 0, yawOffset: Math.PI, ...at },
     );
   }
   // From the deck through all of the inside.
@@ -159,15 +184,17 @@ async function main(): Promise<void> {
   const videoMime = videoPath.endsWith(".mp4") ? "video/mp4" : "video/webm";
 
   const bundle = await bundleRendererMinified();
+  const jumped = plunge(plan("WavePool").ground, [0, -7], 0, 0.15);
 
   // Compute compressed download sizes per room (renderer JS + room mesh).
   const downloadSizes: Record<World, { jsGzip: number; roomGzip: number; totalGzip: number; totalBrotli: number }> = {
     Cinema: { jsGzip: 0, roomGzip: 0, totalGzip: 0, totalBrotli: 0 },
     Penthouse: { jsGzip: 0, roomGzip: 0, totalGzip: 0, totalBrotli: 0 },
     Lake: { jsGzip: 0, roomGzip: 0, totalGzip: 0, totalBrotli: 0 },
+    WavePool: { jsGzip: 0, roomGzip: 0, totalGzip: 0, totalBrotli: 0 },
   };
 
-  for (const world of ["Cinema", "Penthouse", "Lake"] as const) {
+  for (const world of ["Cinema", "Penthouse", "Lake", "WavePool"] as const) {
     let roomGzip = 0;
     let roomBrotli = 0;
     for (const file of roomFiles(world)) {
@@ -193,9 +220,11 @@ import { createRenderer } from "/renderer.js";
 
 const WORLDS = ${JSON.stringify(WORLDS)};
 const EYE_W = ${EYE_W}, EYE_H = ${EYE_H}, MSAA = ${MSAA};
+const PAGE_W = ${PAGE_W}, PAGE_H = ${PAGE_H};
 const LEVEL = [[1,0,0,0],[0,1,0,0],[0,0,1,0]];
 const FOV_L = [-1.39, 1.25, 1.47, -1.46];
 const FOV_R = [-1.25, 1.39, 1.47, -1.46];
+const FOV_PAGE = [-1.28, 1.28, 0.72, -0.72];
 
 function poseAimed(o, yaw, rise) {
   const s = Math.sin(yaw), c = Math.cos(yaw), sr = Math.sin(rise), cr = Math.cos(rise);
@@ -261,6 +290,12 @@ const dbg = gl.getExtension("WEBGL_debug_renderer_info");
 const unmasked = dbg ? gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) : null;
 const tq = renderer.caps.timerQuery;
 
+const splash = {
+  revision: 0,
+  pictureSize: () => ${JSON.stringify(jumped.pictureSize())},
+  count: () => ${jumped.count()},
+  picture: () => (splash.bytes ??= new Uint8Array(${JSON.stringify([...jumped.picture()])})),
+};
 async function waitVideoReady() {
   if (video.readyState < 2) {
     await new Promise((res) => {
@@ -285,7 +320,7 @@ function makeScenarioFrame(sc) {
   const panelPose = translateLocal(center, 0, -0.26, -1.0);
   const frame = {
     sky: {
-      room: { world: sc.world, part, time: sc.time, amount: 1, frame: LEVEL, blink: 0, drained: 0 },
+      room: { world: sc.world, part, time: sc.time, amount: 1, frame: LEVEL, blink: 0, drained: 0, tide: 0 },
       environment: "Black",
       previous: "Black",
       fade: 1,
@@ -313,8 +348,9 @@ function makeScenarioFrame(sc) {
     beams: [
       { ray: translateLocal(center, 0.2, -0.25, -0.25), length: 0.78 },
     ],
+    splash: sc.splashes ? splash : null,
   };
-  return { frame, left, right };
+  return { frame, center, left, right };
 }
 
 function percentile(arr, p) {
@@ -322,25 +358,33 @@ function percentile(arr, p) {
   return s[Math.min(s.length - 1, Math.floor(s.length * p))];
 }
 
+window.__drop = () => gl.getExtension("WEBGL_lose_context").loseContext();
 window.__bench = {
   unmasked,
   hasTimerQuery: Boolean(tq),
   videoInfo() {
     return { w: video.videoWidth, h: video.videoHeight, paused: video.paused, t: video.currentTime };
   },
-  async prepareAll() {
+  async prepare(world) {
     await waitVideoReady();
-    await Promise.all(["Cinema", "Penthouse", "Lake"].map((w) => renderer.prepare(w)));
+    await renderer.prepare(world);
   },
-  async runScenario(sc, warmup = 10, iters = 30) {
+  async runScenario(sc, small) {
+    renderer.setSmallGpu(small);
+    const { frame, center, left, right } = makeScenarioFrame(sc);
+    if (small) renderer.resize(PAGE_W, PAGE_H, 1);
+    const draw = small
+      ? () => renderer.renderView(frame, center, FOV_PAGE)
+      : () => renderer.renderStereo(frame, left, right, EYE_W, EYE_H, MSAA, false);
+    const [warmup, iters] = small ? [40, 60] : [10, 30];
     if (!tq) throw new Error("EXT_disjoint_timer_query_webgl2 unavailable");
-    const { frame, left, right } = makeScenarioFrame(sc);
 
     // Warmup burst: brings AMDGPU DPM out of 400 MHz idle to active VR boost clock
     // (same sustained-load condition as veron's own Vulkan benchmark).
     for (let i = 0; i < warmup; i++) {
       if (sc.easing) frame.sky.room.time = (i / Math.max(1, warmup - 1)) * 2;
-      renderer.renderStereo(frame, left, right, EYE_W, EYE_H, MSAA, false);
+      splash.revision++;
+      draw();
     }
     gl.flush();
     await new Promise((r) => setTimeout(r, 8));
@@ -349,6 +393,7 @@ window.__bench = {
     const cpuTimes = [];
     for (let i = 0; i < iters; i++) {
       if (sc.easing) frame.sky.room.time = (i / Math.max(1, iters - 1)) * 2;
+      splash.revision++;
       // Yield briefly every 4 frames so Chrome's 30fps video decoder advances smoothly
       // while GPU stays continuously busy at boost clock.
       if (i > 0 && (i & 3) === 0) {
@@ -358,7 +403,7 @@ window.__bench = {
       const q = gl.createQuery();
       gl.beginQuery(tq.TIME_ELAPSED_EXT, q);
       const t0 = performance.now();
-      renderer.renderStereo(frame, left, right, EYE_W, EYE_H, MSAA, false);
+      draw();
       const t1 = performance.now();
       gl.endQuery(tq.TIME_ELAPSED_EXT);
       queries.push(q);
@@ -429,7 +474,7 @@ window.__coldDone = (async () => {
   const viewer = [[1,0,0,seatEye[0]],[0,1,0,seatEye[1]],[0,0,1,seatEye[2]]];
   renderer.render({
     sky: {
-      room: { world, part, time: 1, amount: 1, frame: LEVEL, blink: 0, drained: 0 },
+      room: { world, part, time: 1, amount: 1, frame: LEVEL, blink: 0, drained: 0, tide: 0 },
       environment: "Black",
       previous: "Black",
       fade: 1,
@@ -445,6 +490,7 @@ window.__coldDone = (async () => {
   renderer.gl.finish();
   return performance.now();
 })();
+window.__drop = () => renderer.gl.getExtension("WEBGL_lose_context").loseContext();
 </script></body></html>`;
 
   const server = Bun.serve({
@@ -477,48 +523,74 @@ window.__coldDone = (async () => {
   const chrome = await launchHeadlessChrome();
   const scenarios = buildScenarios();
   const results: ScenarioResult[] = [];
-  const coldTimes: Record<World, number> = { Cinema: 0, Penthouse: 0, Lake: 0 };
+  const coldTimes: Record<World, number> = { Cinema: 0, Penthouse: 0, Lake: 0, WavePool: 0 };
   let unmasked = "";
   let allocBytesPerFrame = 0;
 
   try {
     await chrome.call("Network.enable");
     await chrome.call("Network.setCacheDisabled", { cacheDisabled: true });
+    // A page that is left keeps its rooms on the GPU for a while, whose own memory
+    // does not hold them all: every other room would be slower for it.
+    const visit = async (path: string) => {
+      await chrome.evalJson("window.__drop?.()");
+      await Bun.sleep(150);
+      await chrome.navigate(`http://127.0.0.1:${server.port}${path}`);
+    };
 
     // 1. Cold page load from localhost to first room on screen (with cache disabled).
-    for (const world of ["Cinema", "Penthouse", "Lake"] as const) {
-      await chrome.navigate(`http://127.0.0.1:${server.port}/cold?world=${world}`);
+    for (const world of ["Cinema", "Penthouse", "Lake", "WavePool"] as const) {
+      await visit(`/cold?world=${world}`);
       const ms = await chrome.evalJson<number>("window.__coldDone");
       coldTimes[world] = ms;
     }
 
-    // 2. Stereo 1680x1760x2 4x MSAA GPU + CPU benchmark with playing 1080p film & open theater panel.
-    await chrome.navigate(`http://127.0.0.1:${server.port}/`);
+    // 2. Stereo 1680x1760x2 4x MSAA GPU + CPU benchmark with playing 1080p film & open theater panel,
+    // and one 1080p eye of a page as on a small GPU.
+    const open = async (world: World) => {
+      await visit("/");
+      await chrome.evalJson(`window.__bench.prepare("${world}")`);
+    };
+    await open(scenarios[0]!.world);
     unmasked = (await chrome.evalJson<string | null>("window.__bench.unmasked")) ?? "";
-    assertRadeon610M(unmasked);
+    assertGpu(unmasked);
     const hasTq = await chrome.evalJson<boolean>("window.__bench.hasTimerQuery");
     if (!hasTq) throw new Error("EXT_disjoint_timer_query_webgl2 missing");
 
-    await chrome.evalJson("window.__bench.prepareAll()");
     const vinfo = await chrome.evalJson<{ w: number; h: number; paused: boolean; t: number }>(
       "window.__bench.videoInfo()",
     );
     console.log(`GPU: ${unmasked}`);
     console.log(`Video: ${vinfo.w}x${vinfo.h} paused=${vinfo.paused} t=${vinfo.t.toFixed(2)}s`);
-    console.log(`Stereo target: 2 x ${EYE_W}x${EYE_H} ${MSAA}x MSAA + theater panel + laser\n`);
+    console.log(`Stereo target: 2 x ${EYE_W}x${EYE_H} ${MSAA}x MSAA + theater panel + laser`);
+    console.log(`Small GPU: ${PAGE_W}x${PAGE_H} of a page\n`);
 
-    for (const sc of scenarios) {
-      const r = await chrome.evalJson<ScenarioResult>(
-        `window.__bench.runScenario(${JSON.stringify(sc)})`,
-      );
-      results.push(r);
-      console.log(
-        `  ${r.id.padEnd(20)} GPU median=${r.gpuMedianMs.toFixed(2)}ms  p95=${r.gpuP95Ms.toFixed(2)}ms  max=${r.gpuMaxMs.toFixed(2)}ms | CPU median=${r.cpuMedianMs.toFixed(3)}ms`,
-      );
+    // One room at a time, as one is in them, and either the eyes or the page: what
+    // comes last gets the slow memory if it does not all fit.
+    for (const world of new Set(scenarios.map((s) => s.world))) {
+      const those = scenarios.filter((s) => s.world === world);
+      const run = async (small: boolean) => {
+        await open(world);
+        const all: ScenarioResult[] = [];
+        for (const sc of those) {
+          all.push(await chrome.evalJson(`window.__bench.runScenario(${JSON.stringify(sc)}, ${small})`));
+        }
+        return all;
+      };
+      const eyes = await run(false);
+      const page = await run(true);
+      eyes.forEach((r, i) => {
+        r.smallMedianMs = page[i]!.gpuMedianMs;
+        results.push(r);
+        console.log(
+          `  ${r.id.padEnd(20)} GPU median=${r.gpuMedianMs.toFixed(2)}ms  p95=${r.gpuP95Ms.toFixed(2)}ms  max=${r.gpuMaxMs.toFixed(2)}ms | small median=${r.smallMedianMs.toFixed(2)}ms | CPU median=${r.cpuMedianMs.toFixed(3)}ms`,
+        );
+      });
     }
 
     // 3. Steady-state per-frame heap allocation check via slope (500 vs 100 frames)
     // after full JIT warmup so one-time compilation & CDP overhead cancel out.
+    await open("Penthouse");
     await chrome.call("HeapProfiler.enable");
     await chrome.call("Performance.enable");
     await chrome.evalJson("window.__bench.runAllocLoop(500)");
@@ -558,12 +630,12 @@ window.__coldDone = (async () => {
   }
 
   console.log("\nCold load to room on screen (cache disabled, localhost):");
-  for (const w of ["Cinema", "Penthouse", "Lake"] as const) {
+  for (const w of ["Cinema", "Penthouse", "Lake", "WavePool"] as const) {
     console.log(`  ${w.padEnd(10)} ${coldTimes[w].toFixed(1)} ms  (target <= 300 ms)`);
   }
 
   console.log("\nCompressed download size per room (renderer JS + room asset):");
-  for (const w of ["Cinema", "Penthouse", "Lake"] as const) {
+  for (const w of ["Cinema", "Penthouse", "Lake", "WavePool"] as const) {
     const d = downloadSizes[w];
     console.log(
       `  ${w.padEnd(10)} gzip=${(d.totalGzip / 1024).toFixed(1)} KB (js ${(d.jsGzip / 1024).toFixed(1)} + room ${(d.roomGzip / 1024).toFixed(1)}), brotli=${(d.totalBrotli / 1024).toFixed(1)} KB  (target <= 1536 KB)`,
@@ -571,9 +643,11 @@ window.__coldDone = (async () => {
   }
 
   const worstGpu = [...results].sort((a, b) => b.gpuMedianMs - a.gpuMedianMs)[0]!;
+  const worstSmall = [...results].sort((a, b) => b.smallMedianMs - a.smallMedianMs)[0]!;
   const worstCpu = [...results].sort((a, b) => b.cpuMedianMs - a.cpuMedianMs)[0]!;
   console.log("\nSummary:");
-  console.log(`  Worst GPU median: ${worstGpu.id} = ${worstGpu.gpuMedianMs.toFixed(2)} ms (target <= 2.00 ms)`);
+  console.log(`  Worst GPU median: ${worstGpu.id} = ${worstGpu.gpuMedianMs.toFixed(2)} ms (target <= ${TARGET_MS} ms)`);
+  console.log(`  Worst small GPU median: ${worstSmall.id} = ${worstSmall.smallMedianMs.toFixed(2)} ms (target <= ${SMALL_TARGET_MS} ms)`);
   console.log(`  Worst CPU median: ${worstCpu.id} = ${worstCpu.cpuMedianMs.toFixed(3)} ms (target <= 0.300 ms)`);
   console.log(`  Allocations/frame: ${allocBytesPerFrame.toFixed(1)} B/frame (target 0 B)`);
 

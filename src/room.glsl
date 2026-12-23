@@ -2,11 +2,13 @@
 // same sky and the same walls. How light spreads through a room was worked out
 // beforehand, for each kind of it by itself: see world/bake.rs.
 
-// The room, as World counts them. The cabin is what Stillwater has of one.
+// The room, as World counts them. The cabin is what Stillwater has of one, and
+// whatever comes after it is a file.
 const int CINEMA=0,PENTHOUSE=1,CABIN=2;
+#include "worlds.glsl"
 // Its parts that have a picture of their own all round, beside each other in
 // the one there is.
-int tiles(){return ROOM==CINEMA?1:ROOM==PENTHOUSE?3:2;}
+int tiles(){return ROOM>CABIN?own_tiles():ROOM==CINEMA?1:ROOM==PENTHOUSE?3:2;}
 // White in the pictures of light, as MOST in bake.rs.
 const float MOST=6.;
 const float PI=3.14159265;
@@ -19,6 +21,7 @@ const float PI=3.14159265;
 vec4 amounts(float time,float house){
     if(ROOM==CINEMA)return vec4(0.,0.,.7,.03+3.4*house*house);
     float day=max(0.,1.-time),night=max(0.,time-1.),dusk=1.-day-night;
+    if(ROOM>CABIN)return own_amounts(vec3(day,dusk,night),house);
     if(ROOM==CABIN)return vec4(day/1.3,dusk/3.5,night/25.,1.3*(.25+1.1*house)*(1.-.8*day));
     float lamps=(.06+.80*house*house)*(.10*day+.62*dusk+.80*night);
     return vec4(day*.55,dusk*.6,night*.6,lamps*2.);

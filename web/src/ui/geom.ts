@@ -66,6 +66,10 @@ class PoseOf {
   times(k: number): Matrix {
     return this.at.map((row) => row.map((v) => v * k)) as Matrix;
   }
+  /** The same place, and all in it so many times as large. */
+  sized(k: number): Matrix {
+    return this.at.map(([x, y, z, at]) => [x * k, y * k, z * k, at]) as Matrix;
+  }
   /** The inverse of a transform that only moves, turns and scales alike all
    *  ways. */
   inverse(): Matrix {

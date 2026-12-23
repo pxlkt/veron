@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { readMesh } from "../../src/render/hall.ts";
 import { MATERIALS } from "../../src/render/materials.ts";
@@ -14,8 +14,8 @@ describe("sync/rooms", () => {
   test("worlds.json contains every room with its plan and screens", () => {
     const raw = readFileSync(join(GENERATED, "worlds.json"), "utf8");
     const worlds = JSON.parse(raw);
-    expect(Object.keys(worlds)).toEqual(["Cinema", "Penthouse", "Lake"]);
-    for (const key of ["Cinema", "Penthouse", "Lake"] as const) {
+    expect(Object.keys(worlds)).toEqual(["Cinema", "Penthouse", "Lake", "WavePool"]);
+    for (const key of ["Cinema", "Penthouse", "Lake", "WavePool"] as const) {
       const w = worlds[key];
       expect(typeof w.name).toBe("string");
       expect(typeof w.hasDaylight).toBe("boolean");
@@ -25,7 +25,8 @@ describe("sync/rooms", () => {
       expect(w.plan.home).toBeLessThan(w.plan.seats.length);
       expect(w.plan.ground.floors.length).toBeGreaterThanOrEqual(1);
       for (const p of w.plan.parts) {
-        expect(p.stage.length).toBeGreaterThanOrEqual(4);
+        // A small screen hangs on a wall.
+        if (p.stage.length) expect(p.stage.length).toBeGreaterThanOrEqual(4);
         expect(p.across).toHaveLength(2);
         expect(p.screen.center).toHaveLength(3);
         expect(p.screen.half).toHaveLength(2);
@@ -42,13 +43,14 @@ describe("sync/rooms", () => {
   });
 
   test("the rooms' meshes are read to their ends", () => {
-    for (const room of ["cinema", "penthouse", "cabin"]) {
+    for (const room of ["cinema", "penthouse", "cabin", "wave-pool"]) {
       const file = Bun.gunzipSync(readFileSync(join(ROOMS, room, "mesh.gz")));
       const mesh = readMesh(file.buffer as ArrayBuffer);
       const vertices = mesh.streams[0]!.byteLength / 12;
-      expect(file.byteLength).toBe(32 + mesh.clusters.length * 32 + vertices * 44 + mesh.indices.length * 4);
+      expect(file.byteLength).toBe(40 + mesh.clusters.length * 32 + vertices * 44 + mesh.indices.length * 4);
       expect(mesh.indices.every((i) => i < vertices)).toBe(true);
-      expect(mesh.layers.every((l) => l < MATERIALS.length)).toBe(true);
+      const print = (l: number) => existsSync(join(ROOMS, room, `print-${l - 64}.jpg`));
+      expect(mesh.layers.every((l) => l < MATERIALS.length || print(l))).toBe(true);
       // Every triangle is in one cluster, in order.
       let next = 0;
       for (const cluster of mesh.clusters) {
@@ -62,7 +64,7 @@ describe("sync/rooms", () => {
   test("the browser's pictures of the rooms are of those veron has", () => {
     const made = JSON.parse(readFileSync(join(ROOMS, "../web/assets/rooms/sources.json"), "utf8"));
     const now = Object.fromEntries(
-      [...new Bun.Glob("*/*.jpg").scanSync(ROOMS)].map((file) => [
+      [...new Bun.Glob("**/*.jpg").scanSync(ROOMS)].map((file) => [
         file,
         createHash("sha256").update(readFileSync(join(ROOMS, file))).digest("hex"),
       ]),
@@ -78,6 +80,17 @@ describe("sync/rooms", () => {
     const indices = passes.reduce((a, b) => a + b);
     expect(passes.every((n) => n > 0 && n % 3 === 0)).toBe(true);
     expect(buf.byteLength).toBe(28 + vertices! * 24 + indices * 4);
+  });
+
+  test("what can be taken along is read to its end", () => {
+    const buf = Buffer.from(Bun.gunzipSync(readFileSync(join(GENERATED, "items.bin"))));
+    expect(buf.subarray(0, 4).toString("ascii")).toBe("VRI1");
+    const worlds = JSON.parse(readFileSync(join(GENERATED, "worlds.json"), "utf8"));
+    let at = 4;
+    for (const { items } of Object.values<{ items: unknown[] }>(worlds)) {
+      for (const _ of items) at += 8 + buf.readUInt32LE(at) * 24 + buf.readUInt32LE(at + 4) * 4;
+    }
+    expect(at).toBe(buf.byteLength);
   });
 
   test("the land was drawn by the shaders as they are", () => {

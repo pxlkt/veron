@@ -7,6 +7,7 @@
 //! 32-bit floats, which keeps sheets a millimeter apart distinct at any
 //! distance.
 use super::*;
+use crate::environment::World;
 
 const SAMPLES: vk::SampleCountFlags = vk::SampleCountFlags::TYPE_4;
 const DEPTH: vk::Format = vk::Format::D32_SFLOAT;
@@ -35,8 +36,14 @@ pub(super) struct Pipelines {
     cabin: vk::Pipeline,
     /// How far away the lake's mesh is, before any of it is lit.
     depth: vk::Pipeline,
+    /// The same for a room, whichever it is.
+    hollow: vk::Pipeline,
     /// The flames there, over all of it.
     fire: vk::Pipeline,
+    /// The water of a pool in each world, where one has any.
+    water: [vk::Pipeline; WORLDS],
+    /// And the drops that whoever splashes there throws up.
+    drops: [vk::Pipeline; WORLDS],
     /// Sheets that only glow, and ones that hide what is behind them.
     sheet: [vk::Pipeline; 2],
     real: vk::Pipeline,
@@ -61,6 +68,12 @@ enum Shape {
     Depth,
     /// What of that is see-through.
     Fire,
+    /// The water of a pool in this world, a `Vertex` mesh.
+    Water(i32),
+    /// Drops of it, which are in a picture alone.
+    Drops(i32),
+    /// Where any room is.
+    Hollow,
     /// A room of its own kind, with the vertices of `Geometry::room`.
     Room(i32),
     /// A strip the vertex shader lays out, blended over what is there.
@@ -75,10 +88,12 @@ enum Shape {
     Word,
 }
 /// Pictures of its own that a world may have besides the film.
-const VIEWS: usize = 6;
+const VIEWS: usize = 8;
 /// Where figure.vert has someone's bones, after those.
 pub(super) const BONES: u32 = 2 + VIEWS as u32;
-const WORLDS: usize = 3;
+const WORLDS: usize = World::ALL.len();
+/// The one that is drawn by shaders of its own, with a cabin that is a room.
+const LAKE: usize = World::Lake as usize;
 /// A picture that a world is drawn with.
 #[derive(Clone)]
 pub struct View {
@@ -112,7 +127,10 @@ impl Pipelines {
                 worlds,
                 cabin,
                 depth,
+                hollow,
                 fire,
+                water,
+                drops,
                 real,
                 resolve,
                 word,
@@ -121,9 +139,10 @@ impl Pipelines {
                 ..
             } = self;
             let others = [
-                sky, iris, model, cabin, depth, fire, real, resolve, glow, solid, worn, clear, word,
+                sky, iris, model, cabin, depth, hollow, fire, real, resolve, glow, solid, worn,
+                clear, word,
             ];
-            for p in others.into_iter().chain(worlds) {
+            for p in others.into_iter().chain(worlds).chain(water).chain(drops) {
                 d.destroy_pipeline(p, None)
             }
             d.destroy_sampler(self.skins, None);
@@ -228,6 +247,11 @@ impl Pipelines {
             let picture = (vk::DescriptorType::COMBINED_IMAGE_SAMPLER, fragment);
             let mut bindings = [picture; 3 + VIEWS];
             bindings[1].0 = vk::DescriptorType::INPUT_ATTACHMENT;
+            // What is plain is looked up at its corners: room.vert.
+            // So is what stirs a pool.
+            for looked in [5, 6, 9] {
+                bindings[looked].1 |= vertex
+            }
             bindings[BONES as usize] = (vk::DescriptorType::UNIFORM_BUFFER, vertex);
             let mut binding = 0..;
             let bindings = bindings.map(|(kind, stage)| {
@@ -273,16 +297,27 @@ impl Pipelines {
             let iris = pipeline(spv!("eye.vert"), spv!("iris.frag"), Shape::Iris)?;
             let mut worlds = [vk::Pipeline::null(); WORLDS];
             for (i, p) in worlds.iter_mut().enumerate() {
-                *p = if i + 1 < WORLDS {
+                *p = if i != LAKE {
                     pipeline(spv!("room.vert"), spv!("room.frag"), Shape::Room(i as i32))?
                 } else {
                     pipeline(spv!("lake.vert"), spv!("lake.frag"), Shape::Lake)?
                 }
             }
-            let cabin = Shape::Room(WORLDS as i32 - 1);
+            let cabin = Shape::Room(LAKE as i32);
             let cabin = pipeline(spv!("room.vert"), spv!("room.frag"), cabin)?;
             let depth = pipeline(spv!("lake.vert"), spv!("lake.frag"), Shape::Depth)?;
+            let hollow = pipeline(spv!("room.vert"), spv!("room.frag"), Shape::Hollow)?;
             let fire = pipeline(spv!("lake.vert"), spv!("fire.frag"), Shape::Fire)?;
+            let mut water = [vk::Pipeline::null(); WORLDS];
+            let mut drops = water;
+            for (i, world) in World::ALL.into_iter().enumerate() {
+                if world.plan().ground.pool.is_some() {
+                    let shape = Shape::Water(i as i32);
+                    water[i] = pipeline(spv!("water.vert"), spv!("water.frag"), shape)?;
+                    let shape = Shape::Drops(i as i32);
+                    drops[i] = pipeline(spv!("drops.vert"), spv!("drops.frag"), shape)?
+                }
+            }
             let model = pipeline(spv!("model.vert"), spv!("model.frag"), Shape::Mesh)?;
             let [worn, clear] = [false, true].map(|clear| {
                 pipeline(
@@ -322,7 +357,10 @@ impl Pipelines {
                 worlds,
                 cabin,
                 depth,
+                hollow,
                 fire,
+                water,
+                drops,
                 sheet,
                 real,
                 resolve,
@@ -357,7 +395,11 @@ impl Pipelines {
                     .module(module)
                     .name(c"main")
             };
-            let which = if let Shape::Room(i) = shape { i } else { 0 }.to_ne_bytes();
+            let which = match shape {
+                Shape::Room(i) | Shape::Water(i) | Shape::Drops(i) => i,
+                _ => 0,
+            }
+            .to_ne_bytes();
             let entry = [vk::SpecializationMapEntry::default().size(which.len())];
             let which = vk::SpecializationInfo::default()
                 .map_entries(&entry)
@@ -366,9 +408,9 @@ impl Pipelines {
                 stage(vk::ShaderStageFlags::VERTEX, *vertex),
                 stage(vk::ShaderStageFlags::FRAGMENT, *fragment),
             ];
-            let room = matches!(shape, Shape::Room(_));
-            if room {
-                stages[1] = stages[1].specialization_info(&which)
+            let room = matches!(shape, Shape::Room(_) | Shape::Hollow);
+            if matches!(shape, Shape::Room(_) | Shape::Water(_) | Shape::Drops(_)) {
+                stages = stages.map(|s| s.specialization_info(&which))
             }
             let stride = if room {
                 ROOM_VERTEX
@@ -423,7 +465,7 @@ impl Pipelines {
             if room
                 || matches!(
                     shape,
-                    Shape::Mesh | Shape::Lake | Shape::Depth | Shape::Fire
+                    Shape::Mesh | Shape::Lake | Shape::Depth | Shape::Fire | Shape::Water(_)
                 )
             {
                 input = input
@@ -432,7 +474,10 @@ impl Pipelines {
             }
             let sheet = matches!(shape, Shape::Sheet { .. } | Shape::Real | Shape::Word);
             let behind = matches!(shape, Shape::Sky | Shape::Iris);
-            let clear = matches!(shape, Shape::Fire | Shape::Figure { clear: true });
+            let clear = matches!(
+                shape,
+                Shape::Fire | Shape::Water(_) | Shape::Drops(_) | Shape::Figure { clear: true }
+            );
             // Pictures are premultiplied.
             let blend = [vk::PipelineColorBlendAttachmentState::default()
                 .blend_enable(sheet || behind || clear)
@@ -446,7 +491,7 @@ impl Pipelines {
                 .dst_alpha_blend_factor(vk::BlendFactor::ONE_MINUS_SRC_ALPHA)
                 .alpha_blend_op(vk::BlendOp::ADD)
                 .color_write_mask(match shape {
-                    Shape::Depth => vk::ColorComponentFlags::empty(),
+                    Shape::Depth | Shape::Hollow => vk::ColorComponentFlags::empty(),
                     _ => vk::ColorComponentFlags::RGBA,
                 })];
             let dynamic = [vk::DynamicState::VIEWPORT, vk::DynamicState::SCISSOR];
@@ -485,6 +530,8 @@ impl Pipelines {
                     Shape::Room(_)
                         | Shape::Lake
                         | Shape::Depth
+                        | Shape::Hollow
+                        | Shape::Water(_)
                         | Shape::Mesh
                         | Shape::Figure { clear: false }
                         | Shape::Sheet { solid: true }
@@ -494,7 +541,7 @@ impl Pipelines {
             let blend = vk::PipelineColorBlendStateCreateInfo::default().attachments(&blend);
             let dynamic = vk::PipelineDynamicStateCreateInfo::default().dynamic_states(&dynamic);
             let info = vk::GraphicsPipelineCreateInfo::default()
-                .stages(if shape == Shape::Depth {
+                .stages(if matches!(shape, Shape::Depth | Shape::Hollow) {
                     &stages[..1]
                 } else {
                     &stages
@@ -559,6 +606,8 @@ pub struct Geometry {
 struct Cluster {
     first: u32,
     count: u32,
+    /// Whether it is of the city or the sky, which are behind all else.
+    far: bool,
     /// The corners of a box round it.
     corners: [[f32; 3]; 2],
 }
@@ -575,6 +624,14 @@ impl Cluster {
             within(std::array::from_fn(|k| clip[3][k] + sign * clip[row][k]))
         };
         within(clip[3]) && edge(0, 1.) && edge(0, -1.) && edge(1, 1.) && edge(1, -1.)
+    }
+}
+impl Cluster {
+    /// How far it is from `eye`.
+    fn off(&self, eye: [f32; 3]) -> f32 {
+        let [min, max] = self.corners;
+        let apart = |k: usize| (min[k] - eye[k]).max(eye[k] - max[k]).max(0.);
+        (0..3).map(|k| apart(k) * apart(k)).sum::<f32>().sqrt()
     }
 }
 impl Geometry {
@@ -605,13 +662,14 @@ impl Geometry {
         };
         anyhow::ensure!(file.starts_with(b"VRR2"), "not a room");
         let [vertices, indices, clusters] = [word(4)?, word(8)?, word(12)?];
-        let layers = file[16..32].iter().copied().filter(|&l| l != 255).collect();
-        let mut from = 32 + clusters * 32;
-        let packs = file.get(32..from).context("short mesh")?.as_chunks::<4>().0;
-        let clusters: Vec<_> = (packs.as_chunks::<8>().0.iter())
+        let layers = file[16..40].iter().copied().filter(|&l| l != 255).collect();
+        let mut from = 40 + clusters * 32;
+        let packs = file.get(40..from).context("short mesh")?.as_chunks::<4>().0;
+        let mut clusters: Vec<_> = (packs.as_chunks::<8>().0.iter())
             .map(|words| Cluster {
                 first: u32::from_le_bytes(words[0]),
                 count: u32::from_le_bytes(words[1]),
+                far: false,
                 corners: [2, 5].map(|at| [0, 1, 2].map(|k| f32::from_le_bytes(words[at + k]))),
             })
             .collect();
@@ -650,10 +708,16 @@ impl Geometry {
         });
         let mut end = 0;
         for c in &clusters {
-            fits &= c.first == end;
+            fits &= c.first == end && c.count > 0;
             end = c.first.saturating_add(c.count)
         }
         anyhow::ensure!(fits && end as usize == indices, "invalid mesh");
+        for c in &mut clusters {
+            // Sky to Beacon of Kind in world/finish.rs, without PLAIN of world/bake.rs.
+            let first = corners[c.first as usize * 4..][..4].try_into()?;
+            let kind = out[u32::from_le_bytes(first) as usize * ROOM_VERTEX + 41] & 127;
+            c.far = (3..=6).contains(&kind)
+        }
         let stored = Self::store(g, &out, &corners)?;
         Ok((Self { clusters, ..stored }, layers))
     }
@@ -686,20 +750,30 @@ impl Geometry {
             d.cmd_draw_indexed(cmd, self.clear, 1, self.count - self.clear, 0, 0)
         }
     }
-    /// As much of it as is in view of `clip`.
-    unsafe fn draw_seen(&self, d: &Device, cmd: vk::CommandBuffer, clip: &[[f32; 4]; 4]) {
+    /// As much of it as is in view of `clip`, from `eye`, with the city and the sky
+    /// or without.
+    unsafe fn draw_seen(
+        &self,
+        d: &Device,
+        cmd: vk::CommandBuffer,
+        clip: &[[f32; 4]; 4],
+        eye: [f32; 3],
+        far: bool,
+    ) {
         if self.clusters.is_empty() {
             return unsafe { self.draw(d, cmd) };
         }
+        // What is near hides what is behind it.
+        let mut seen: Vec<_> = (self.clusters.iter())
+            .filter(|c| (far || !c.far) && c.seen(clip))
+            .map(|c| (if c.far { f32::MAX } else { c.off(eye) }, c))
+            .collect();
+        seen.sort_by(|a, b| a.0.total_cmp(&b.0));
         unsafe {
             d.cmd_bind_vertex_buffers(cmd, 0, &[self.vertices.buffer], &[0]);
             d.cmd_bind_index_buffer(cmd, self.indices.buffer, 0, vk::IndexType::UINT32);
-            // Those that follow each other are drawn at once.
-            for run in self.clusters.chunk_by(|a, b| a.seen(clip) == b.seen(clip)) {
-                if run[0].seen(clip) {
-                    let count = run.iter().map(|c| c.count).sum();
-                    d.cmd_draw_indexed(cmd, count, 1, run[0].first, 0, 0)
-                }
+            for (_, c) in seen {
+                d.cmd_draw_indexed(cmd, c.count, 1, c.first, 0, 0)
             }
         }
     }
@@ -714,6 +788,10 @@ pub struct WorldDraw<'a> {
     pub views: &'a [View],
     /// A house that stands in it, with a room's vertices and views.
     pub house: Option<(&'a Arc<Geometry>, &'a [View])>,
+    /// The water of its pool, as a flat net.
+    pub water: Option<&'a Arc<Geometry>>,
+    /// How many drops of it are in the air.
+    pub drops: u32,
     pub clip: [[f32; 4]; 4],
     /// How much of the sky it has replaced.
     pub amount: f32,
@@ -804,6 +882,8 @@ pub struct Picture<'a> {
     pub fixed: &'a [Sheet],
     /// Meshes that stand among the world's own things.
     pub people: &'a [Figure],
+    /// What they have on of the room's.
+    pub worn: &'a [Draw],
     /// Of those, what the world hides nothing of, as of what follows.
     pub hands: &'a [Figure],
     pub meshes: &'a [Draw],
@@ -910,6 +990,7 @@ impl Viewport {
             iris,
             fixed,
             people,
+            worn,
             hands,
             meshes,
             sheets,
@@ -946,7 +1027,7 @@ impl Viewport {
                         (w.views.iter().chain(house).map(|v| &v.image)).chain([w.film])
                     })
                     .chain(sky.iter().map(|s| s.1))
-                    .chain(meshes.iter().map(|v| &v.mesh.skin))
+                    .chain(meshes.iter().chain(*worn).map(|v| &v.mesh.skin))
                     .chain(pictures)
                     .chain([&blank]),
             )?;
@@ -1024,20 +1105,29 @@ impl Viewport {
                 if let Some(w) = world {
                     show(w.film);
                     place(w, 1.)?;
+                    let [x, y, z, _] = w.eye;
+                    let eye = [x, y, z];
+                    // Much of a room is behind some more of it, and its light takes
+                    // a while. Only what shows of it is lit.
+                    let room = |geometry: &Geometry, pipeline| {
+                        bind(p.hollow);
+                        geometry.draw_seen(d, cmd, &w.clip, eye, false);
+                        bind(pipeline);
+                        geometry.draw_seen(d, cmd, &w.clip, eye, true)
+                    };
                     if let Some((geometry, views)) = w.house {
-                        bind(p.cabin);
                         look(views);
-                        geometry.draw_seen(d, cmd, &w.clip)
+                        room(geometry, p.cabin)
                     }
                     look(w.views);
-                    // The deck lies over itself a lot, and its light takes a
-                    // while. Only what shows of it is lit.
-                    if w.world + 1 == WORLDS {
+                    if w.world == LAKE {
                         bind(p.depth);
-                        w.geometry.draw(d, cmd)
+                        w.geometry.draw(d, cmd);
+                        bind(p.worlds[LAKE]);
+                        w.geometry.draw_seen(d, cmd, &w.clip, eye, true)
+                    } else {
+                        room(w.geometry, p.worlds[w.world])
                     }
-                    bind(p.worlds[w.world]);
-                    w.geometry.draw_seen(d, cmd, &w.clip);
                 }
                 if let Some((bytes, film)) = &sky {
                     bind(p.sky);
@@ -1103,12 +1193,24 @@ impl Viewport {
                     pipelines: p.figure,
                 };
                 painter.paint(people, STAGES)?;
+                solid(worn)?;
                 if let Some(w) = world {
                     if w.geometry.clear > 0 {
                         bind(p.fire);
                         look(w.views);
                         place(w, w.amount)?;
                         w.geometry.draw_clear(d, cmd)
+                    }
+                    if let Some(water) = w.water {
+                        bind(p.water[w.world]);
+                        look(w.views);
+                        show(w.film);
+                        place(w, w.amount)?;
+                        water.draw(d, cmd);
+                        if w.drops > 0 {
+                            bind(p.drops[w.world]);
+                            d.cmd_draw(cmd, 6 * w.drops, 1, 0, 0)
+                        }
                     }
                     let depth = vk::ClearAttachment::default()
                         .aspect_mask(vk::ImageAspectFlags::DEPTH)
@@ -1144,10 +1246,15 @@ impl Viewport {
             Ok(())
         })?;
         self.world = (world.iter())
-            .flat_map(|w| [w.geometry].into_iter().chain(w.house.map(|h| h.0)))
+            .flat_map(|w| {
+                [w.geometry]
+                    .into_iter()
+                    .chain(w.house.map(|h| h.0))
+                    .chain(w.water)
+            })
             .cloned()
             .collect();
-        self.drawn = meshes.iter().map(|v| v.mesh.clone()).collect();
+        self.drawn = meshes.iter().chain(*worn).map(|v| v.mesh.clone()).collect();
         self.people = people.iter().map(|v| v.worn.clone()).collect();
         Ok(())
     }

@@ -4,11 +4,14 @@
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import type { Environment, Matrix, World } from "../../src/contract.ts";
+import type { Environment, Matrix, Prop, World } from "../../src/contract.ts";
 import { WORLDS } from "../../src/render/worlds.ts";
+import { plan } from "../../src/ui/environment.ts";
+import type { Point } from "../../src/ui/geom.ts";
+import { worn } from "../../src/ui/walk.ts";
 import {
   SCRATCH_DIR,
-  assertRadeon610M,
+  assertGpu,
   blitScaled,
   compareImages,
   encodePng,
@@ -59,6 +62,9 @@ interface ParityViewSpec {
     frame: Matrix;
     blink: number;
     drained: number;
+    tide: number;
+    /** Someone jumped into the pool there: x, z and how many seconds ago. */
+    plunge?: [number, number, number];
   } | null;
   environment: Environment;
   previous: Environment;
@@ -76,6 +82,8 @@ interface ParityViewSpec {
     inRoom: boolean;
   } | null;
   beams: Array<{ ray: Matrix; length: number }>;
+  /** What of the room someone has on. */
+  worn?: Prop[];
   glass: {
     pose: Matrix;
     size: [number, number];
@@ -193,6 +201,10 @@ function buildParityViews(): ParityViewSpec[] {
       filmDivisor?: number;
       blink?: number;
       drained?: number;
+      tide?: number;
+      plunge?: [number, number, number];
+      /** Whoever has a tube on, by where their eyes are. */
+      tubes?: Point[];
       amount?: number;
       env?: Environment;
       fov?: [number, number, number, number];
@@ -260,6 +272,8 @@ function buildParityViews(): ParityViewSpec[] {
         frame: LEVEL,
         blink,
         drained: opts.drained ?? 0,
+        tide: opts.tide ?? 12,
+        ...(opts.plunge && { plunge: opts.plunge }),
       },
       environment: opts.env ?? "Black",
       previous: opts.env ?? "Black",
@@ -271,6 +285,11 @@ function buildParityViews(): ParityViewSpec[] {
       filmDivisor,
       screen: scr,
       beams,
+      worn: (opts.tubes ?? []).map((eyes) => ({
+        world,
+        item: 0,
+        pose: worn(plan(world).ground, eyes, 1, opts.tide ?? 12),
+      })),
       glass: glassSpec,
       saveSideBySide: opts.saveSideBySide ?? true,
     });
@@ -370,7 +389,54 @@ function buildParityViews(): ParityViewSpec[] {
   addRoom("lake-word", "Lake", { time: 1, glass: true, word: true, drained: 1 });
   addRoom("lake-glass-laser", "Lake", { time: 2, glass: true });
 
-  // --- 4. Ambient Environments, Curved Screen & Cross-fade ---
+  // --- 4. The wave pool ---
+  for (const [i, { row, number }] of WORLDS.WavePool.plan.seats.entries())
+    addRoom(`pool-seat-${row}${number}`, "WavePool", { seat: i, time: i % 3, tide: 5 * i });
+  for (const [time, label] of ["day", "sunset", "night"].entries()) {
+    addRoom(`pool-home-${label}`, "WavePool", { time, tide: 1 });
+    addRoom(`pool-home-dark-${label}`, "WavePool", { time, filmDivisor: 18, tide: 3 });
+    addRoom(`pool-home-lights-on-${label}`, "WavePool", { time, shade: 0.78, tide: 2 });
+    // Afloat, on a crest and between two, and from the far wall to the beach.
+    addRoom(`pool-crest-${label}`, "WavePool", { time, at: [0.4, 0.8, -4], pitch: -0.1, tide: 0 });
+    addRoom(`pool-trough-${label}`, "WavePool", { time, at: [-2, 0.3, -7], yawOffset: 0.8, pitch: 0, tide: 26 });
+    addRoom(`pool-beach-${label}`, "WavePool", { time, at: [2, 0.6, -12], yawOffset: Math.PI, pitch: -0.1, tide: 7 });
+    addRoom(`pool-down-${label}`, "WavePool", { time, at: [0, 1.6, 3], pitch: -0.9, tide: 1.5 });
+  }
+  for (const [time, label] of ["day", "sunset", "night"].entries()) {
+    const at: Point = [0.4, 0.8, -4];
+    const tubes: Point[] = [at, [1.8, 0.6, -6.5], [-2.2, 0.7, -8]];
+    addRoom(`pool-afloat-${label}`, "WavePool", { time, at, pitch: -0.3, tide: 9, tubes });
+  }
+  // Someone jumped in: the crown, what falls back, and rings along the walls.
+  for (const [i, [ago, label]] of ([[0.1, "crown"], [0.45, "drops"], [1.6, "rings"]] as const).entries())
+    addRoom(`pool-splash-${label}`, "WavePool", {
+      time: i,
+      at: [-2.2, 1.4, -4.6],
+      yawOffset: 0.75,
+      pitch: -0.35,
+      tide: 3 * i,
+      plunge: [0, -7, ago],
+    });
+  const turned = Math.PI / 2;
+  // The diner and the shop, and the film on every screen from wherever that is.
+  for (const [time, label] of ["day", "sunset", "night"].entries()) {
+    addRoom(`diner-${label}`, "WavePool", { time, part: 1, at: [17, 1.98, -9], yawOffset: turned, pitch: 0 });
+    addRoom(`shop-${label}`, "WavePool", { time, part: 2, at: [16.6, 1.9, 3.4], yawOffset: turned, pitch: 0 });
+  }
+  addRoom("diner-booths", "WavePool", { time: 0, part: 1, shade: 0.78, at: [20.5, 1.9, -4], yawOffset: 0.4, pitch: -0.1 });
+  addRoom("diner-bar", "WavePool", { time: 2, part: 1, at: [23, 1.9, -14], yawOffset: 2.6, pitch: -0.15 });
+  addRoom("diner-menu", "WavePool", { time: 1, part: 1, at: [22.6, 2.1, -6], yawOffset: turned, pitch: 0.15 });
+  addRoom("shop-shelves", "WavePool", { time: 1, part: 2, at: [17, 1.9, 0], yawOffset: 0.6, pitch: -0.1 });
+  addRoom("shop-dark", "WavePool", { time: 2, part: 2, filmDivisor: 18, at: [20, 1.9, 2], yawOffset: 0.9, pitch: -0.1 });
+  addRoom("pool-into-diner", "WavePool", { time: 0, at: [13, 1.9, -8], yawOffset: turned, pitch: 0 });
+  addRoom("pool-tubes", "WavePool", { time: 0, at: [-7, 2, 6], yawOffset: -1.4, pitch: -0.3 });
+  addRoom("pool-left-eye", "WavePool", { time: 1, eyeOffset: -0.032 });
+  addRoom("pool-glow-off", "WavePool", { time: 2, glow: 0 });
+  addRoom("pool-ceiling", "WavePool", { time: 0, pitch: 1.2 });
+  addRoom("pool-blink", "WavePool", { time: 1, blink: 0.5 });
+  addRoom("pool-drained", "WavePool", { time: 1, drained: 0.7 });
+
+  // --- 5. Ambient Environments, Curved Screen & Cross-fade ---
   const camOrigin = eyePose([0, 1.45, 0], 0, 0);
   const ambScreen = {
     pose: poseAimed([0, 1.79, -3.2], 0, 0),
@@ -497,7 +563,7 @@ async function ensureVulkanRefs(views: ParityViewSpec[]): Promise<string> {
 
 async function bundleRenderer(): Promise<string> {
   const built = await Bun.build({
-    entrypoints: [join(WEB, "src/render/index.ts")],
+    entrypoints: [join(WEB, "scripts/parity/stage.ts")],
     target: "browser",
     format: "esm",
     minify: false,
@@ -521,7 +587,8 @@ export async function parity(): Promise<boolean> {
   const html = `<!doctype html><html><body style="margin:0;background:#000">
 <canvas id="c" width="1024" height="640"></canvas>
 <script type="module">
-import { createRenderer } from "/renderer.js";
+import { createRenderer, WORLDS, plunge } from "/renderer.js";
+const plunged = ({ world, tide, plunge: [x, z, ago] }) => plunge(WORLDS[world].plan.ground, [x, z], tide, ago);
 try {
 
 const canvas = document.getElementById("c");
@@ -574,7 +641,7 @@ function drawGlassInk(ctx) {
 window.__parity = {
   unmasked,
   async prepareAll() {
-    await Promise.all(["Cinema", "Penthouse", "Lake"].map((w) => renderer.prepare(w)));
+    await Promise.all(["Cinema", "Penthouse", "Lake", "WavePool"].map((w) => renderer.prepare(w)));
   },
   async renderAll(views) {
     for (const v of views) {
@@ -608,6 +675,8 @@ window.__parity = {
         } : null,
         surfaces,
         beams: v.beams,
+        worn: (v.worn ?? []).map((w) => ({ world: v.room.world, item: w.item, pose: w.pose })),
+        splash: v.room?.plunge ? plunged(v.room) : null,
       };
       renderer.renderView(frame, v.pose, v.fov, true);
       const rgba = renderer.readPixels();
@@ -987,6 +1056,9 @@ window.__parity = {
     const checkShimmer = (v) => {
       const pic = getFilm(1);
       const imgs = [];
+      // The light of the film before it is gone by the first of them: that is
+      // new only every 32 ms.
+      renderer.renderView(makeFrame(v, pic), v.pose, v.fov, true);
       for (const dx of [-0.004, -0.002, 0, 0.002, 0.004]) {
         const p = shiftPose(v.pose, dx);
         renderer.renderView(makeFrame(v, pic), p, v.fov, false);
@@ -1070,7 +1142,7 @@ window.__parity = {
     const bootErr = await chrome.evalJson<string | null>("window.__bootError ?? null");
     if (bootErr) throw new Error(`Parity page boot failed:\n${bootErr}`);
     const unmasked = await chrome.evalJson<string | null>("window.__parity.unmasked");
-    assertRadeon610M(unmasked);
+    assertGpu(unmasked);
     console.log(`Browser GPU: ${unmasked}`);
 
     await chrome.evalJson("window.__parity.prepareAll()");

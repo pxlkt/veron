@@ -6,6 +6,7 @@
 //! `Matrix` is the first three rows of a pose, as in src/geom.rs.
 
 import type { Look } from "./avatar/folder.ts";
+import type { Splash } from "./ui/splash.ts";
 import type { Model } from "./avatar/model.ts";
 
 export type Row = [number, number, number, number];
@@ -13,7 +14,7 @@ export type Matrix = [Row, Row, Row];
 /** x, y, width and height. */
 export type Rect = [number, number, number, number];
 
-export type World = "Cinema" | "Penthouse" | "Lake";
+export type World = "Cinema" | "Penthouse" | "Lake" | "WavePool";
 export type Environment =
   | "Sclimmer" | "Undertow" | "Orrery" | "Lanterns" | "Black" | "Passthrough";
 
@@ -32,6 +33,8 @@ export interface Room {
   blink: number;
   /** How much of all color has gone, once they fell out of it. */
   drained: number;
+  /** The time that waves go by: src/ui/waves.ts. */
+  tide: number;
 }
 /** `Glow` in src/ui/shell/theater.rs: where the screen's light lands on the
  *  panorama. */
@@ -126,6 +129,13 @@ export interface Person {
   worn: Wear[];
   pose: Matrix;
 }
+/** Something of the room's that someone has on, and where. */
+export interface Prop {
+  world: World;
+  /** By its place among the world's items. */
+  item: number;
+  pose: Matrix;
+}
 /** From where something is seen, and how far to the left, right, top and
  *  bottom for each meter ahead. */
 export interface View {
@@ -157,6 +167,10 @@ export interface Frame {
   beams: Beam[];
   /** Everyone else in the room. */
   people?: Person[];
+  /** What of the room they and we have on. */
+  worn?: Prop[];
+  /** How they stir the water of its pool. */
+  splash?: Splash | null;
   /** What we see of ourselves. */
   own?: Person | null;
   /** The controllers, while they are seen. Our lower arms are then before the

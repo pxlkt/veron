@@ -71,6 +71,8 @@ pub(super) fn suns(world: World) -> &'static [Sun] {
         World::Cinema => &[],
         World::Penthouse => &SUNS,
         World::Lake => &OVER_THE_LAKE,
+        _ if world.has_daylight() => &SUNS,
+        _ => &[],
     }
 }
 /// The sky over the lake along `r`, as `air` in lake.glsl has it.
@@ -123,6 +125,9 @@ pub(super) fn air(world: World, time: usize, r: Point) -> Point {
 /// Two corners of each part of a world, for what its shiny things show. The
 /// deck has the glass behind it and is open otherwise.
 pub(super) fn walls(world: World) -> &'static [[Point; 2]] {
+    if let Some(file) = world.file() {
+        return &file.light.walls;
+    }
     match world {
         World::Cinema => &[[[-5.17, -2.4, -4.], [5.17, 3.2, 6.1]]],
         World::Penthouse => &[
@@ -135,6 +140,7 @@ pub(super) fn walls(world: World) -> &'static [[Point; 2]] {
             [[-60., -3.2, -60.], [60., 60., 36.7]],
             [[-3.2, -0.5, 36.8], [3.2, 3.4, 43.]],
         ],
+        _ => unreachable!("it is a file"),
     }
 }
 /// How far inside the penthouse a place is, from 0 on the deck to 1 behind
@@ -144,6 +150,7 @@ pub(super) fn indoors(world: World, at: Point) -> f32 {
         World::Cinema => return 0.,
         World::Penthouse => (at[2] - 3.9) / 0.4,
         World::Lake => cabin::within(at),
+        _ => return 0.,
     };
     let t = t.clamp(0., 1.);
     t * t * (3. - 2. * t)

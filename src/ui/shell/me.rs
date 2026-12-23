@@ -68,6 +68,7 @@ pub fn update(d: &mut Desktop, body: &Body, since: f32) {
         curls: body.curls,
         holds: body.holds,
         stance,
+        ring: s.theater.ring(s.theater.item()),
         mouth: [0.; 3],
         expression: None,
     };

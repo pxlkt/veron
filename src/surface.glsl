@@ -2,24 +2,16 @@
 // The browser has shaders of their own for what is NEAR and what is FAR, and a
 // LIGHT one that small GPUs have time for: without reliefs, and only metal
 // shines.
-const int SOLID=0,LAMP=1,GUIDE=2,SKY=3,TOWER=4,STREETS=5,BEACON=6,PRINT=7,STARS=8,LENS=9,DULL=10;
+#include "rates.glsl"
+const int SOLID=0,LAMP=1,GUIDE=2,SKY=3,TOWER=4,STREETS=5,BEACON=6,PRINT=7,STARS=8,LENS=9,DULL=10,SUNK=11;
 
-// Of day, dusk and night, the one or two there are.
-vec3 timed(vec3 a,vec3 b,vec3 c){
-    return p.light.w<1.?mix(a,b,p.light.w):mix(b,c,p.light.w-1.);
-}
 float bright(vec3 c){return dot(c,vec3(.2126,.7152,.0722));}
 
 // How far inside the penthouse a place is, as `indoors` in world/light.rs.
 float indoors(float z){return ROOM!=PENTHOUSE?0.:smoothstep(3.9,4.3,z);}
-// How used the eyes are to the light inside. They take a few steps to be.
-float used(){return ROOM!=PENTHOUSE?0.:smoothstep(2.6,5.2,p.eye.z);}
 // Each place's light is kept as eyes see it that are used to it. The other
 // side of the glass is brighter or darker than that.
-float against(){
-    if(ROOM!=PENTHOUSE)return 1.;
-    return pow(timed(vec3(13.7),vec3(3.75),vec3(1.6)).x,.3*(used()-indoors(at.z)));
-}
+float against(){return ROOM!=PENTHOUSE?1.:exp2(rates.w-rates.z*indoors(at.z));}
 
 // ---- Outside ----
 
@@ -131,49 +123,48 @@ vec3 outside(vec3 r){
 
 // ---- The film ----
 
-// How strongly it lights the room, against the lamps and the day.
-float strong(){
-    if(ROOM==CINEMA)return 3.2;
-    // As it falls on the deck.
-    if(ROOM==CABIN)return 2.-1.5*max(0.,1.-p.light.w);
-    return mix(timed(vec3(.4),vec3(1.4),vec3(1.6)).x,timed(vec3(1.8),vec3(2.6),vec3(2.6)).x,indoors(at.z));
-}
+// How strongly it lights the room, as `rated` has it.
+float strong(){return ROOM!=PENTHOUSE?rates.x:mix(rates.x,rates.y,indoors(at.z));}
 
 // The film's light: from the nearest part of the picture where it is close,
 // and from all of it farther off.
 struct Thrown{vec3 light;vec3 toward;};
+// From along the picture's sides to along the room's. The cinema's hangs straight.
+vec3 along(vec3 v){return ROOM==CINEMA?v:facing*v;}
 Thrown thrown(){
-    vec2 size=vec2(p.screen.w,p.orientation.w);
-    vec2 local=clamp(here.xy/size,-1.,1.);
-    vec3 to=vec3(.8*size*local,0.)-here;
-    float far=dot(to,to)+1e-6,near=1./(1.+.06*far);
-    vec2 uv=.5+vec2(.40,-.38)*local*sqrt(near);
+    vec2 local=clamp(here.xy,-1.,1.);
+    vec3 to=vec3(wide.xy*(.8*local-here.xy),-here.z);
+    float far=dot(to,to)+1e-6;
     Thrown c;
-    c.light=squared(textureLod(film,uv,0.).rgb)*p.light.y;
-    c.toward=facing*(to*inversesqrt(far));
+    c.light=squared(textureLod(film,.5+vec2(.40,-.38)*local*inversesqrt(1.+.06*far),0.).rgb);
+    c.toward=along(to*inversesqrt(far));
     return c;
 }
 // The picture in something shiny, as sharp as that is smooth.
-// `from` is from the middle of the picture, along its sides.
+// `from` is from the middle of the picture, as `here` has it.
 vec4 mirrored(vec3 from,vec3 R,float rough){
-    vec3 r=R*facing;
+    vec3 r=ROOM==CINEMA?R:R*facing;
     if(r.z>-.01||from.z<=0.)return vec4(0.);
     float far=-from.z/r.z;
-    vec2 size=vec2(p.screen.w,p.orientation.w);
-    vec2 hit=from.xy+r.xy*far;
+    vec2 hit=from.xy+r.xy*wide.zw*far;
     float blur=.012+rough*rough*far*1.25;
-    vec2 inside=smoothstep(size+blur,size-blur,abs(hit));
+    vec2 inside=clamp(.5+(1.-abs(hit))*wide.xy*(.5/blur),0.,1.);
+    inside*=inside*(3.-2.*inside);
     float much=inside.x*inside.y;
     if(much<=0.)return vec4(0.);
-    vec2 uv=.5+clamp(hit/size,-1.,1.)*vec2(.5,-.5);
-    return vec4(squared(textureLod(film,uv,0.).rgb)*p.light.y,much);
+    vec2 uv=.5+clamp(hit,-1.,1.)*vec2(.5,-.5);
+    return vec4(squared(textureLod(film,uv,0.).rgb),much);
 }
 
 // ---- Inside ----
 
 // Which part of the room a place is in: the penthouse's are the deck, the
 // living room and the bedroom, and the cabin's what is outside and its room.
+// What a file has knows it: see `part` in world/bake.rs.
+vec3 floor_corner(int i);
+vec3 roof_corner(int i);
 int part(vec3 q){
+    if(ROOM>CABIN)return int(n.w*2.+.5);
     if(ROOM==CABIN){
         float wide=abs(q.x);
         return wide<3.28&&q.z>36.72&&q.z<43.08&&q.y>-.53&&q.y<4.1-.656*wide?1:0;
@@ -183,34 +174,41 @@ int part(vec3 q){
 // Two corners of each, as walls() in world/light.rs, and where its picture all
 // round was seen from, as hearts() in world/bake.rs.
 vec3 floor_corner(int i){
+    if(ROOM>CABIN)return own_floor(i);
     if(ROOM==CABIN)return i==0?vec3(-60.,-3.2,-60.):vec3(-3.2,-.5,36.8);
     return ROOM==CINEMA?vec3(-5.17,-2.4,-4.):i==0?vec3(-60.,-1.,-60.):i==1?vec3(-6.9,-1.,4.):vec3(2.1,-1.,4.);
 }
 vec3 roof_corner(int i){
+    if(ROOM>CABIN)return own_roof(i);
     if(ROOM==CABIN)return i==0?vec3(60.,60.,36.7):vec3(3.2,3.4,43.);
     return ROOM==CINEMA?vec3(5.17,3.2,6.1):i==0?vec3(60.,60.,4.):i==1?vec3(1.9,2.35,10.9):vec3(6.9,2.35,10.8);
 }
 vec3 heart(int i){
+    if(ROOM>CABIN)return own_heart(i);
     if(ROOM==CABIN)return i==0?vec3(0.,.9,35.4):vec3(0.,.8,39.6);
     return ROOM==CINEMA?vec3(0.,.7,.8):i==0?vec3(0.,.5,-.4):i==1?vec3(-2.5,.6,7.45):vec3(4.5,.6,7.4);
 }
+// Pixels across that of one of them, as AROUND in interior.rs.
+const float ROUND=256.;
 // A part's picture all round, as blurred as `level` says.
 vec3 around(int i,vec3 r,float level){
-    // None of the next one's beside it.
-    float edge=min(.5,exp2(ceil(level))/float(2*textureSize(surround,0).y));
-    vec2 q=clamp(round_at(r),edge,1.-edge);
-    q.x=(q.x+float(i))/float(tiles());
+    vec2 q=round_at(r);
+    if(tiles()>1){
+        // None of the next one's beside it.
+        float edge=min(.5,exp2(ceil(level))/(2.*ROUND));
+        q.x=(clamp(q.x,edge,1.-edge)+float(i))/float(tiles());
+    }
     return squared(textureLod(surround,q,level).rgb)*MOST;
 }
 // The room as something shiny shows it, given that its walls are not far.
 vec3 reflected(vec3 R,float rough){
     int i=part(at);
-    vec3 r=R,low=floor_corner(i),high=roof_corner(i);
-    if(all(greaterThan(at,low-.3))&&all(lessThan(at,high+.3))){
-        vec3 over=1./(abs(R)+1e-4)*sign(R+1e-6);
-        vec3 far=max((low-at)*over,(high-at)*over);
-        float hit=max(0.,min(far.x,min(far.y,far.z)));
-        r=at+R*hit-heart(i);
+    vec3 low=floor_corner(i),high=roof_corner(i);
+    vec3 r=R,half_=.5*(high-low),off=at-.5*(high+low);
+    if(ROOM==CINEMA||all(lessThan(abs(off),half_+.3))){
+        // How far it is to the wall it meets first.
+        vec3 over=1./(R+1e-5),far=half_*abs(over)-off*over;
+        r=at+R*max(0.,min(far.x,min(far.y,far.z)))-heart(i);
     }
     return around(i,r,.5+rough*6.5);
 }
@@ -230,77 +228,147 @@ vec3 landscape(){
     }
     return paper*.8;
 }
-// Light on rough surfaces that comes from one side, and what of it they
-// throw at the eye (GGX, with the usual shortcuts).
-float glint(vec3 N,vec3 V,vec3 L,float rough){
-    vec3 H=normalize(L-V);
-    float a=rough*rough,h=max(0.,dot(N,H)),d=h*h*(a*a-1.)+1.;
-    float v=max(.05,-dot(N,V)),l=max(0.,dot(N,L));
-    return a*a/(4.*d*d)*l/max(.08,mix(2.*l*v,l+v,.5*a+.3));
+// Light on rough surfaces that comes from one side, and what of it they throw at
+// the eye (GGX, with the usual shortcuts). `l` and `v` are how much the light and
+// the eye are over the surface, and `apart` how much they are on the same side.
+float glint(float l,float v,float apart,float rough){
+    float a=rough*rough,h=l+v,q=2.+2.*apart+1e-5,d=q-h*h*(1.-a*a);
+    v=max(.05,v);
+    return a*a*max(0.,l)*q*q/(4.*d*d*max(.08,mix(2.*l*v,l+v,.5*a+.3)));
 }
-vec3 solid(vec3 V){
-    vec3 flatN=normalize(n.xyz);
-    // Both sides of a leaf and of a curtain are seen.
-    if(dot(flatN,V)>0.)flatN=-flatN;
-    vec3 T=normalize(t.xyz-flatN*dot(t.xyz,flatN));
-    vec3 B=cross(flatN,T)*(t.w<0.?-1.:1.);
-#ifdef LIGHT
-    vec3 N=flatN;
-    float rough=touch.x*.6;
-#else
-    vec3 relief=texture(reliefs,vec3(uv.xy,float(what.x))).rgb;
-    // Brushed metal has light torn to shreds, so it has less of its relief.
-    vec2 slope=(relief.rg*2.-1.)*(1.-.65*tint.a);
-    vec3 N=normalize(T*slope.x+B*slope.y+flatN*sqrt(max(.05,1.-dot(slope,slope))));
-    float rough=clamp(relief.b*touch.x,.07,1.);
-#endif
-    vec3 dyed=tint.rgb*8.*squared(texture(colors,vec3(uv.xy,float(what.x))).rgb);
-    if(what.y==PRINT)dyed=landscape();
-    float metal=tint.a;
-
-    vec4 on=textureLod(lit,uv.zw,0.);
-    vec3 light=on.rgb*on.rgb*MOST;
-    vec3 from=textureLod(way,uv.zw,0.).rgb*2.-1.;
-    // How much more or less of it a slope of the relief catches.
-#ifndef LIGHT
-    float turned=max(0.,1.+dot(N,from))/(1.+max(-.5,dot(flatN,from)));
-    light*=turned*turned;
-#endif
-
-    Thrown shown=thrown();
-    float gets=on.a*on.a*MOST;
-    float leans=max(0.,.35+dot(N,shown.toward))/(.35+max(.1,dot(flatN,shown.toward)));
-    float much=strong();
-    vec3 film=shown.light*gets*much*leans;
-
-    vec3 c=dyed*(light+film)*(1.-metal);
-    float facingEye=max(.02,-dot(N,V)),rim=1.-facingEye;
+// What a pool does to what it stands over: the floor and its walls, and the beach
+// that waves run up.
+struct Dive{
+    // How far off it is what shows there, along the picture.
+    vec2 aside;
+    // How much of the light reaches it, how much of that comes back, and what
+    // the water gives off itself on the way.
+    float gathers;vec3 through,murk;
+    // How wet it is above the water.
+    float wet;
+};
+Dive dive(vec3 V,vec3 N){
+    Dive d=Dive(vec2(0.),1.,vec3(1.),vec3(0.),0.);
+    float tide=p.eye.w,top=swell(at.xz,tide).x+stirred(at.xz).x,under=top-at.y;
+    // Its edge is ragged.
+    d.wet=1.;
+    if(at.y>.14)d.wet-=smoothstep(.20,.37,at.y+.12*(noise2(at.xz*1.7)-.5));
+    if(under<=0.||p.eye.y<=top+.02)return d;
+    // Where the eye looks into the water, and which way from there on.
+    vec3 from=at-V*(under/max(.03,-V.y));
+    vec3 small=rippled(from.xz,tide);
+    small.xy+=stirred(from.xz).yz;
+    float calm=smoothstep(0.,.25,under);
+    vec3 T=refract(V,normalize(vec3(-small.x*calm,1.,-small.y*calm)),.75);
+    float way=dot(at-from,N)/min(-.05,dot(T,N));
+    way=clamp(way,0.,14.);
+    vec3 there=from+T*way,by=there-at;
+    by*=min(1.,1.5/max(length(by),1e-3));
+    // Its picture lies along the world, so many times a meter.
+    d.aside=(abs(N.y)>.5?by.xz:abs(N.x)>.5?by.zy:by.xy)*touch.y*2.;
+    there=at+by;
+    float light=rippled(there.xz+there.y*vec2(.45,.7),tide).z;
+    d.gathers=mix(1.,light,.8*smoothstep(0.,.45,under));
+    // Water swallows red first.
+    d.through=exp2(-(way+max(0.,top-there.y))*vec3(.40,.055,.035));
+    d.murk=vec3(.018,.23,.28)*(1.-exp2(-way*.30));
+    return d;
+}
+vec3 solid(){
+    vec3 flatN=n.xyz,V=vec3(0.);
+    float metal=tint.a,rough=touch.x;
+    bool sunk=ROOM>CABIN&&what.y==SUNK;
 #ifdef LIGHT
     bool shines=metal>.5;
 #else
     bool shines=what.y==SOLID;
 #endif
+    // Most of what is dull looks the same from everywhere.
+    bool looks=shines||sunk||touch.y>0.;
+    if(looks){
+        V=normalize(at-p.eye.xyz);
+        flatN=normalize(flatN);
+        // Both sides of a leaf and of a curtain are seen.
+        if(dot(flatN,V)>0.)flatN=-flatN;
+    }
+    vec3 N=flatN,from=vec3(0.),dyed;
+    // Of the dye, the root: that is how pictures have it, and what a nap goes by.
+    vec3 root=tint.rgb;
+    Dive water=Dive(vec2(0.),1.,vec3(1.),vec3(0.),0.);
+    if(sunk)water=dive(V,flatN);
+    if(what.x>=0){
+        vec3 look=vec3(uv.xy,float(what.x));
+        if(sunk)look.xy+=water.aside;
+        root*=texture(colors,look).rgb;
+#ifdef LIGHT
+        rough*=.6;
+#else
+        vec3 relief=texture(reliefs,look).rgb;
+        // Brushed metal has light torn to shreds, so it has less of its relief.
+        vec2 slope=(relief.rg*2.-1.)*(1.-.65*metal);
+        // Water fills what is rough.
+        if(sunk)slope*=1.-.8*water.wet*step(water.murk.g,0.);
+        // `t` was square to the normal at the corners.
+        N=t.xyz*slope.x+cross(flatN,t.xyz)*(slope.y*t.w)+flatN*sqrt(max(.05,1.-dot(slope,slope)));
+        rough=clamp(relief.b*rough,.07,1.);
+#endif
+    }
+    dyed=root*root;
+    if(what.y==PRINT)dyed=landscape();
+    if(sunk){
+        dyed*=1.-.42*water.wet;
+        rough=mix(rough,.16,water.wet*.85);
+#ifndef LIGHT
+        shines=water.wet>0.&&water.murk.g==0.;
+#endif
+    }
+
+    vec4 on=textureLod(lit,uv.zw,0.);
+    vec3 light=on.rgb*on.rgb*MOST;
+    float over=0.;
+#ifdef LIGHT
+    if(shines)
+#else
+    if(shines||what.x>=0)
+#endif
+    {
+        from=textureLod(way,uv.zw,0.).rgb*2.-1.;
+        over=dot(N,from);
+    }
+#ifndef LIGHT
+    // How much more or less of it a slope of the relief catches.
+    float turned=max(0.,1.+over)/(1.+max(-.5,dot(flatN,from)));
+    light*=turned*turned;
+#endif
+
+    Thrown shown=thrown();
+    float gets=on.a*on.a*MOST,much=strong();
+    float leans=max(0.,.35+dot(N,shown.toward))/(.35+max(.1,dot(flatN,shown.toward)));
+    vec3 film=shown.light*(gets*much*leans);
+
+    vec3 all=light+film,c=dyed*all*(1.-metal);
+    if(sunk)c=c*water.gathers*water.through+water.murk*all;
+    if(!looks)return c;
+    float faces=-dot(N,V),rim=1.-max(.02,faces);
     if(shines){
         vec3 base=mix(vec3(.04),dyed,metal);
         float graze=rim*rim;
         graze*=graze*rim;
         vec3 gives=base+(max(vec3(1.-rough),base)-base)*graze;
         // Smooth things under a sofa show nothing of a bright room.
-        vec3 R=reflect(V,N);
+        vec3 R=V+N*(2.*faces);
         vec3 seen=reflected(R,rough);
-        float shade=bright(light)+.02*bright(film);
-        seen*=min(1.,3.2*shade/(bright(seen)+.6*shade+1e-5));
-        c+=seen*gives*(1.-.55*rough);
-        float one=length(from);
-        c+=light*PI*one*one*glint(N,V,from/max(one,.01),max(rough,.24))*gives*.8;
+        float shade=bright(light+.02*film);
+        float share=(1.-.55*rough)*min(1.,3.2*shade/(bright(seen)+.6*shade+1e-5));
+        float one=dot(from,from),by=min(100.,inversesqrt(one+1e-9));
+        float shine=.8*PI*one*glint(over*by,faces,-dot(V,from)*by,max(rough,.24));
+        seen=seen*share+light*shine;
         vec4 m=mirrored(here,R,rough);
-        c+=m.rgb*m.a*gives*(1.-.6*rough)*min(1.,gets*30.)*much*.45;
+        seen+=m.rgb*(m.a*(1.-.6*rough)*min(1.,gets*30.)*much*.45);
+        c+=seen*gives;
     }
     // Velvet and wool are lightest where they curve away.
-    float nap=touch.y;
-    if(nap>0.){
-        c+=nap*(light+film)*sqrt(dyed)*(.05+.30*rim*rim*rim);
-    }
+    if(!sunk&&touch.y>0.)c+=touch.y*(.05+.30*rim*rim*rim)*all*root;
     return c;
 }
 // Fibers of light let into the ceiling, slow to twinkle.
@@ -339,7 +407,7 @@ vec3 surface(){
         vec3 beam=squared(textureLod(film,vec2(.5),0.).rgb)*p.light.y;
         c=(vec3(.02,.03,.05)+7.*beam)*exp2(-210.*dot(d,d));
     }else{
-        c=solid(r);
+        c=solid();
         if(what.y==STARS)c+=stars();
     }
 #ifndef NEAR
@@ -355,7 +423,7 @@ vec3 surface(){
     if(pane.y<1.98&&(abs(pane.x+2.)<1.||abs(pane.x-4.)<1.))return c;
     vec3 back=vec3(r.x,r.y,-r.z);
     vec3 seen=around(part(p.eye.xyz),back,2.);
-    vec4 m=mirrored((pane-p.screen.xyz)*facing,back,.12);
-    seen=seen*(1.-m.a)+m.rgb*m.a;
+    vec4 m=mirrored((pane-p.screen.xyz)*facing*vec3(wide.zw,1.),back,.12);
+    seen=seen*(1.-m.a)+m.rgb*(m.a*p.light.y);
     return mix(c*vec3(.93,.96,.95),seen,.055+.75*pow(1.-abs(r.z),5.));
 }

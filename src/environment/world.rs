@@ -15,6 +15,7 @@ mod cabin;
 mod cinema;
 #[cfg(test)]
 mod export;
+mod file;
 #[cfg(test)]
 mod finish;
 mod lake;
@@ -27,14 +28,19 @@ mod penthouse;
 mod penthouse_tests;
 #[cfg(test)]
 mod props;
+pub mod splash;
 pub mod walk;
+pub mod waves;
 use crate::geom::{Matrix, Pose};
-use walk::{Area, Floor, Ground};
+pub use file::{Item, PRINTS};
+use walk::{Area, Floor, Ground, Tread};
+pub use waves::tide;
 
 /// A flat picture in model coordinates. Radians, in the order used by
 /// Pose::aimed, followed by a roll about the picture normal.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Debug, serde::Deserialize)]
 #[cfg_attr(test, derive(serde::Serialize))]
+#[serde(deny_unknown_fields)]
 pub struct Screen {
     pub center: Point,
     pub half: [f32; 2],
@@ -61,29 +67,34 @@ pub enum World {
     Cinema,
     Penthouse,
     Lake,
+    /// From here on each is a file, see world/file.rs.
+    WavePool,
 }
 impl World {
-    pub const ALL: [Self; 3] = [Self::Cinema, Self::Penthouse, Self::Lake];
+    pub const ALL: [Self; 4] = [Self::Cinema, Self::Penthouse, Self::Lake, Self::WavePool];
     pub fn name(self) -> &'static str {
         match self {
             Self::Cinema => "The Marquee",
             Self::Penthouse => "Penthouse",
             Self::Lake => "Stillwater",
+            Self::WavePool => &self.own().name,
         }
     }
     pub fn plan(self) -> &'static Plan {
         static CINEMA: LazyLock<Plan> = LazyLock::new(cinema::plan);
         static PENTHOUSE: LazyLock<Plan> = LazyLock::new(penthouse::plan);
         static LAKE: LazyLock<Plan> = LazyLock::new(lake::plan);
+        static WAVE_POOL: LazyLock<Plan> = LazyLock::new(|| World::WavePool.own().plan());
         match self {
             Self::Cinema => &CINEMA,
             Self::Penthouse => &PENTHOUSE,
             Self::Lake => &LAKE,
+            Self::WavePool => &WAVE_POOL,
         }
     }
     /// Whether the time of day can be seen from it.
     pub fn has_daylight(self) -> bool {
-        self != Self::Cinema
+        self != Self::Cinema && self.file().is_none_or(|f| f.sky)
     }
     /// The viewer in this seat, level and facing the way it does, in model
     /// coordinates.
@@ -96,6 +107,7 @@ impl World {
             Self::Cinema => include_bytes!("../../thumbnails/Marquee.png"),
             Self::Penthouse => include_bytes!("../../thumbnails/Penthouse.png"),
             Self::Lake => include_bytes!("../../thumbnails/Stillwater.png"),
+            Self::WavePool => include_bytes!("../../thumbnails/WavePool.png"),
         }
     }
     /// Everything that is built in it. Only Stillwater's own is as it is drawn:
@@ -107,6 +119,7 @@ impl World {
             Self::Penthouse => penthouse::build(&mut mesh, self.plan()),
             Self::Cinema => cinema::build(&mut mesh, self.plan()),
             Self::Lake => lake::build(&mut mesh, self.plan()),
+            Self::WavePool => self.own().build(&mut mesh, self.plan()),
         }
         mesh
     }
@@ -128,6 +141,11 @@ impl World {
         let mut mesh = Builder::default();
         cabin::build(&mut mesh);
         mesh
+    }
+}
+impl World {
+    fn own(self) -> &'static file::File {
+        self.file().expect("a world that is a file")
     }
 }
 /// What is near the lake.
@@ -202,6 +220,8 @@ pub struct Part {
     /// is all one part has no name for it.
     pub label: Option<(&'static str, [f32; 2])>,
     pub screen: Screen,
+    /// Other screens that show the film as long as this one does.
+    pub copies: Vec<Screen>,
     /// What stands under the screen.
     pub stage: Vec<[f32; 2]>,
     /// The ends of the screen. One that is far away is drawn nearer, so that
@@ -393,10 +413,15 @@ pub type Point = [f32; 3];
 struct Builder {
     vertices: Vec<Vertex>,
     indices: Vec<u32>,
+    /// What all is of now, if a world has materials of its own: file.rs.
+    own: Option<u16>,
     /// Where each seat's chair is among the indices.
     chairs: Vec<Range<u32>>,
     #[cfg(test)]
     patches: Vec<bake::Patch>,
+    /// Which side of a box is next, by its axis and its sign there.
+    #[cfg(test)]
+    side: Option<(usize, f32)>,
 }
 impl Builder {
     fn grid(
@@ -406,19 +431,20 @@ impl Builder {
         point: impl Fn(usize, usize) -> (Point, Point, f32),
     ) {
         let base = self.vertices.len() as u32;
+        let material = self.own.unwrap_or(material as u16);
         #[cfg(test)]
         self.patches.push(bake::Patch {
-            material: material as u8,
+            material,
             cols,
             rows,
             base_vertex: base,
+            side: self.side.take(),
         });
         let stride = cols as u32 + 1;
         for j in 0..=rows {
             for i in 0..=cols {
                 let ([x, y, z], [a, b, c], ao) = point(i, j);
-                self.vertices
-                    .push([x, y, z, a, b, c, material as u8 as f32, ao]);
+                self.vertices.push([x, y, z, a, b, c, material as f32, ao]);
                 if i < cols && j < rows {
                     let k = base + j as u32 * stride + i as u32;
                     self.indices
@@ -494,6 +520,58 @@ impl Builder {
             (at, 1.)
         })
     }
+    /// A pipe through any places. It is turned as little as they ask for.
+    fn pipe(&mut self, m: Material, path: &[Point], r: f32, cols: usize) {
+        let unit = |a: Point| {
+            let long = crate::geom::dot(a, a).sqrt().max(1e-9);
+            a.map(|v| v / long)
+        };
+        let last = path.len() - 1;
+        let mut side = [0.; 3];
+        let rings: Vec<[Point; 2]> = (0..=last)
+            .map(|j| {
+                let (a, b) = (path[j.saturating_sub(1)], path[(j + 1).min(last)]);
+                let way = unit(std::array::from_fn(|i| b[i] - a[i]));
+                if j == 0 {
+                    side = if way[1].abs() < 0.9 {
+                        [0., 1., 0.]
+                    } else {
+                        [1., 0., 0.]
+                    }
+                }
+                let along = crate::geom::dot(side, way);
+                side = unit(std::array::from_fn(|i| side[i] - way[i] * along));
+                [side, crate::geom::cross(way, side)]
+            })
+            .collect();
+        self.grid(m, [cols, last], |i, j| {
+            let (s, c) = ((i % cols) as f32 * std::f32::consts::TAU / cols as f32).sin_cos();
+            let [a, b] = rings[j];
+            let out: Point = std::array::from_fn(|k| c * a[k] + s * b[k]);
+            (std::array::from_fn(|k| path[j][k] + r * out[k]), out, 1.)
+        })
+    }
+    /// The flat end of a collar round a pipe, facing `way`.
+    fn rim(&mut self, m: Material, at: Point, way: Point, [from, to]: [f32; 2], cols: usize) {
+        let up = if way[1].abs() < 0.9 {
+            [0., 1., 0.]
+        } else {
+            [1., 0., 0.]
+        };
+        let a = crate::geom::cross(up, way);
+        let long = crate::geom::dot(a, a).sqrt();
+        let a = a.map(|v| v / long);
+        let b = crate::geom::cross(way, a);
+        self.grid(m, [cols, 1], |i, j| {
+            let (s, c) = ((i % cols) as f32 * std::f32::consts::TAU / cols as f32).sin_cos();
+            let r = if j == 0 { from } else { to };
+            (
+                std::array::from_fn(|k| at[k] + r * (c * a[k] + s * b[k])),
+                way,
+                1.,
+            )
+        })
+    }
     /// One pillow, its middle and its size, how far it swells to either side of
     /// its seam, and how far it is turned up from lying flat, then round.
     fn pillow(
@@ -548,6 +626,10 @@ impl Builder {
         let steps = if r > 0. { 2 * ARC + 1 } else { 1 };
         for axis in 0..3 {
             for sign in [-1., 1.] {
+                #[cfg(test)]
+                {
+                    self.side = Some((axis, sign))
+                }
                 self.grid(m, [steps; 2], |i, j| {
                     let mut p = [0.; 3];
                     p[axis] = sign * half[axis];
@@ -720,6 +802,7 @@ mod tests {
                 frame: sky.frame,
                 blink: 0.,
                 drained: 0.,
+                tide: 0.,
             });
             sky.glow = Some(Glow {
                 amount: 0.55,

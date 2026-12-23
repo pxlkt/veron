@@ -23,12 +23,22 @@ const AHEAD: Point = [0., 0., 1.];
 pub enum Stance {
     /// Arms and legs a little apart, to be looked at.
     Shown,
+    /// Their feet are on the floor, or hang by so much of `air`, from 0 to 1, over
+    /// it or in water. Then `floor` is as far down as they hang.
     Standing {
         floor: f32,
+        air: f32,
     },
     Seated(Rest),
 }
-#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize)]
+impl Stance {
+    /// With both feet on a floor this far down.
+    pub fn on(floor: f32) -> Self {
+        Self::Standing { floor, air: 0. }
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Rest {
     /// How far down the cushion is, how far behind the eyes the back of the
     /// seat rises from it, and how far that leans back, from upright.
@@ -44,7 +54,8 @@ pub struct Rest {
     pub arms: Option<Arms>,
 }
 /// What the arms of someone who sits lie on.
-#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Arms {
     /// How far to either side they begin, and how wide they are.
     pub apart: f32,
@@ -99,6 +110,8 @@ pub struct Now<'a> {
     /// Whether the controllers are seen in their hands.
     pub holds: bool,
     pub stance: Stance,
+    /// They have a ring round their waist, as `Ground::worn` has it.
+    pub ring: bool,
     /// How open, wide and round the mouth is.
     pub mouth: [f32; 3],
     pub expression: Option<&'a str>,
@@ -124,8 +137,10 @@ pub struct Figure {
     /// then, and how far they are from there.
     before: Option<(Posed, Point, f32)>,
     sits: bool,
-    /// How much of the way their hands have closed round the controllers.
+    /// How much of the way their hands have closed round the controllers, and
+    /// how much of it they have come to lie on a ring.
     holds: f32,
+    rings: f32,
     /// How much each bone of each finger is curled.
     curls: [Closed; 2],
     /// Where those are, how they are turned and how large they are.
@@ -231,6 +246,16 @@ const SHIN: f32 = 0.05;
 const ASIDE: [f32; 3] = [1.25, 0.75, 0.55];
 const ROUND_FRONT: [f32; 3] = [1.35, 1.45, 0.3];
 const NARROW: f32 = 0.35;
+/// How far below the eyes a ring is that is round the waist of someone as tall as
+/// people are.
+pub const WAIST: f32 = 0.64;
+/// The same for a body without legs, which is mostly head: it sits in the ring where it
+/// is widest, and so higher out of the water.
+const LEGLESS: f32 = 0.93;
+/// Where on it a hand lies: to its side, over its middle and ahead of that.
+const ON_RING: Point = [0.36, 0.185, 0.15];
+/// A tail goes up over it, and down on the other side.
+const OVER: [f32; 3] = [1.0, -0.25, -1.35];
 /// How far it points down.
 const DROOPS: f32 = 0.3;
 /// Springs are worked out this many times a second.
@@ -327,6 +352,7 @@ impl Figure {
             before: None,
             sits: false,
             holds: 0.,
+            rings: 0.,
             curls: [[[0.; 3]; 5]; 2],
             held: [None; 2],
             own: false,
@@ -411,6 +437,10 @@ impl Figure {
     pub fn small(&self) -> f32 {
         super::rig::small(self.rig.eyes)
     }
+    /// How far below their eyes a ring is that they have on.
+    pub fn waist(&self) -> f32 {
+        self.build().waist() * self.small()
+    }
     /// How large they are, and how they are made to sit.
     pub fn build(&self) -> Build {
         let rig = &self.rig;
@@ -441,7 +471,7 @@ impl Figure {
         let (small, real) = (build.small, eyes);
         match now.stance {
             // Nobody is taller than they are.
-            Stance::Standing { floor } => {
+            Stance::Standing { floor, .. } => {
                 eyes[1] = ((eyes[1] + floor) * rig.eyes[1] / TALL).min(rig.eyes[1]) - floor
             }
             // How far they lean from how they sit is as large as they are.
@@ -453,9 +483,9 @@ impl Figure {
             legs.map(|l| length(rig.way(l.upper, l.lower)) + length(rig.way(l.lower, l.foot)));
         let legs = legs.reduce(f32::max);
         let long_legs = legs.unwrap_or(rig.eyes[1] * LEGS).max(0.05);
-        if let Stance::Standing { .. } = now.stance {
+        if let Stance::Standing { air, .. } = now.stance {
             let (at, has) = (eyes, legs.is_some());
-            self.gait.go(at, self.yaw, long_legs, has, since)
+            self.gait.go(at, self.yaw, long_legs, has, air, since)
         } else {
             self.gait.stop()
         }
@@ -520,7 +550,7 @@ impl Figure {
                     hips
                 }
             }
-            Stance::Standing { floor } => {
+            Stance::Standing { floor, .. } => {
                 let under = sub(head, turn(body, way));
                 // Crouched as low as they go, they lean.
                 let low = rig.seat - floor;
@@ -589,6 +619,14 @@ impl Figure {
         let close = now.holds as u8 as f32;
         self.holds += (close - self.holds) * (1. - (-since * CLOSES).exp());
         self.held = [None; 2];
+        let ring = (now.ring && !seated) as u8 as f32;
+        self.rings += (ring - self.rings)
+            * if self.fresh {
+                1.
+            } else {
+                1. - (-since * CLOSES).exp()
+            };
+        let ring = add(eyes, UP, -self.waist());
         for i in 0..2 {
             let side = if i == 0 { 1. } else { -1. };
             if let Some(arm) = &rig.arms[i] {
@@ -606,10 +644,18 @@ impl Figure {
                 });
                 let idle = match now.stance {
                     Stance::Seated(rest) if seated => Idle::Sits(rest, hips),
-                    _ => Idle::Hangs([-side * stride.swing(), stride.much]),
+                    _ => {
+                        let on = ON_RING.map(|v| v * small);
+                        let on = add(ring, turn(body, [side * on[0], on[1], on[2]]), 1.);
+                        let lies = frame([-side * 0.8, -0.25, 1.], [side * 0.3, -1., 0.]);
+                        Idle::Hangs {
+                            swings: [-side * stride.swing(), stride.much],
+                            ring: (on, then(body, lies), self.rings),
+                        }
+                    }
                 };
                 reach(rig, arm, side, hand, idle, chest, goal, set);
-                let lies = seated && hand.is_none();
+                let lies = (seated || now.ring) && hand.is_none();
                 let to = if lies { SPREAD } else { now.curls[i] };
                 let k = if self.fresh {
                     1.
@@ -631,6 +677,8 @@ impl Figure {
             && seated
         {
             self.tuck(rest.arms.is_some_and(|a| a.apart < NARROW), goal, set)
+        } else if self.rings > 0.01 {
+            self.lift(goal, set)
         }
         self.hang(goal, set)
     }
@@ -730,7 +778,7 @@ impl Figure {
                         (to, [side * 0.03, 1., 0.6], NONE)
                     }
                 }
-                Stance::Standing { floor } => {
+                Stance::Standing { floor, .. } => {
                     let first = rig.hips.unwrap_or(rig.head);
                     let home = add(hips, turn(body, rig.way(first, leg.foot)), 1.);
                     let home = [home[0], ankle - floor, home[2]];
@@ -749,26 +797,44 @@ impl Figure {
         }
         goal.follow(rig, set)
     }
-    /// A tail that would go through the back of the seat goes round to a side.
-    fn tuck(&self, narrow: bool, goal: &mut Posed, set: &mut [bool]) {
+    /// The bones of a tail that points back, each with its share of `turns`: of
+    /// its root, of the next few and of the rest.
+    fn tail(&self, turns: [f32; 3]) -> Vec<(usize, f32)> {
         let (Some(&root), Some(&tip)) = (self.rig.tail.first(), self.rig.tail.last()) else {
-            return;
+            return vec![];
         };
         let way = self.rig.way(root, tip);
         if way[2] > -0.6 * length(way) {
-            return;
+            return vec![];
         }
-        let [first, next, rest] = if narrow { ROUND_FRONT } else { ASIDE };
+        let [first, next, rest] = turns;
         let bones = self.rig.tail.len();
         let near = bones.div_ceil(3).max(2);
         let mut round = 0.;
-        for (i, &bone) in self.rig.tail.iter().enumerate() {
-            let angle = match i {
+        let tail = self.rig.tail.iter().enumerate();
+        tail.map(|(i, &bone)| {
+            round += match i {
                 0 => first,
                 i if i < near => next / (near - 1) as f32,
                 _ => rest / (bones - near) as f32,
             };
-            round += angle;
+            (bone, round)
+        })
+        .collect()
+    }
+    /// A tail that would go through a ring goes over it.
+    fn lift(&self, goal: &mut Posed, set: &mut [bool]) {
+        for (bone, up) in self.tail(OVER) {
+            let above = self.rig.bones[bone].above.unwrap_or(bone);
+            goal.at[bone] = goal.point(&self.rig, above, self.rig.at(bone));
+            let up = then(about(UP, self.yaw), about([1., 0., 0.], up));
+            goal.turns[bone] = mix(goal.turns[above], up, self.rings);
+            set[bone] = true
+        }
+    }
+    /// A tail that would go through the back of the seat goes round to a side.
+    fn tuck(&self, narrow: bool, goal: &mut Posed, set: &mut [bool]) {
+        for (bone, round) in self.tail(if narrow { ROUND_FRONT } else { ASIDE }) {
             let above = self.rig.bones[bone].above.unwrap_or(bone);
             goal.at[bone] = goal.point(&self.rig, above, self.rig.at(bone));
             // Level, however far they lean back.
@@ -1010,6 +1076,10 @@ impl Default for Build {
     }
 }
 impl Build {
+    /// How far below the eyes a ring is, for someone as tall as people are.
+    pub fn waist(&self) -> f32 {
+        if self.sits.is_some() { WAIST } else { LEGLESS }
+    }
     /// How high the eyes are of whoever stands.
     pub fn tall(&self) -> f32 {
         self.small * TALL
@@ -1090,8 +1160,12 @@ fn place(leg: &Leg, bent: &Bent, from: Point, goal: &mut Posed, set: &mut [bool]
 /// What an arm does that has no hand to reach for.
 #[derive(Clone, Copy)]
 enum Idle {
-    /// It swings this far ahead, for so much of a walk.
-    Hangs([f32; 2]),
+    /// It swings this far ahead, for so much of a walk. Or it lies on a ring, there
+    /// and turned like this, by so much.
+    Hangs {
+        swings: [f32; 2],
+        ring: (Point, Turn, f32),
+    },
     /// It lies on the seat's, or on the legs of someone with hips here.
     Sits(Rest, Point),
 }
@@ -1112,11 +1186,13 @@ fn reach(
     let from = goal.at[arm.upper];
     let to = match (&hand, idle) {
         (Some(hand), _) => hand.0,
-        (None, Idle::Hangs([ahead, much])) => {
+        (None, Idle::Hangs { swings, ring }) => {
+            let [ahead, much] = swings;
             // Bent a little as it comes forward, and hardly as it goes back.
             let by = [side * 0.22, -1., 0.1 + 0.04 * much + ARMS * ahead];
             let bent = 0.96 - 0.03 * much - 0.09 * ahead.max(0.);
-            add(from, turn(chest, unit(by)), long * bent)
+            let hangs = add(from, turn(chest, unit(by)), long * bent);
+            lerp(hangs, ring.0, ring.2)
         }
         (None, Idle::Sits(rest, hips)) => match rest.arms {
             Some(arms) if from[2] + long * 0.6 < arms.front + 0.1 => [
@@ -1176,7 +1252,7 @@ fn reach(
     // The forearm goes half the way round with the hand.
     let turned = match (hand, idle) {
         (Some(hand), _) => hand.1,
-        (None, Idle::Hangs(_)) => lower,
+        (None, Idle::Hangs { ring, .. }) => mix(lower, then(ring.1, back(arm.palm)), ring.2),
         // Flat on what it lies on.
         (None, Idle::Sits(..)) => {
             then(frame([-side * 0.15, 0., 1.], [0., -1., 0.]), back(arm.palm))
@@ -1229,7 +1305,7 @@ impl Pull<'_> {
         }
         match self.stance {
             Stance::Shown => {}
-            Stance::Standing { floor } => at[1] = at[1].max(self.thick - floor),
+            Stance::Standing { floor, .. } => at[1] = at[1].max(self.thick - floor),
             Stance::Seated(rest) => *at = rest.keep(*at, self.thick),
         }
         let mut along = unit(sub(*at, self.from));

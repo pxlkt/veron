@@ -21,10 +21,12 @@ use std::{collections::BTreeMap, f32::consts::PI, path::Path};
 
 /// Records one `Builder::grid`, to be laid out flat.
 pub(super) struct Patch {
-    pub material: u8,
+    pub material: u16,
     pub cols: usize,
     pub rows: usize,
     pub base_vertex: u32,
+    /// Of a box, which of its sides this is: an axis and a sign.
+    pub side: Option<(usize, f32)>,
 }
 
 /// The light's picture, across. The browser has it at half that.
@@ -95,7 +97,7 @@ impl Dice {
 
 /// A patch as it is drawn, with a place in the light's picture.
 struct Sheet {
-    material: u8,
+    material: u16,
     finish: Finish,
     /// Whether it is only ever seen from far away, and has no light of its own.
     far: bool,
@@ -110,6 +112,7 @@ struct Sheet {
     size: [f32; 2],
     /// The middle and radius of a drum's round end.
     disc: Option<[f32; 3]>,
+    side: Option<(usize, f32)>,
     min: V3,
     max: V3,
     /// Pixels it would like, and its place.
@@ -124,15 +127,23 @@ fn normal(v: &Vertex) -> V3 {
 }
 
 /// Faces that no seat could ever show, since something stands against them.
-fn hidden(world: World, m: u8, min: V3, max: V3, n: V3) -> bool {
-    if m == SkyDome as u8 {
+fn hidden(world: World, m: u16, min: V3, max: V3, n: V3) -> bool {
+    if m == SkyDome as u16 {
         return false;
+    }
+    if let Some(file) = world.file() {
+        // What faces away from all of its parts.
+        return file.light.walls.iter().all(|[a, b]| {
+            (0..3).any(|i| {
+                n[i] > 0.99 && min[i] >= b[i] - 1e-3 || n[i] < -0.99 && max[i] <= a[i] + 1e-3
+            })
+        });
     }
     if world == World::Lake {
         // What stands on the cabin's floor or against its walls.
         let inside = max[0].abs().max(min[0].abs()) < 3.22 && min[2] > 36.79 && max[2] < 43.02;
-        return m != Teak as u8
-            && m != Beam as u8
+        return m != Teak as u16
+            && m != Beam as u16
             && inside
             && (n[1] < -0.99 && max[1] < -0.46
                 || n[0] > 0.99 && min[0] > 3.15
@@ -148,14 +159,14 @@ fn hidden(world: World, m: u8, min: V3, max: V3, n: V3) -> bool {
             || min[1] >= 3.33 && n[1] > 0.99;
         // The back of a chair's quilt is in its shell.
         return outer
-            || m == Quilt as u8 && n[2] > 0.9 && max[1] < 2. && min[2] > -2.5 && max[2] < 5.5;
+            || m == Quilt as u16 && n[2] > 0.9 && max[1] < 2. && min[2] > -2.5 && max[2] < 5.5;
     }
     if max[1] <= -104.5 && n[1] < -0.99 {
         return true;
     }
     let [x, z] = [(min[0] + max[0]) / 2., (min[2] + max[2]) / 2.];
     let r = x.hypot(z);
-    if r >= 50. && (m == Tower as u8 || m == Beacon as u8 || m == Metal as u8) {
+    if r >= 50. && (m == Tower as u16 || m == Beacon as u16 || m == Metal as u16) {
         // The city's far sides, and roofs above and below the eyes.
         return (n[0] * x + n[2] * z) / r > 0.28
             || n[1] < -0.95 && max[1] < 2.4
@@ -164,7 +175,7 @@ fn hidden(world: World, m: u8, min: V3, max: V3, n: V3) -> bool {
     let ours = min[0] >= -7.6 && max[0] <= 7.6 && min[2] >= -5.2 && max[2] <= 11.6;
     ours && (max[1] <= -1.18 && n[1] < -0.99
         || min[1] >= 2.88 && n[1] > 0.99
-        || max[1] <= -0.92 && n[1] < -0.95 && m != Teak as u8)
+        || max[1] <= -0.92 && n[1] < -0.95 && m != Teak as u16)
         || min[2] >= 11.08 && max[2] <= 11.2 && n[2] > 0.99
         || min[2] >= 3.9
             && max[2] <= 11.2
@@ -193,6 +204,9 @@ fn eyes(world: World) -> Vec<V3> {
     // From a stool one sees what one does standing there.
     let seats = plan.seats.iter().filter(|s| s.rest.lean > 0.);
     let mut all: Vec<V3> = seats.map(|s| s.eye).collect();
+    if let Some(file) = world.file() {
+        all.extend(&file.light.hearts)
+    }
     if world == World::Penthouse {
         let walks = [
             [0., 2.6],
@@ -228,17 +242,18 @@ fn worth(eyes: &[V3], finish: &Finish, min: V3, max: V3) -> f32 {
 }
 
 /// Which columns or rows of a patch of `n` are worth drawing.
-fn kept(n: usize, m: u8, along: bool, cols: usize, thin: bool) -> Vec<usize> {
+fn kept(n: usize, m: u16, along: bool, cols: usize, thin: bool) -> Vec<usize> {
     match n {
+        _ if m >= file::OWN => (0..=n).collect(),
         // The bedroom's bedding, and the sofa.
         17 if thin => vec![0, 4, 8, 9, 13, 17],
         17 => vec![0, 2, 4, 6, 8, 9, 11, 13, 15, 17],
         13 => vec![0, 2, 4, 6, 7, 9, 11, 13],
         // A valance is straight from top to bottom.
-        6 if !along && cols == 160 && m == Brass as u8 => vec![0, 6],
+        6 if !along && cols == 160 && m == Brass as u16 => vec![0, 6],
         6 if !along && cols == 160 => vec![0, 2, 4, 6],
-        36 if along && m == Piping as u8 => (0..=36).step_by(2).collect(),
-        144 if along && m != Curtain as u8 => (0..=144).step_by(2).collect(),
+        36 if along && m == Piping as u16 => (0..=36).step_by(2).collect(),
+        144 if along && m != Curtain as u16 => (0..=144).step_by(2).collect(),
         _ => (0..=n).collect(),
     }
 }
@@ -307,12 +322,12 @@ fn sheets(world: World, mesh: &Builder) -> Vec<Sheet> {
             } else {
                 size.map(|s| s * worth)
             };
-            let drapes = p.material == Mist as u8 && p.cols == 48;
+            let drapes = p.material == Mist as u16 && p.cols == 48;
             out.push(Sheet {
                 material: p.material,
                 finish,
                 far,
-                both_sides: p.material == Leaf as u8 || p.material == Curtain as u8 || drapes,
+                both_sides: p.material == Leaf as u16 || p.material == Curtain as u16 || drapes,
                 cols,
                 rows,
                 grid,
@@ -320,6 +335,7 @@ fn sheets(world: World, mesh: &Builder) -> Vec<Sheet> {
                 down,
                 size,
                 disc,
+                side: p.side,
                 min,
                 max,
                 want,
@@ -371,7 +387,7 @@ fn sheets(world: World, mesh: &Builder) -> Vec<Sheet> {
             continue;
         }
         let (a, b) = (at(&vertex(0, 0)), at(&vertex(p.cols, p.rows)));
-        let thin = p.material == Mist as u8 && (a[1] - b[1]).abs() < 0.03;
+        let thin = p.material == Mist as u16 && (a[1] - b[1]).abs() < 0.03;
         let cols = kept(p.cols, p.material, true, p.cols, thin);
         let rows = kept(p.rows, p.material, false, p.cols, thin);
         let grid = (rows.iter())
@@ -478,6 +494,27 @@ impl Sheet {
         };
         (mix(at), unit(mix(normal)))
     }
+    /// Which of these its front is in, by two corners of each. What is in none of
+    /// them is with the first.
+    fn part(&self, walls: &[[V3; 2]]) -> usize {
+        let mid = self.grid.len() / 2;
+        let n = self.grid.iter().fold([0.; 3], |n, v| add(n, normal(v)));
+        let middle = scaled(add(self.min, self.max), 0.5);
+        let p = add(
+            middle,
+            scaled(
+                if length(n) > 0.1 {
+                    unit(n)
+                } else {
+                    normal(&self.grid[mid])
+                },
+                0.1,
+            ),
+        );
+        (walls.iter())
+            .position(|[a, b]| (0..3).all(|k| a[k] < p[k] && p[k] < b[k]))
+            .unwrap_or(0)
+    }
     /// Shares of its width and height at a corner of the grid.
     fn share(&self, i: usize, j: usize) -> [f32; 2] {
         match self.disc {
@@ -519,6 +556,31 @@ impl Sheet {
         );
         [u, v]
     }
+    /// The same for a print. A box has it on its front and its back, and its
+    /// other sides go on from the edges of that. On something round it goes round,
+    /// and a sheet has it from its first corner.
+    fn printed(
+        &self,
+        [u, v]: [f32; 2],
+        [along, down]: [V3; 2],
+        [x0, y0, x1, y1]: [f32; 4],
+    ) -> ([f32; 2], [V3; 2]) {
+        const EDGE: f32 = 0.012;
+        let back = |v: V3| scaled(v, -1.);
+        let round = self.disc.is_none()
+            && self.cols > 2
+            && length(sub(at(&self.grid[0]), at(&self.grid[self.cols]))) < 1e-4;
+        let edge = |sign: f32| if sign > 0. { 1. - EDGE } else { EDGE };
+        let ([a, b], ways) = match self.side {
+            Some((2, sign)) if sign > 0. => ([u, 1. - v], [along, back(down)]),
+            Some((2, _)) => ([1. - u, 1. - v], [back(along), back(down)]),
+            Some((0, sign)) => ([edge(sign), 1. - u], [down, back(along)]),
+            Some((_, sign)) => ([v, edge(-sign)], [down, along]),
+            None if round => ([1. - u, 1. - v], [back(along), back(down)]),
+            None => ([u, v], [along, down]),
+        };
+        ([x0 + (x1 - x0) * a, y0 + (y1 - y0) * b], ways)
+    }
     /// Where in the material's picture a corner of the grid is, and which way
     /// that runs there.
     fn dressed(&self, i: usize, j: usize, dice: [f32; 2]) -> ([f32; 2], [V3; 2]) {
@@ -527,6 +589,9 @@ impl Sheet {
         let [along, down] = self.along(i, j);
         let tile = self.finish.tile;
         let p = at(&self.grid[j * (self.cols + 1) + i]);
+        if let Some(cut) = self.finish.cut {
+            return self.printed([u, v], [along, down], cut);
+        }
         match self.finish.grain {
             // Hung the right way up, as whoever stands before it sees it.
             Grain::Whole if self.finish.kind == Kind::Print => {
@@ -570,7 +635,10 @@ impl Sheet {
 // ---- The mesh as it is kept ----
 
 /// Pictures a room is made of at most.
-const SLOTS: usize = 16;
+const SLOTS: usize = 24;
+/// On top of a surface's kind, where all of it is one spot of its picture: room.vert
+/// looks that up, and no pixel has to.
+const PLAIN: u8 = 128;
 #[derive(Default)]
 struct Streams {
     /// In shares of a meter and of a picture: ROOM_UNITS.
@@ -630,6 +698,8 @@ fn encode(world: World, sheets: &[Sheet], atlas: u32) -> Vec<u8> {
         let (mut min, mut max) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
         for i in all {
             let s = &sheets[i];
+            // What it differs by, of a file's which of its parts it is in.
+            let part = world.file().map(|f| s.part(&f.light.walls) as f32 / 2.);
             for a in 0..3 {
                 min[a] = min[a].min(s.min[a]);
                 max[a] = max[a].max(s.max[a])
@@ -657,7 +727,8 @@ fn encode(world: World, sheets: &[Sheet], atlas: u32) -> Vec<u8> {
                     let byte = |x: f32| (x.clamp(0., 1.) * 255.).round() as u8;
                     let [place, along] = ROOM_UNITS;
                     out.place.push(at(v).map(|x| (x * place).round() as i32));
-                    out.normal.push([n[0], n[1], n[2], v[7]].map(short));
+                    out.normal
+                        .push([n[0], n[1], n[2], part.unwrap_or(v[7])].map(short));
                     out.along
                         .push([u[0], u[1], u[2], side].map(|x| (x * 127.).round() as i8));
                     out.picture
@@ -667,7 +738,7 @@ fn encode(world: World, sheets: &[Sheet], atlas: u32) -> Vec<u8> {
                     out.tint.push([r, g, b, byte(s.finish.metal)]);
                     out.make.push([
                         slot as u8,
-                        s.finish.kind as u8,
+                        s.finish.kind as u8 | if s.finish.plain() { PLAIN } else { 0 },
                         byte(s.finish.rough / 2.),
                         byte(s.finish.sheen),
                     ])
@@ -1091,6 +1162,8 @@ struct Stage {
     sheets: Vec<Sheet>,
     tree: Tree,
     lamps: Vec<Lamp>,
+    /// Each with which kind of the film's light it is.
+    screens: Vec<(usize, Screen)>,
     atlas: u32,
 }
 /// A pixel of the light's picture that shows a surface.
@@ -1154,9 +1227,19 @@ impl Stage {
             lamps.len(),
             scale * 90.
         );
+        let parts = &world.plan().parts;
+        let screens = match world.file() {
+            // The film is on all of them at once, whatever part one is in.
+            Some(_) => std::iter::once(&parts[0].screen)
+                .chain(&parts[0].copies)
+                .map(|s| (0, *s))
+                .collect(),
+            None => parts.iter().map(|p| p.screen).enumerate().collect(),
+        };
         Self {
             world,
             sheets,
+            screens,
             tree: Tree::new(all),
             lamps,
             atlas,
@@ -1237,7 +1320,7 @@ impl Stage {
         };
         let (u, v) = (near(0, dice), near(1, dice));
         let (p, mut n) = s.spot(u, v);
-        if s.material == Leaf as u8 && n[1] < 0. {
+        if s.material == Leaf as u16 && n[1] < 0. {
             n = scaled(n, -1.)
         }
         (add(p, scaled(n, 8e-4)), n)
@@ -1247,7 +1330,7 @@ impl Stage {
     fn straight(&self, spot: &Spot, pieces: &[Piece], rays: usize, dice: &mut Dice) -> Tally {
         let mut out = Tally::default();
         // The film: evenly over each screen it may be on.
-        for (part, screen) in self.world.plan().parts.iter().map(|p| p.screen).enumerate() {
+        for &(part, screen) in &self.screens {
             let pose = Pose(screen.pose());
             let facing = pose.axis(2);
             let area = 4. * screen.half[0] * screen.half[1];
@@ -1295,6 +1378,7 @@ impl Stage {
             }
         }
         // The sun, or the moon, which are not points.
+        let through = self.world.file().map_or(1., |f| f.light.sun);
         for (group, sun) in suns(self.world).iter().enumerate() {
             let toward = unit(sun.toward);
             let [a, b] = beside(toward);
@@ -1308,7 +1392,7 @@ impl Stage {
                 ));
                 let much = dot(way, n);
                 if much > 0. && self.tree.clear(p, way, 1e4) {
-                    out.add(group, scaled(sun.light, much / rays as f32), way)
+                    out.add(group, scaled(sun.light, through * much / rays as f32), way)
                 }
             }
         }
@@ -1604,12 +1688,79 @@ fn raised(world: World, p: V3) -> [f32; GROUPS] {
         World::Cinema => return [1.; GROUPS],
         World::Penthouse => ([0.95, 1.33, 3.2, 0.65], [13., 5., 4.7, 1.8]),
         World::Lake => ([1.3, 3.5, 25., 1.5], [19., 17., 60., 2.7]),
+        _ => [world.file().expect("it is a file").light.kept; 2].into(),
     };
     let within = indoors(world, p);
     std::array::from_fn(|g| match g {
         FILM.. => 1.,
         _ => out[g] + (inside[g] - out[g]) * within,
     })
+}
+/// Noise from 0 to 1, with blots about a meter wide.
+fn noise(p: V3) -> f32 {
+    let low = p.map(f32::floor);
+    let k: V3 = std::array::from_fn(|i| {
+        let t = p[i] - low[i];
+        t * t * (3. - 2. * t)
+    });
+    (0..8)
+        .map(|corner| {
+            let bit = |i: usize| (corner >> i & 1) as f32;
+            let [x, y, z] = std::array::from_fn(|i| (low[i] + bit(i)) as i64 as u64);
+            let seed = (x.wrapping_mul(73_856_093))
+                ^ (y.wrapping_mul(19_349_663))
+                ^ (z.wrapping_mul(83_492_791));
+            let much: f32 = (0..3).map(|i| 1. - (k[i] - bit(i)).abs()).product();
+            much * Dice::new(seed).roll()
+        })
+        .sum()
+}
+/// What years of water leave of the light at a place: dirt where one walks, runs
+/// down the walls, and rings on the ceiling. It is part of the light's picture, so
+/// it costs nothing to draw, and never comes twice as a tile does.
+fn worn(p: V3, n: V3, much: f32) -> V3 {
+    if much == 0. {
+        return [1.; 3];
+    }
+    let blots = |p: V3, k: f32| {
+        let at = |k: f32| noise(scaled(p, k));
+        0.5 * at(k) + 0.3 * at(2.1 * k) + 0.2 * at(4.3 * k)
+    };
+    let over = |x: f32, from: f32, to: f32| {
+        let t = ((x - from) / (to - from)).clamp(0., 1.);
+        t * t * (3. - 2. * t)
+    };
+    let (dirt, rust) = if n[1] > 0.6 {
+        // Trodden in, and dried up round what was a puddle.
+        let puddle = blots(add(p, [40., 0., 7.]), 0.55);
+        let rim = (-((puddle - 0.60) / 0.018).powi(2)).exp();
+        let dirt = 0.42 * over(blots(p, 0.8), 0.35, 0.8) + 0.16 * over(puddle, 0.58, 0.64);
+        (dirt + 0.10 * rim, 0.10 * over(blots(p, 0.31), 0.62, 0.8))
+    } else if n[1] < -0.6 {
+        let damp = blots(add(p, [3., 0., 90.]), 0.42);
+        let rim = (-((damp - 0.66) / 0.014).powi(2)).exp();
+        (
+            0.12 * over(blots(p, 0.5), 0.4, 0.8),
+            0.22 * rim + 0.10 * over(damp, 0.66, 0.70),
+        )
+    } else {
+        // Along the wall it changes fast, and slowly down it.
+        let runs = noise([p[0] * 5.5, p[1] * 0.35, p[2] * 5.5])
+            * noise([p[0] * 1.3, p[1] * 0.6 + 9., p[2] * 1.3]);
+        let low = (-(p[1] - 0.375).max(0.) / 0.22).exp();
+        let dirt =
+            0.30 * over(blots(p, 0.6), 0.45, 0.85) + 0.42 * over(runs, 0.36, 0.72) + 0.34 * low;
+        (dirt, 0.22 * over(runs, 0.52, 0.80))
+    };
+    let (dirt, rust) = (dirt * much, rust * much);
+    [1., 0.985, 0.95]
+        .map(|c| 1. - dirt * (2. - c) * 0.9)
+        .into_iter()
+        .zip([0.35, 0.75, 1.3])
+        .map(|(c, r)| (c * (1. - rust * r)).max(0.1))
+        .collect::<Vec<_>>()
+        .try_into()
+        .unwrap()
 }
 /// How light is kept: finer where it is dark.
 fn kept_light(c: V3) -> [u8; 3] {
@@ -1640,6 +1791,9 @@ fn hearts(world: World) -> Vec<V3> {
     if world == World::Cinema {
         return vec![[0., 0.7, 0.8]];
     }
+    if let Some(file) = world.file() {
+        return file.light.hearts.clone();
+    }
     let mut all: Vec<V3> = (light::walls(world).iter())
         .map(|&[a, b]| [(a[0] + b[0]) / 2., 0.6, (a[2] + b[2]) / 2.])
         .collect();
@@ -1650,12 +1804,14 @@ fn hearts(world: World) -> Vec<V3> {
     all
 }
 
+/// In rooms/. A world that is a file has that file's name there.
 pub(super) fn folder(world: World) -> &'static str {
     match world {
         World::Cinema => "cinema",
         World::Penthouse => "penthouse",
         // The rest of the lake is lit as it is drawn.
         World::Lake => "cabin",
+        World::WavePool => "wave-pool",
     }
 }
 
@@ -1719,12 +1875,14 @@ fn bake() -> Result<()> {
             ppm(&out.join(format!("around-{g}.ppm")), size, &pixels)?
         }
         for spot in stage.spots() {
-            let (p, _) = stage.sheets[spot.sheet as usize].spot(spot.at[0], spot.at[1]);
-            let raised = raised(world, p);
+            let sheet = &stage.sheets[spot.sheet as usize];
+            let (p, n) = sheet.spot(spot.at[0], spot.at[1]);
+            let stained = worn(p, n, sheet.finish.wear);
+            let raised = raised(world, p).map(|k| scaled(stained, k));
             let on = &mut lit[spot.pixel as usize];
             for g in 0..GROUPS {
-                on.light[g] = scaled(on.light[g], raised[g]);
-                on.way[g] = scaled(on.way[g], raised[g])
+                on.light[g] = times(on.light[g], raised[g]);
+                on.way[g] = scaled(on.way[g], luma(raised[g]))
             }
         }
         // What is round each surface was kept from it before that.

@@ -19,6 +19,11 @@ export interface ChromeSession {
   close(): Promise<void>;
 }
 
+/** What rooms have to run well on, or with VERON_BENCH_BIG=1 the card beside it. */
+export const GPU = process.env.VERON_BENCH_BIG
+  ? { name: "Radeon RX 7800 XT", names: ["NAVI 32", "NAVI32", "7800"], node: "renderD128", at: "pci-0000_03_00_0", id: "1002:747e" }
+  : { name: "Radeon 610M", names: ["RAPHAEL", "0X0000164E", "610M"], node: "renderD129", at: "pci-0000_0b_00_0", id: "1002:164e" };
+
 /**
  * Launches headless Chrome bound to the Radeon 610M (`/dev/dri/renderD129`)
  * with an isolated profile directory and tears it down strictly by PID.
@@ -42,7 +47,7 @@ export async function launchHeadlessChrome(url = "about:blank"): Promise<ChromeS
       "--use-angle=vulkan",
       "--enable-features=Vulkan",
       "--ignore-gpu-blocklist",
-      "--render-node-override=/dev/dri/renderD129",
+      `--render-node-override=/dev/dri/${GPU.node}`,
       "--autoplay-policy=no-user-gesture-required",
       "--window-size=1680,1760",
       url,
@@ -50,8 +55,8 @@ export async function launchHeadlessChrome(url = "about:blank"): Promise<ChromeS
     {
       env: {
         ...process.env,
-        DRI_PRIME: "pci-0000_0b_00_0",
-        MESA_VK_DEVICE_SELECT: "1002:164e!",
+        DRI_PRIME: GPU.at,
+        MESA_VK_DEVICE_SELECT: `${GPU.id}!`,
       },
       stdout: "ignore",
       stderr: "pipe",
@@ -203,21 +208,12 @@ export async function launchHeadlessChrome(url = "about:blank"): Promise<ChromeS
   }
 }
 
-export function assertRadeon610M(unmaskedRenderer: string | null): void {
+export function assertGpu(unmaskedRenderer: string | null): void {
   if (!unmaskedRenderer) {
     throw new Error("WEBGL_debug_renderer_info unavailable");
   }
-  const upper = unmaskedRenderer.toUpperCase();
-  if (
-    upper.includes("SWIFTSHADER") ||
-    upper.includes("LLVMPIPE") ||
-    upper.includes("NAVI 32") ||
-    upper.includes("7800")
-  ) {
-    throw new Error(`Wrong WebGL renderer (must be Radeon 610M): ${unmaskedRenderer}`);
-  }
-  if (!upper.includes("RAPHAEL") && !upper.includes("0X0000164E") && !upper.includes("610M")) {
-    throw new Error(`Renderer does not identify Radeon 610M: ${unmaskedRenderer}`);
+  if (!GPU.names.some((name) => unmaskedRenderer.toUpperCase().includes(name))) {
+    throw new Error(`Renderer is not the ${GPU.name}: ${unmaskedRenderer}`);
   }
 }
 
@@ -431,14 +427,16 @@ export function rendererFile(pathname: string): Response | null {
 }
 /** The files a room is made of, but for the renderer itself. */
 export function roomFiles(world: string): string[] {
-  const room = world === "Lake" ? "cabin" : world.toLowerCase();
+  const room = world === "Lake" ? "cabin" : world === "WavePool" ? "wave-pool" : world.toLowerCase();
   const all = (folder: string) =>
     [...new Bun.Glob("*.avif").scanSync(join(WEB_DIR, "assets", folder))].map((f) => join(WEB_DIR, "assets", folder, f));
+  // Its own prints are among its own files.
   const materials = (layers: number[]) =>
-    layers.flatMap((l) => ["", "-relief"].map((kind) => join(WEB_DIR, "assets/materials", `${MATERIALS[l]}${kind}.avif`)));
+    layers.filter((l) => l < MATERIALS.length).flatMap((l) => ["", "-relief"].map((kind) => join(WEB_DIR, "assets/materials", `${MATERIALS[l]}${kind}.avif`)));
   const mesh = join(WEB_DIR, "../rooms", room, "mesh.gz");
   const { layers } = readMesh(new Uint8Array(Bun.gunzipSync(readFileSync(mesh))).buffer);
   const own = [mesh, ...all(`rooms/${room}`)];
+  if (world === "WavePool") own.push(join(WEB_DIR, "generated/items.bin"), join(WEB_DIR, "assets/rooms/ripples.avif"));
   if (world !== "Lake") return [...own, ...materials(layers)];
   const both = [...new Set([...lakeMade, ...layers])];
   return [join(WEB_DIR, "generated/lake.bin"), ...all("land"), ...own, ...materials(both)];

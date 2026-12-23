@@ -123,6 +123,9 @@ export function* differences(rust: Look, here: Look): Generator<Difference> {
   yield* list(rust.commands, here.commands, "commands ");
   for (const key of [
     "world",
+    "worn",
+    "splash",
+    "steps",
     "glowing",
     "amount",
     "watching",

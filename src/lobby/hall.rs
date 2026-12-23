@@ -162,6 +162,7 @@ impl Hall {
             seat,
             muted: false,
             look: Look::default(),
+            item: None,
         };
         Arc::new(Self {
             state: Mutex::new(State {
@@ -243,6 +244,7 @@ impl Hall {
                 let Member { id, seat, .. } = state.members[i];
                 let theirs = free(room.world, &taken, near.unwrap_or(seat));
                 state.members[i].seat = theirs;
+                state.members[i].item = None;
                 state.back(id);
                 taken.push(theirs)
             }
@@ -275,6 +277,7 @@ impl Hall {
             seat,
             muted: false,
             look: Look::default(),
+            item: None,
         });
         self.guests.fetch_add(1, Ordering::Relaxed);
         drop(state);
@@ -313,6 +316,19 @@ impl Hall {
             return;
         };
         if std::mem::replace(&mut member.muted, muted) != muted {
+            drop(state);
+            self.changed.send_replace(());
+        }
+    }
+    /// They have this on of what the room has, or nothing.
+    pub fn hold(&self, id: u16, item: Option<usize>) {
+        let mut state = self.state();
+        let items = state.room.world.map_or(0, |w| w.items().len());
+        let item = item.filter(|&i| i < items);
+        let Some(member) = state.members.iter_mut().find(|p| p.id == id) else {
+            return;
+        };
+        if std::mem::replace(&mut member.item, item) != item {
             drop(state);
             self.changed.send_replace(());
         }
@@ -523,6 +539,7 @@ pub mod tests {
             glow: true,
             curve: false,
             size: 0,
+            plays: false,
         }
     }
     #[test]
@@ -612,7 +629,18 @@ pub mod tests {
         assert!(talk.try_recv().is_err());
         hall.mute(id, true);
         hall.mute(99, true);
-        assert_eq!(hall.members().iter().filter(|p| p.muted).count(), 1)
+        assert_eq!(hall.members().iter().filter(|p| p.muted).count(), 1);
+        // Nobody has what is not in the room.
+        let held = |hall: &Hall| hall.members().iter().filter(|p| p.item.is_some()).count();
+        hall.hold(id, Some(0));
+        assert_eq!(held(&hall), 0);
+        hall.arrange(room(Some(World::WavePool)), 0);
+        hall.hold(id, Some(9));
+        assert_eq!(held(&hall), 0);
+        hall.hold(id, Some(0));
+        assert_eq!(held(&hall), 1);
+        hall.arrange(room(Some(World::Cinema)), 0);
+        assert_eq!(held(&hall), 0)
     }
     #[test]
     fn only_what_someone_wears_is_kept_and_only_as_long() {

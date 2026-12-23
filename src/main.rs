@@ -1,3 +1,4 @@
+mod ambience;
 mod avatar;
 mod backend;
 mod capture;
@@ -108,6 +109,7 @@ fn main() -> Result<()> {
         ui::shell::services::Services::start(name, xdisplay.as_deref())
             .map_err(|e| eprintln!("desktop services: {e}"))
             .ok();
+    app.server.registry.desktop.shell.ambience = Some(Default::default());
     if let Some(path) = files::config("pinned.json") {
         app.server.registry.desktop.shell.pins = ui::shell::pins::Pins::load(path)
     }

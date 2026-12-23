@@ -24,6 +24,10 @@ const BALL = 0.14;
 const PASS = 0.11;
 const SINK = 0.65;
 const HOP = 0.09;
+/** Legs that hang trail behind by the way that takes so many seconds, and their
+ *  toes point down this far. */
+const TRAILS = 0.12;
+const POINTS = 0.6;
 
 interface Foot {
   at: Point;
@@ -82,6 +86,8 @@ export class Gait {
   private speed: Point = [0, 0, 0];
   private late: Point = [0, 0, 0];
   private walks = false;
+  /** How much their legs hang, over the floor or in water. */
+  private hang = 0;
   /** How far through a round they are, and how far they came just now. */
   private round = 0;
   private by = 0;
@@ -102,9 +108,11 @@ export class Gait {
     this.now = still();
   }
   /** Go on to where their head is now. `legs` is how long those are, or would
-   *  be if they had any, and `yaw` is where the body faces. */
-  go(head: Point, yaw: number, legs: number, has: boolean, since: number): void {
+   *  be if they had any, and `yaw` is where the body faces. Nobody walks by as much
+   *  as their legs hang, which `air` is. */
+  go(head: Point, yaw: number, legs: number, has: boolean, hang: number, since: number): void {
     if (since <= 0) return;
+    this.hang = hang;
     const [x, , z] = this.was ? sub(head, this.was) : [0, 0, 0];
     const moved: Point = [x, 0, z];
     this.was = [...head];
@@ -136,7 +144,7 @@ export class Gait {
     }
     this.by = this.walks ? (fast * since) / Math.max(long, 1e-3) : 0;
     this.round = part(this.round + this.by);
-    const much = smooth(Math.min(fast / FULL, 1));
+    const much = smooth(Math.min(fast / FULL, 1)) * (1 - hang);
     const angle = TAU * (this.round - air / 2);
     const [left, over] = [Math.sin(angle), Math.cos(angle)];
     const low = legs - Math.sqrt(Math.max(legs * legs - lead * lead, 0));
@@ -154,7 +162,7 @@ export class Gait {
       up: has
         ? -SINK * low * (0.25 + 0.75 * left * left) * much
         : HOP * legs * (1 - left * left) * much,
-      lean: scale(lean, most * legs),
+      lean: scale(lean, most * legs * (1 - hang)),
       // Over the leg that is on the floor.
       sway: -over * legs * much * (has ? 0.028 : 0.1),
     };
@@ -199,11 +207,15 @@ export class Gait {
       roll = TOES * smooth(Math.max((t - 0.55) / 0.45, 0)) - HEEL * Math.max(1 - t / 0.15, 0);
     }
     roll *= Math.max(now.along[0], 0) * now.much;
+    if (this.hang > 0) {
+      foot.at = lerp(foot.at, add(home, this.late, -TRAILS), this.hang);
+      foot.yaw += wrap(yaw - foot.yaw) * this.hang;
+    }
     foot.roll += (roll - foot.roll) * (1 - Math.exp(-since * 25));
     this.feet[i] = foot;
     const down = clamp(foot.roll, 0, Math.PI);
     const ankle = add(foot.at, ahead(foot.yaw), BALL * legs * (1 - Math.cos(down)));
     ankle[1] += BALL * legs * Math.sin(down);
-    return [ankle, then(about(UP, foot.yaw), about(ACROSS, foot.roll))];
+    return [ankle, then(about(UP, foot.yaw), about(ACROSS, foot.roll + POINTS * this.hang))];
   }
 }

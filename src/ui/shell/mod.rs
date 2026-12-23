@@ -25,6 +25,8 @@ mod radial;
 pub mod screenshot;
 pub mod services;
 pub mod share;
+pub mod splash;
+pub mod steps;
 mod tags;
 mod talk;
 mod taskbar;
@@ -167,6 +169,8 @@ pub enum Btn {
     Scene(theater::Scene),
     /// A seat of the room, by its place in the room's plan.
     Seat(usize),
+    /// Take this along of what lies in the room, or put it back.
+    Item(usize),
     TimeOfDay(theater::TimeOfDay),
     Size(i32),
     /// Have what is on the screen louder or quieter.
@@ -241,6 +245,13 @@ struct View {
 #[derive(Default)]
 pub struct Shell {
     pub services: Option<Services>,
+    /// What rooms are heard to do. Tests have none.
+    pub ambience: Option<crate::ambience::Ambience>,
+    /// What everyone does to the water of the room they are in, if it has any.
+    pub splash: Option<crate::environment::splash::Splash>,
+    pub steps: steps::Steps,
+    /// What is on the screen makes sound.
+    heard: bool,
     pub head: Option<Matrix>,
     /// The user has quit veron.
     pub quitting: bool,
@@ -386,6 +397,7 @@ impl Shell {
             Message::Threads(threads) => self.now.threads = threads,
             Message::Thread(reading) => self.activity.told(reading),
             Message::Cinema(cinema) => self.theater.cinema = cinema,
+            Message::Heard { on } => self.heard = on,
             Message::Games { items, categories } => self.launcher.games.list(items, categories),
             Message::Captures { items } => self.control.captures = items,
             Message::Game(progress) => games::progress(self, now, progress),
@@ -477,6 +489,9 @@ pub fn update(r: &mut Registry, time: u32) {
     dressing::update(&mut r.desktop, since);
     camera::update(&mut r.desktop, since);
     lobby::update(r, since);
+    splash::update(&mut r.desktop, since);
+    steps::update(&mut r.desktop, since);
+    theater::ambience(&mut r.desktop);
     let body = lobby::body(&r.desktop);
     me::update(&mut r.desktop, &body, since);
     screenshot::update(r);
@@ -726,6 +741,7 @@ pub(crate) fn click(r: &mut Registry, b: Btn) {
         | Btn::Scene(_)
         | Btn::TimeOfDay(_)
         | Btn::Seat(_)
+        | Btn::Item(_)
         | Btn::Size(_)
         | Btn::Curve
         | Btn::Volume(_)

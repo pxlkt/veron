@@ -1,7 +1,12 @@
 //! A world as it stands on the GPU: what is near as a mesh, and pictures of
 //! its light and of what is far. Loading takes a moment, which no frame
 //! waits for: until then nothing of it stands.
-use super::{Film, Sky, World, interior::Interior, valley::Valley, world::lakeside};
+use super::{
+    Film, Sky, World,
+    interior::Interior,
+    valley::Valley,
+    world::{lakeside, splash::Splash},
+};
 use crate::vulkan::{Geometry, Gpu, Texture, View};
 use anyhow::Result;
 use std::sync::Arc;
@@ -19,6 +24,10 @@ enum Kind {
 pub struct Standing {
     pub geometry: Arc<Geometry>,
     pub views: Vec<View>,
+    /// The water of its pool.
+    pub water: Option<Arc<Geometry>>,
+    /// How many drops of that are in the air.
+    pub drops: u32,
     /// What stands in it that is lit as a room.
     pub house: Option<Box<Standing>>,
 }
@@ -46,11 +55,20 @@ impl Hall {
             Kind::Room(room) => room.update(sky),
         }
     }
+    /// Its water is stirred like this now.
+    pub fn stir(&mut self, splash: &Splash) -> Result<()> {
+        match &mut self.kind {
+            Kind::Lake(..) => Ok(()),
+            Kind::Room(room) => room.stir(splash),
+        }
+    }
     pub fn standing(&self) -> Option<Standing> {
         match &self.kind {
             Kind::Lake(geometry, valley, cabin) => Some(Standing {
                 geometry: geometry.clone(),
                 views: valley.views()?.into(),
+                water: None,
+                drops: 0,
                 house: cabin.standing().map(Box::new),
             }),
             Kind::Room(room) => room.standing(),

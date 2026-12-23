@@ -95,6 +95,7 @@ pub(super) fn plan() -> Plan {
             Part {
                 label: Some(("Deck", [0., 4.35])),
                 screen: SCREEN,
+                copies: vec![],
                 stage: vec![
                     [-w, NEARER],
                     [w, NEARER],
@@ -129,16 +130,17 @@ fn ground() -> Ground {
         [[-0.85, from], [0.85, to]],
         FLOOR + RISER - 0.05,
     ));
-    floors.extend(cabin::floors());
+    let floors = floors.into_iter().map(|f| f.of(Tread::Boards));
+    let mut floors: Vec<_> = floors.chain(cabin::floors()).collect();
     // The riser is a high step, but there are steps for whoever sees them.
     let mut walls = vec![];
     for side in [-1., 1.] {
         for (k, h) in [(0, 0.207), (1, 0.413)] {
             let (x, z) = (side * 4.35, TIER - 0.46 + 0.3 * k as f32);
-            floors.push(Floor::new(
-                [[x - 0.65, z - 0.15], [x + 0.65, z + 0.15]],
-                FLOOR + h,
-            ))
+            floors.push(
+                Floor::new([[x - 0.65, z - 0.15], [x + 0.65, z + 0.15]], FLOOR + h)
+                    .of(Tread::Boards),
+            )
         }
         // The slats behind the seats, which leave the jetty open.
         for i in 0..=20 {
@@ -164,6 +166,7 @@ fn ground() -> Ground {
         floors,
         walls,
         water: Some(LAKE),
+        pool: None,
     }
 }
 fn around([x, z]: [f32; 2], [w, d]: [f32; 2]) -> Area {

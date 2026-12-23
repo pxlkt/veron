@@ -3,6 +3,7 @@
 import mono from "../../../assets/gsc.woff2?url";
 import italic from "../../../assets/gsc-italic.woff2?url";
 import flex from "../../../assets/gsf.woff2?url";
+import { Ambience } from "./ambience.ts";
 import { Avatar } from "../avatar/mod.ts";
 import { Album } from "../avatar/photo.ts";
 import type { Frame } from "../contract.ts";
@@ -17,8 +18,9 @@ import { Registry, placement } from "../ui/registry.ts";
 import * as dressing from "../ui/shell/dressing.ts";
 import { finder } from "../ui/shell/camera.ts";
 import * as grab from "../ui/shell/grab.ts";
-import { body, people } from "../ui/shell/lobby.ts";
+import { body, people, worn } from "../ui/shell/lobby.ts";
 import * as shell from "../ui/shell/mod.ts";
+import * as splash from "../ui/shell/splash.ts";
 import * as theater from "../ui/shell/theater.ts";
 import { APP, Clip, type Film, Pattern, act, player } from "./film.ts";
 import { type Hands, Headset, Page, Steps } from "./hands.ts";
@@ -69,6 +71,7 @@ const router = new Router();
 const page = new Page(canvas);
 const steps = new Steps();
 const clock = new Clock();
+const ambience = new Ambience();
 /** They are who they were the last time. */
 const recalled = wardrobe.recall(s.dressing.closet);
 /** The mouse is the room's while nothing on the page wants it. */
@@ -272,6 +275,7 @@ function step(time: number, since: number, { head, sample, curls, hands, bare }:
   press(sample, before);
   tell();
   if (lobby?.room) attend(lobby.room, time / 1000);
+  else s.theater.plays = film?.playing ?? false;
   shell.update(r, time);
   // They left by the theater's own button.
   if (lobby && !s.theater.active()) lobby.leave();
@@ -279,6 +283,8 @@ function step(time: number, since: number, { head, sample, curls, hands, bare }:
   const own = body(d);
   s.me.update(d, own, since);
   lobby?.update(time, own);
+  ambience.tell(s.theater.ambience(d.now));
+  for (const struck of splash.sound(d)) ambience.strike(struck);
   prepare(r);
   for (const [cue, hand] of d.cues.splice(0)) headset?.feel(cue, hand);
   const on = s.theater.active();
@@ -309,6 +315,8 @@ function frame(): Frame {
     })),
     // On the page they would start in the eye.
     people: people(d),
+    worn: worn(d),
+    splash: s.splash,
     own: s.me.person(d),
     controllers: s.me.held(d, s.hands),
     mirror: dressing.mirror(d),

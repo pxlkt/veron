@@ -17,7 +17,13 @@ const ROOM_SOURCES = [
   "src/environment/world/penthouse/interior.rs",
   "src/environment/world/lake.rs",
   "src/environment/world/cabin.rs",
+  "src/environment/world/file.rs",
   "src/environment/world/walk.rs",
+  "src/environment/world/waves.rs",
+  "src/environment/world/splash.rs",
+  "src/environment/world/finish.rs",
+  "worlds/wave-pool.json",
+  "rooms/wave-pool/prints.json",
   "src/environment/world/export.rs",
   "src/environment/world/bake.rs",
 ];
@@ -27,6 +33,18 @@ const SHADER_SOURCES = [
   "src/room.frag",
   "src/room.glsl",
   "src/surface.glsl",
+  "src/rates.glsl",
+  "src/ripples.glsl",
+  "src/worlds.glsl",
+  "src/waves.glsl",
+  "src/water.glsl",
+  "src/water.vert",
+  "src/water.frag",
+  "src/splash.glsl",
+  "src/drops.vert",
+  "src/drops.frag",
+  "src/model.vert",
+  "src/model.frag",
   "src/room-light.comp",
   "src/room-way.comp",
   "src/room-round.comp",
@@ -55,7 +73,7 @@ const SHADER_SOURCES = [
   "src/mirror.comp",
 ];
 
-const ROOM_OUTPUTS = ["worlds.json", "lake.bin"];
+const ROOM_OUTPUTS = ["worlds.json", "lake.bin", "items.bin"];
 
 const SHADER_OUTPUTS = ["shaders.ts"];
 
@@ -332,10 +350,23 @@ export function buildShadersModule(): string {
   const swatch = swatchToTwoPassEs3();
   const lake = lakeShaders();
 
+  // The browser says which room it is as it compiles these.
+  const inRoom = (code: string) => code.replace(must(/layout\(constant_id=0\) const int ROOM=0;\n/), "");
   const map: Record<string, string> = {
-    roomVert: glsl450ToEs3("room.vert", "vert"),
-    // The browser says which room it is as it compiles this.
-    roomFrag: glsl450ToEs3("room.frag", "frag").replace(must(/layout\(constant_id=0\) const int ROOM=0;\n/), ""),
+    roomVert: inRoom(glsl450ToEs3("room.vert", "vert")),
+    roomFrag: inRoom(glsl450ToEs3("room.frag", "frag")),
+    waterVert: inRoom(glsl450ToEs3("water.vert", "vert")),
+    waterFrag: inRoom(glsl450ToEs3("water.frag", "frag")),
+    dropsVert: inRoom(glsl450ToEs3("drops.vert", "vert")),
+    dropsFrag: inRoom(glsl450ToEs3("drops.frag", "frag")),
+    // What is worn of a room's has its colors at its corners here.
+    modelVert: glsl450ToEs3("model.vert", "vert")
+      .replace(must("in vec2 texcoord;"), "in vec4 texcoord;")
+      .replace(must("out vec2 uv;"), "out vec4 uv;"),
+    modelFrag: glsl450ToEs3("model.frag", "frag")
+      .replace(must("in vec2 uv;"), "in vec4 uv;")
+      .replace(must("uniform sampler2D skin;"), "")
+      .replace(must("texture(skin,uv).rgb"), "uv.rgb"),
     roomLightFrag: computeToFragmentEs3("room-light.comp"),
     roomWayFrag: computeToFragmentEs3("room-way.comp"),
     roomRoundFrag: computeToFragmentEs3("room-round.comp"),
@@ -423,8 +454,10 @@ export async function sync(): Promise<void> {
     if (code !== 0) {
       throw new Error(`Room export failed with exit code ${code}`);
     }
-    const mesh = join(OUT, "lake.bin");
-    writeFileSync(mesh, Bun.gzipSync(readFileSync(mesh), { level: 9 }));
+    for (const name of ["lake.bin", "items.bin"]) {
+      const mesh = join(OUT, name);
+      writeFileSync(mesh, Bun.gzipSync(readFileSync(mesh), { level: 9 }));
+    }
   }
 
   if (needShaders) {

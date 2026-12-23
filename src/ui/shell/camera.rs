@@ -397,9 +397,8 @@ fn dress(d: &mut Desktop, since: f32) {
         hands: body.hands,
         curls: body.curls,
         holds: body.holds,
-        stance: stance.unwrap_or(Stance::Standing {
-            floor: lobby::FLOOR,
-        }),
+        stance: stance.unwrap_or(Stance::on(lobby::FLOOR)),
+        ring: s.theater.ring(s.theater.item()),
         mouth: [0.; 3],
         expression: closet.expression.as_deref(),
     };

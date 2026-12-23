@@ -833,6 +833,10 @@ impl Texture {
     pub fn new(g: &Arc<Gpu>, size: [u32; 2]) -> Result<Self> {
         Self::sized(g, size, 1)
     }
+    /// One of this size on the same GPU.
+    pub fn another(&self, size: [u32; 2]) -> Result<Self> {
+        Self::new(&self.gpu, size)
+    }
     /// One that has itself in smaller sizes too, whenever it is drawn.
     pub fn shrinking(g: &Arc<Gpu>, size: [u32; 2]) -> Result<Self> {
         Self::sized(g, size, levels(size))

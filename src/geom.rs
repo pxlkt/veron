@@ -83,6 +83,10 @@ impl Pose {
     pub fn times(self, k: f32) -> Matrix {
         self.0.map(|row| row.map(|v| v * k))
     }
+    /// The same place, and all in it so many times as large.
+    pub fn sized(self, k: f32) -> Matrix {
+        self.0.map(|[x, y, z, at]| [x * k, y * k, z * k, at])
+    }
     /// The inverse of a transform that only moves, turns and scales alike all
     /// ways.
     pub fn inverse(&self) -> Matrix {

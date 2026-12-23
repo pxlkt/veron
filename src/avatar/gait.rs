@@ -40,6 +40,10 @@ const PASS: f32 = 0.11;
 const SINK: f32 = 0.65;
 /// How high someone without legs hops, in lengths of the legs they lack.
 const HOP: f32 = 0.09;
+/// Legs that hang trail behind by the way that takes so many seconds, and their
+/// toes point down this far.
+const TRAILS: f32 = 0.12;
+const POINTS: f32 = 0.6;
 
 #[derive(Clone, Copy, Debug)]
 struct Foot {
@@ -58,6 +62,8 @@ pub struct Gait {
     speed: Point,
     late: Point,
     walks: bool,
+    /// How much their legs hang, over the floor or in water.
+    air: f32,
     /// How far through a round they are, and how far they came just now.
     round: f32,
     by: f32,
@@ -110,11 +116,13 @@ impl Gait {
         *self = Self::default()
     }
     /// Go on to where their head is now. `legs` is how long those are, or
-    /// would be if they had any, and `yaw` is where the body faces.
-    pub fn go(&mut self, head: Point, yaw: f32, legs: f32, has: bool, since: f32) {
+    /// would be if they had any, and `yaw` is where the body faces. Nobody walks
+    /// by as much as their legs hang, which `air` is.
+    pub fn go(&mut self, head: Point, yaw: f32, legs: f32, has: bool, air: f32, since: f32) {
         if since <= 0. {
             return;
         }
+        self.air = air;
         let moved = self.was.map_or([0.; 3], |was| sub(head, was));
         let moved = [moved[0], 0., moved[2]];
         self.was = Some(head);
@@ -152,7 +160,7 @@ impl Gait {
         };
         self.round = (self.round + self.by).fract();
         let much = (fast / FULL).min(1.);
-        let much = much * much * (3. - 2. * much);
+        let much = much * much * (3. - 2. * much) * (1. - self.air);
         let (left, over) = (TAU * (self.round - air / 2.)).sin_cos();
         let low = legs - (legs * legs - lead * lead).max(0.).sqrt();
         let lean = add([0.; 3], self.speed, 0.03);
@@ -172,7 +180,7 @@ impl Gait {
             } else {
                 HOP * legs * (1. - left * left) * much
             },
-            lean: lean.map(|v| v * most * legs),
+            lean: lean.map(|v| v * most * legs * (1. - self.air)),
             // Over the leg that is on the floor.
             sway: -over * legs * much * if has { 0.028 } else { 0.1 },
         }
@@ -248,6 +256,11 @@ impl Gait {
             TOES * smooth(((t - 0.55) / 0.45).max(0.)) - HEEL * (1. - t / 0.15).max(0.)
         };
         let roll = roll * now.along[0].max(0.) * now.much;
+        if self.air > 0. {
+            let behind = add(home, self.late, -TRAILS);
+            foot.at = lerp(foot.at, behind, self.air);
+            foot.yaw += wrap(yaw - foot.yaw) * self.air
+        }
         foot.roll += (roll - foot.roll) * (1. - (-since * 25.).exp());
         self.feet[i] = Some(foot);
         let (s, c) = foot.roll.max(0.).sin_cos();
@@ -257,7 +270,7 @@ impl Gait {
             at,
             then(
                 about([0., 1., 0.], foot.yaw),
-                about([1., 0., 0.], foot.roll),
+                about([1., 0., 0.], foot.roll + POINTS * self.air),
             ),
         )
     }

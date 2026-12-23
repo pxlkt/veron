@@ -149,6 +149,7 @@ class Audio:
         self.saved = {}
         self.lock = threading.RLock()
         self.unavailable = cinema_unavailable()
+        self.heard = False
         self.report()
 
     def report(self):
@@ -206,12 +207,23 @@ class Audio:
             self.refresh()
             self.report()
 
+    def hear(self, streams):
+        """Says when the screen's app begins to make sound, and when it stops."""
+        heard = any(not stream["corked"] and self.plays(
+            stream["properties"].get("application.process.id", ""), self.pid) for stream in streams)
+        if heard != self.heard:
+            self.heard = heard
+            self.emit("heard", on=heard)
+
     def refresh(self):
         with self.lock:
+            if not self.pid:
+                self.hear([])
             if not (self.saved or self.positions or self.pid or self.was):
                 return
             try:
                 streams = json.loads(run("pactl", "-f", "json", "list", "sink-inputs"))
+                self.hear(streams)
                 self.route(streams)
             except (OSError, ValueError, subprocess.SubprocessError) as error:
                 print("PipeWire:", error, file=sys.stderr)

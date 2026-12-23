@@ -2,7 +2,7 @@
 //! spreads in them was worked out beforehand, for each kind of light: see
 //! world/bake.rs. Here the kinds are added up for the time of day and the house
 //! lights, whenever those change.
-use super::{FRAME, Room, Sky, World, hall::Standing};
+use super::{FRAME, Room, Sky, World, hall::Standing, splash::Splash, world::PRINTS};
 use crate::vulkan::{Geometry, Gpu, Image, Kernel, Texture, View};
 use anyhow::{Context, Result};
 use std::{sync::Arc, thread::JoinHandle, time::Instant};
@@ -23,8 +23,15 @@ const WEST: [f32; 2] = [-0.584, -0.811];
 
 macro_rules! room {
     ($name:literal, $light:tt, $film:tt, $way:tt) => {
+        room!($name, $light, $film, $way, [])
+    };
+    ($name:literal, $light:tt, $film:tt, $way:tt, [$($print:literal),*]) => {
         Files {
             mesh: include_bytes!(concat!("../../rooms/", $name, "/mesh.gz")),
+            prints: &[$([
+                include_bytes!(concat!("../../rooms/", $name, "/print-", $print, ".jpg")),
+                include_bytes!(concat!("../../rooms/", $name, "/print-", $print, "-relief.jpg")),
+            ]),*],
             light: files!($name, "light", $light),
             film: files!($name, "light", $film),
             way: files!($name, "way", $way),
@@ -41,6 +48,8 @@ type Bytes = &'static [u8];
 /// What scripts/rooms.sh wrote, by kind of light.
 struct Files {
     mesh: Bytes,
+    /// What is printed for this world alone, as MATERIALS.
+    prints: &'static [[Bytes; 2]],
     light: &'static [(usize, Bytes)],
     /// The film's, from the screen of each of its parts.
     film: &'static [(usize, Bytes)],
@@ -51,6 +60,13 @@ static CINEMA: Files = room!("cinema", [2, 3], [4], [2, 3]);
 /// The cabin at Stillwater.
 static CABIN: Files = room!("cabin", [0, 1, 2, 3], [4, 5], [0, 1, 2, 3]);
 static PENTHOUSE: Files = room!("penthouse", [0, 1, 2, 3], [4, 5, 6], [0, 1, 2, 3]);
+static WAVE_POOL: Files = room!(
+    "wave-pool",
+    [0, 1, 2, 3],
+    [4],
+    [0, 1, 2, 3],
+    [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]
+);
 /// Kinds of light but for the film's.
 const GROUPS: usize = 4;
 
@@ -142,11 +158,20 @@ fn square(jpeg: &[u8]) -> Result<Square> {
 /// The colors and the reliefs of these materials, each a stack of pictures to
 /// be repeated. `small` has them as the browser does. It waits, for a thread of
 /// its own.
-pub fn stacks(g: &Arc<Gpu>, layers: &[u8], small: bool) -> Result<[Arc<Image>; 2]> {
+pub fn stacks(
+    g: &Arc<Gpu>,
+    layers: &[u8],
+    prints: &[[Bytes; 2]],
+    small: bool,
+) -> Result<[Arc<Image>; 2]> {
     let size = TILE >> u32::from(small);
     let unpacked = std::thread::scope(|scope| {
         let one = |kind: usize, layer: u8| {
-            scope.spawn(move || Ok(square(MATERIALS[layer as usize][kind])?.fit(size).rgba))
+            let picture = match layer.checked_sub(PRINTS) {
+                Some(own) => prints[own as usize][kind],
+                None => MATERIALS[layer as usize][kind],
+            };
+            scope.spawn(move || Ok(square(picture)?.fit(size).rgba))
         };
         let all = [0, 1].map(|kind| {
             let threads: Vec<_> = layers.iter().map(|&l| one(kind, l)).collect();
@@ -168,12 +193,34 @@ fn join<T>(t: std::thread::ScopedJoinHandle<Result<T>>) -> Result<T> {
 /// What never changes.
 struct Parts {
     geometry: Arc<Geometry>,
+    water: Option<Arc<Geometry>>,
     /// Colors and reliefs, a layer for each material of the room.
     materials: [Arc<Image>; 2],
     light: [Arc<Image>; GROUPS],
     films: Vec<Arc<Image>>,
     way: [Arc<Image>; GROUPS],
     around: [Arc<Image>; GROUPS],
+    /// How the water of its pool moves: src/ripples.glsl.
+    ripples: Arc<Image>,
+}
+/// The moments in rooms/ripples.jpg, in rows of 8, as scripts/water.py made them.
+fn ripples(g: &Arc<Gpu>, small: bool) -> Result<Arc<Image>> {
+    const MANY: usize = 64;
+    let all = square(include_bytes!("../../rooms/ripples.jpg"))?;
+    let (wide, one) = (all.size as usize, all.size as usize / 8);
+    let moments = (0..MANY).map(|k| {
+        let rows = (0..one).flat_map(|y| {
+            let at = ((k / 8 * one + y) * wide + k % 8 * one) * 4;
+            &all.rgba[at..at + one * 4]
+        });
+        let moment = Square {
+            size: one as u32,
+            rgba: rows.copied().collect(),
+        };
+        moment.fit(one as u32 >> u32::from(small)).rgba
+    });
+    let moments: Vec<_> = moments.collect();
+    Image::pictures(g, [one as u32 >> u32::from(small); 2], &moments, true)
 }
 impl Parts {
     fn load(g: &Arc<Gpu>, world: World, small: bool) -> Result<Self> {
@@ -181,8 +228,14 @@ impl Parts {
             World::Cinema => &CINEMA,
             World::Penthouse => &PENTHOUSE,
             World::Lake => &CABIN,
+            World::WavePool => &WAVE_POOL,
         };
         let (geometry, layers) = Geometry::room(g, files.mesh)?;
+        let water = world.plan().ground.pool.as_ref().map(|pool| {
+            let (vertices, indices) = pool.net();
+            Geometry::new(g, &vertices, &indices).map(Arc::new)
+        });
+        let water = water.transpose()?;
         let shrink = u32::from(small);
         let blank = Image::pictures(g, [1, 1], &[vec![0; 4]], false)?;
         std::thread::scope(|scope| {
@@ -212,7 +265,8 @@ impl Parts {
             let films: Vec<_> = (files.film.iter())
                 .map(|&(_, jpeg)| one(jpeg, Some(LIGHT >> shrink)))
                 .collect();
-            let materials = scope.spawn(|| stacks(g, &layers, small));
+            let materials = scope.spawn(|| stacks(g, &layers, files.prints, small));
+            let ripples = water.is_some().then(|| scope.spawn(|| ripples(g, small)));
             let wait = |all: [Option<_>; GROUPS]| -> Result<[Arc<Image>; GROUPS]> {
                 let mut out = [(); GROUPS].map(|_| blank.clone());
                 for (out, t) in out.iter_mut().zip(all) {
@@ -224,11 +278,13 @@ impl Parts {
             };
             Ok(Self {
                 geometry: Arc::new(geometry),
+                water,
                 materials: join(materials)?,
                 light: wait(light)?,
                 films: films.into_iter().map(join).collect::<Result<_>>()?,
                 way: wait(way)?,
                 around: wait(around)?,
+                ripples: ripples.map_or(Ok(blank.clone()), join)?,
             })
         })
     }
@@ -250,6 +306,10 @@ pub struct Interior {
     way: Texture,
     around: Texture,
     heavens: Texture,
+    /// What stirs its pool, of which revision that is, and how many drops it has.
+    splash: Texture,
+    stirred: Option<u64>,
+    drops: u32,
     /// The time, the house lights and the part with the film that they were
     /// drawn for, and when.
     last: Option<([f32; 3], Instant)>,
@@ -267,12 +327,13 @@ impl Interior {
     pub fn new(g: &Arc<Gpu>, world: World, small: bool) -> Result<Self> {
         let size = LIGHT >> u32::from(small);
         // The cabin stands under the lake's own sky.
-        let above = world == World::Penthouse;
+        let above = world != World::Lake && world.has_daylight();
         // As `tiles` in room.glsl has them.
         let parts = match world {
             World::Cinema => 1,
             World::Penthouse => 3,
             World::Lake => 2,
+            _ => world.file().expect("it is a file").light.hearts.len() as u32,
         };
         let mut heavens = Texture::new(g, if above { HEAVENS } else { [1; 2] })?;
         if above {
@@ -280,6 +341,9 @@ impl Interior {
         } else {
             heavens.clear()?
         }
+        // One pixel of still water.
+        let mut splash = Texture::new(g, [1; 2])?;
+        splash.upload(&[128, 128, 128, 0])?;
         let loading = {
             let g = g.clone();
             std::thread::Builder::new()
@@ -293,6 +357,9 @@ impl Interior {
             way: Texture::new(g, [size / 2; 2])?,
             around: Texture::shrinking(g, [AROUND * parts, AROUND])?,
             heavens,
+            splash,
+            stirred: None,
+            drops: 0,
             last: None,
         })
     }
@@ -327,7 +394,8 @@ impl Interior {
         let light: Vec<_> = parts
             .light
             .iter()
-            .chain([&parts.films[room.part]])
+            // A file has all of its screens in one.
+            .chain([parts.films.get(room.part).unwrap_or(&parts.films[0])])
             .collect();
         (self.light).draw(kernel!("room-light", 3, 5), &light, &params)?;
         let way: Vec<_> = parts.light.iter().chain(&parts.way).collect();
@@ -335,6 +403,22 @@ impl Interior {
         let around: Vec<_> = parts.around.iter().collect();
         (self.around).draw(kernel!("room-round", 3, 4), &around, &params)?;
         self.last = Some((now, Instant::now()));
+        Ok(())
+    }
+    /// Its water is stirred like this now.
+    pub fn stir(&mut self, splash: &Splash) -> Result<()> {
+        if self.stirred == Some(splash.revision) {
+            return Ok(());
+        }
+        let size = splash.picture_size();
+        if self.splash.size != size {
+            self.splash = self.light.another(size)?
+        } else if !self.splash.ready()? {
+            return Ok(());
+        }
+        self.splash.upload(&splash.picture())?;
+        self.stirred = Some(splash.revision);
+        self.drops = splash.drops();
         Ok(())
     }
     pub fn standing(&self) -> Option<Standing> {
@@ -345,6 +429,8 @@ impl Interior {
         let [colors, reliefs] = parts.materials.clone();
         Some(Standing {
             geometry: parts.geometry.clone(),
+            water: parts.water.clone(),
+            drops: self.drops,
             views: vec![
                 view(&self.light),
                 view(&self.way),
@@ -352,6 +438,8 @@ impl Interior {
                 View::repeated(colors),
                 View::repeated(reliefs),
                 view(&self.heavens),
+                View::repeated(parts.ripples.clone()),
+                view(&self.splash),
             ],
             house: None,
         })
@@ -371,6 +459,7 @@ impl Interior {
             &mut self.way,
             &mut self.around,
             &mut self.heavens,
+            &mut self.splash,
         ] {
             t.wait()?
         }

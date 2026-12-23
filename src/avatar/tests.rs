@@ -47,6 +47,7 @@ fn now(stance: Stance) -> Now<'static> {
         curls: [RELAXED; 2],
         holds: false,
         stance,
+        ring: false,
         mouth: [0.; 3],
         expression: None,
     }
@@ -140,7 +141,7 @@ fn walk(
             let now = Now {
                 // The desktop has x and z the other way.
                 head: Pose::aimed([-x, y, -z], 0., 0.),
-                ..now(Stance::Standing { floor: FLOOR })
+                ..now(Stance::on(FLOOR))
             };
             f.step(&now, 1. / rate);
             (feet.map(|b| f.posed.at[b]), [x, y, z])
@@ -288,7 +289,7 @@ fn the_browser_walks_the_same_way() {
             ..now(if sits {
                 Stance::Seated(CINEMA)
             } else {
-                Stance::Standing { floor: FLOOR }
+                Stance::on(FLOOR)
             })
         };
         heads.push((head, sits));
@@ -344,7 +345,7 @@ fn look_at_a_walk() -> Result<()> {
     }
     let size = [300, 420];
     let mut viewport = Viewport::new(&Raster::new(&gpu, size)?)?;
-    let floor = Stance::Standing { floor: 1.5 };
+    let floor = Stance::on(1.5);
     // Where to, as the desktop has its axes, and from where it is seen.
     let ways = [
         ("ahead", [0., 0., -1.7], 1.9),
@@ -406,7 +407,7 @@ fn look_at_one() -> Result<()> {
     let raster = Raster::new(&gpu, size)?;
     let mut viewport = Viewport::new(&raster)?;
     let hand = |x: f32, y: f32, z: f32, pitch: f32| Some(Pose::aimed([x, y, z], 0., pitch));
-    let (sat, stood) = (Stance::Seated(CINEMA), Stance::Standing { floor: 1.5 });
+    let (sat, stood) = (Stance::Seated(CINEMA), Stance::on(1.5));
     let shows = [
         ("a", now(Stance::Shown)),
         ("sat", now(sat)),
@@ -437,6 +438,7 @@ fn look_at_one() -> Result<()> {
         (
             "talk",
             Now {
+                ring: false,
                 mouth: [1., 0., 0.],
                 ..now(Stance::Shown)
             },
@@ -569,6 +571,7 @@ fn look_at_oneself() -> Result<()> {
         frame: sky.frame,
         blink: 0.,
         drained: 0.,
+        tide: 0.,
     });
     let own = Pose(sky.frame).then(place.seat_frame(seat));
     let mut scene = world(sky, &film.image(), vec![]);
@@ -579,7 +582,7 @@ fn look_at_oneself() -> Result<()> {
         hand(0.2, -0.3, -0.4, 0.4, 0.5),
     ];
     let sat = Stance::Seated(plan.seats[seat].rest);
-    let stood = Stance::Standing { floor: 1.6 };
+    let stood = Stance::on(1.6);
     for (name, stance, hands, holds) in [
         ("sat", sat, [None; 2], false),
         ("free", sat, free, false),
@@ -718,6 +721,7 @@ fn look_at_who_sits() -> Result<()> {
                 frame: sky.frame,
                 blink: 0.,
                 drained: 0.,
+                tide: 0.,
             });
             let own = Pose(sky.frame).then(place.seat_frame(seat));
             let mut scene = world(sky, &film.image(), vec![]);
@@ -768,6 +772,389 @@ fn look_at_who_sits() -> Result<()> {
                 }
             }
         }
+    }
+    Ok(())
+}
+/// Someone who has the wave pool's ring round them: on its floor, wading and
+/// afloat, from before them, from the side and as they see it. Set the same
+/// variables as above.
+#[test]
+#[ignore = "requires Vulkan"]
+fn look_at_who_floats() -> Result<()> {
+    use crate::{
+        environment::{Clock, Film, Hall, Room, World},
+        scene::{
+            Prop, draw,
+            tests::{eye, save, world},
+        },
+        ui::Desktop,
+    };
+    let Some(dir) = std::env::var_os("VERON_SCENE_DIR").map(std::path::PathBuf::from) else {
+        return Ok(());
+    };
+    let gpu = Gpu::new()?;
+    let avatar = match std::env::var_os("VERON_AVATAR") {
+        Some(at) => Arc::new(Avatar::open("", Path::new(&at))?),
+        None => Avatar::tworpian(),
+    };
+    let folder = &avatar.folder;
+    let mut worn = folder.change(&folder.outfit(), None);
+    for id in std::env::var("VERON_WORN").unwrap_or_default().split(' ') {
+        if folder.wardrobe.iter().any(|i| i.id == id) {
+            worn = folder.toggle(&worn, id)
+        }
+    }
+    let size = [700, 700];
+    let mut viewport = Viewport::new(&Raster::new(&gpu, size)?)?;
+    let mut film = Film::new(&gpu)?;
+    film.texture.wait()?;
+    let place = World::WavePool;
+    let (plan, tide) = (place.plan(), 40.);
+    let ring = place.item(&gpu, &place.items()[0])?;
+    let mut hall = Hall::new(&gpu, place)?;
+    let mut sky = Clock::default().sky(&Desktop::default(), false);
+    sky.shade = 1.;
+    sky.room = Some(Room {
+        world: place,
+        part: 0,
+        time: 0.,
+        amount: 1.,
+        frame: sky.frame,
+        blink: 0.,
+        drained: 0.,
+        tide,
+    });
+    let own = Pose(sky.frame);
+    let mut scene = world(sky, &film.image(), vec![]);
+    scene.room = Some(hall.whole(&scene.sky, &film, None, false)?);
+    let hand = |x: f32, y: f32, z: f32| Some(Pose::aimed([x, y, z], 0., 0.3));
+    for (name, [x, z], yaw, hands) in [
+        ("dry", [-3., 9.], 0.6, [None; 2]),
+        ("wades", [-1., 0.6], 0., [None; 2]),
+        ("floats", [0., -8.], 0.4, [None; 2]),
+        (
+            "holds",
+            [1., -9.],
+            -0.5,
+            [hand(-0.3, -0.45, -0.35), hand(0.3, -0.45, -0.35)],
+        ),
+    ] {
+        let mut dressed = Dressed::new(&gpu, &avatar, &worn, 7, &Default::default())?;
+        let small = dressed.figure.small();
+        let floor = plan.ground.floor([x, z]);
+        let sea = plan.ground.sea([x, z], tide).map(|s| s.height);
+        let stands = floor + 1.6 * small;
+        let waist = dressed.figure.waist();
+        let floats = place.items()[0].floats.unwrap() + waist / small - figure::WAIST;
+        let up = sea.map_or(stands, |s| s + floats * small);
+        let (eyes, stance) = told(up.max(stands), floor, small);
+        let head = Pose::aimed([x, eyes, z], yaw, -0.1);
+        let now = Now {
+            head,
+            ring: true,
+            hands: hands.map(|h| h.map(|h| Pose(head).then(h))),
+            ..now(stance)
+        };
+        for _ in 0..200 {
+            dressed.figure.step(&now, 1. / 90.)
+        }
+        let seen = dressed.figure.eyes();
+        let at = Pose(plan.ground.worn(Pose(seen).origin(), waist, tide)).sized(small);
+        scene.worn = vec![Prop {
+            mesh: ring.clone(),
+            pose: own.then(at),
+        }];
+        scene.people = vec![Person {
+            worn: dressed.frame()?,
+            pose: own.0,
+        }];
+        let around = Pose(Pose::aimed(Pose(seen).origin(), yaw, 0.));
+        for (from, at, turned, pitch) in [
+            (
+                "front",
+                [0.5, 0.1, -1.7],
+                std::f32::consts::PI + 0.29,
+                -0.28,
+            ),
+            ("side", [1.7, 0.1, 0.], -std::f32::consts::FRAC_PI_2, -0.28),
+            ("above", [0., 1.1, -0.7], std::f32::consts::PI, -1.),
+        ] {
+            let view = View {
+                pose: own.then(around.then(eye(at, turned, pitch))),
+                fov: [-0.55, 0.55, 0.55, -0.55],
+            };
+            draw(&mut viewport, &view, &scene, 0., &[], &[])?;
+            let file = format!("{name}-{from}.png");
+            save(&dir.join(file), size, &viewport.texture.pixels()?)?
+        }
+    }
+    Ok(())
+}
+/// How others are told of someone `small` whose eyes are at `y`, over the floor of a
+/// pool, and how they see them.
+fn told(y: f32, floor: f32, small: f32) -> (f32, Stance) {
+    use crate::environment::walk::{STANDS, hangs, human};
+    let eyes = human(y, Some(-floor), small, true);
+    let over = eyes - floor - STANDS;
+    let (air, up) = hangs(over);
+    let floor = if over > 0. { -floor - up } else { -floor };
+    (eyes, Stance::Standing { floor, air })
+}
+/// A film of who floats in the wave pool, as its waves take them: from beside it, as
+/// they see it and from the beach. Everyone is moved as a guest is. VERON_FILM may name
+/// one of the shots, VERON_SCENE_DIR says where they go, and the rest is as above.
+#[test]
+#[ignore = "requires Vulkan and FFmpeg"]
+fn film_who_floats() -> Result<()> {
+    use crate::{
+        environment::splash::Splash,
+        environment::{Clock, Film, Hall, Room, World, walk::Walk},
+        geom::{Placement, ZOrder},
+        scene::{
+            Prop, Quad, draw,
+            tests::{eye, world},
+        },
+        ui::{
+            Desktop,
+            shell::{
+                splash::{Swimmer, dips},
+                theater::Glow,
+            },
+        },
+        vulkan::Texture,
+    };
+    use std::{f32::consts::PI, io::Write, process};
+    let Some(dir) = std::env::var_os("VERON_SCENE_DIR").map(std::path::PathBuf::from) else {
+        return Ok(());
+    };
+    const FPS: usize = 30;
+    // How often they are moved for each picture.
+    const FINE: usize = 3;
+    let gpu = Gpu::new()?;
+    let ours = match std::env::var_os("VERON_AVATAR") {
+        Some(at) => Arc::new(Avatar::open("", Path::new(&at))?),
+        None => Avatar::tworpian(),
+    };
+    let size = [1280, 720];
+    let mut viewport = Viewport::new(&Raster::new(&gpu, size)?)?;
+    // What plays: a picture, with which its screen lights the room.
+    let still = concat!(env!("CARGO_MANIFEST_DIR"), "/site/video/penthouse.jpg");
+    let still = gdk_pixbuf::Pixbuf::from_file_at_scale(still, 1600, 900, false)?;
+    let still = still.add_alpha(false, 0, 0, 0)?;
+    let mut screen = Texture::new(&gpu, [1600, 900])?;
+    screen.upload(&still.read_pixel_bytes())?;
+    let mut film = Film::new(&gpu)?;
+    film.texture.wait()?;
+    film.update(&screen)?;
+    let place = World::WavePool;
+    let plan = place.plan();
+    let item = &place.items()[0];
+    let ring = place.item(&gpu, item)?;
+    let mut hall = Hall::new(&gpu, place)?;
+    // Who is where and looks where to, the seconds it is filmed for, and from where. The
+    // highest wave of a set is at the far wall some seconds before the first picture.
+    type Shot<'a> = (&'a str, &'a [([f32; 2], f32)], usize, Option<[f32; 5]>);
+    let shots: [Shot; 4] = [
+        (
+            "ride",
+            &[([-1.7, -5.3], -1.9), ([1.4, -7.3], -1.6)],
+            16,
+            Some([-4.7, 1.0, -4.0, 1.24, -0.12]),
+        ),
+        (
+            "eyes",
+            &[([-2.5, -8.], 1.45), ([0.9, -6.9], -2.2)],
+            12,
+            None,
+        ),
+        (
+            "beach",
+            &[([-0.5, -1.9], 2.6), ([1.9, -4.2], PI)],
+            12,
+            Some([2.2, 0.8, 2.6, -0.48, -0.1]),
+        ),
+        // One falls in beside another, kicks, and slaps the water.
+        (
+            "splash",
+            &[([-0.2, -6.6], -2.3), ([1.5, -7.5], -2.6)],
+            13,
+            Some([-3.4, 1.9, -4.0, 0.92, -0.36]),
+        ),
+    ];
+    let only = std::env::var("VERON_FILM").ok();
+    for (name, people, seconds, from) in shots {
+        if only.as_ref().is_some_and(|only| only != name) {
+            continue;
+        }
+        let mut swimmers = vec![];
+        for (i, &([x, z], yaw)) in people.iter().enumerate() {
+            let avatar = if i == 0 { &ours } else { &Avatar::tworpian() };
+            let folder = &avatar.folder;
+            let mut worn = folder.outfit();
+            if i == 0
+                && let Ok(all) = std::env::var("VERON_WORN")
+            {
+                worn = folder.change(&worn, None);
+                for id in all.split(' ') {
+                    worn = folder.toggle(&worn, id)
+                }
+            }
+            let dressed = Dressed::new(&gpu, avatar, &worn, 7 + i as u32, &Default::default())?;
+            let small = dressed.figure.small();
+            let tall = 1.6 * small;
+            let seat = Pose::aimed([x, plan.ground.floor([x, z]) + tall, z], yaw, 0.);
+            let mut walk = Walk::beside(&plan.ground, seat, tall);
+            let lower = dressed.figure.waist() / small - figure::WAIST;
+            walk.buoy = item.floats.map(|f| f + lower);
+            swimmers.push((dressed, walk, small, yaw))
+        }
+        let out = dir.join(format!("{name}.mp4"));
+        let mut ffmpeg = process::Command::new("ffmpeg")
+            .args([
+                "-y",
+                "-loglevel",
+                "error",
+                "-f",
+                "rawvideo",
+                "-pix_fmt",
+                "rgba",
+            ])
+            .args([
+                "-s", "1280x720", "-r", "30", "-i", "-", "-pix_fmt", "yuv420p",
+            ])
+            .args(["-c:v", "libx264", "-crf", "17", "-preset", "veryfast"])
+            .arg(out)
+            .stdin(process::Stdio::piped())
+            .spawn()?;
+        // They have been in for a while when it begins.
+        let lead = 4 * FPS;
+        let mut splash = Splash::new(plan.ground.pool.as_ref().unwrap());
+        for n in 0..lead + seconds * FPS {
+            let mut tide = 0.;
+            for fine in 0..FINE {
+                tide = 42. + (n * FINE + fine) as f32 / (FPS * FINE) as f32;
+                let dt = 1. / (FPS * FINE) as f32;
+                let mut within = vec![];
+                // Seconds of the film.
+                let t = ((n * FINE + fine) as f32 / FINE as f32 - lead as f32) / FPS as f32;
+                let plays = name == "splash";
+                for (i, (dressed, walk, small, yaw)) in swimmers.iter_mut().enumerate() {
+                    walk.tide = tide;
+                    let up = 0.7 * splash.at([walk.at[0], walk.at[2]]);
+                    walk.stir += (up - walk.stir) * (1. - (-dt * 10.).exp());
+                    let first = plays && i == 0;
+                    if first && t < 0.7 {
+                        walk.hold(2.6)
+                    }
+                    if first && [3.6, 4.9].iter().any(|k| (t - k).abs() < dt) {
+                        walk.jump()
+                    }
+                    walk.update(&plan.ground, [0.; 2], [0.; 2], dt);
+                    let [x, y, z] = walk.at;
+                    let (eyes, stance) = told(y, plan.ground.floor([x, z]), *small);
+                    let look = 0.16 * (tide * 0.7 + 2. * i as f32).sin();
+                    let head = Pose::aimed([x, eyes, z], *yaw + look, -0.08);
+                    // Both hands, and then one and the other.
+                    let slaps = first && (6.3..11.5).contains(&t);
+                    let hand = |k: usize| {
+                        let side = if k == 0 { -1. } else { 1. };
+                        let turn = if t < 8.4 { 0. } else { PI * k as f32 };
+                        let up = 0.22 * (0.5 + 0.5 * ((t - 6.3) * 2. * PI / 0.5 + turn).cos());
+                        Pose(head).then(Pose::aimed(
+                            [0.56 * side, -0.76 + up * 1.3, -0.36],
+                            0.,
+                            -0.4,
+                        ))
+                    };
+                    let hands = [0, 1].map(|k| slaps.then(|| hand(k)));
+                    let eyes_at = [x, y, z];
+                    within.push(Swimmer {
+                        id: i as u32,
+                        eyes: eyes_at,
+                        small: *small,
+                        ring: Some(dressed.figure.waist()),
+                        hands: hands.map(|h| {
+                            let h = Pose(h?).origin();
+                            Some(std::array::from_fn(|k| {
+                                eyes_at[k] + (h[k] - [x, eyes, z][k]) * *small
+                            }))
+                        }),
+                    });
+                    let now = Now {
+                        head,
+                        hands,
+                        ring: true,
+                        ..now(stance)
+                    };
+                    dressed.figure.step(&now, dt)
+                }
+                let floor = |w: &Swimmer| plan.ground.floor([w.eyes[0], w.eyes[2]]);
+                let all: Vec<_> = within.iter().flat_map(|w| dips(floor(w), w)).collect();
+                splash.update(&plan.ground, tide, &all, dt)
+            }
+            if n < lead {
+                continue;
+            }
+            let mut sky = Clock::default().sky(&Desktop::default(), false);
+            sky.shade = 0.7;
+            sky.glow = Some(Glow {
+                amount: 0.5,
+                ..Default::default()
+            });
+            sky.room = Some(Room {
+                world: place,
+                part: 0,
+                time: 0.,
+                amount: 1.,
+                frame: sky.frame,
+                blink: 0.,
+                drained: 0.,
+                tide,
+            });
+            let own = Pose(sky.frame);
+            let picture = plan.parts[0].screen;
+            let playing = Quad {
+                image: screen.image().unwrap(),
+                place: Placement::flat(own.then(picture.pose()), picture.half.map(|v| 2. * v)),
+                alpha: 1.,
+                order: ZOrder::Room,
+            };
+            hall.stir(&splash)?;
+            let mut scene = world(sky, &film.image(), vec![playing]);
+            scene.room = Some(hall.whole(&scene.sky, &film, None, false)?);
+            let seen = |(i, walk): (usize, &Walk)| {
+                let yaw = people[i].1 + 0.10 * (tide * 0.35).sin();
+                own.then(eye(walk.at, yaw, -0.22))
+            };
+            let pose = match from {
+                Some([x, y, z, yaw, pitch]) => own.then(eye([x, y, z], yaw, pitch)),
+                None => seen((0, &swimmers[0].1)),
+            };
+            for (i, (dressed, _, small, _)) in swimmers.iter_mut().enumerate() {
+                let eyes = Pose(dressed.figure.eyes()).origin();
+                let at = Pose(plan.ground.worn(eyes, dressed.figure.waist(), tide)).sized(*small);
+                scene.worn.push(Prop {
+                    mesh: ring.clone(),
+                    pose: own.then(at),
+                });
+                // Nobody sees their own head from inside it.
+                if from.is_some() || i > 0 {
+                    scene.people.push(Person {
+                        worn: dressed.frame()?,
+                        pose: own.0,
+                    })
+                }
+            }
+            let view = View {
+                pose,
+                fov: [-0.85, 0.85, 0.478, -0.478],
+            };
+            draw(&mut viewport, &view, &scene, 0., &[], &[])?;
+            let pixels = viewport.texture.pixels()?;
+            ffmpeg.stdin.as_mut().unwrap().write_all(&pixels)?
+        }
+        drop(ffmpeg.stdin.take());
+        assert!(ffmpeg.wait()?.success())
     }
     Ok(())
 }

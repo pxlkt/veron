@@ -31,6 +31,13 @@ pub struct Room {
     pub glow: bool,
     pub curve: bool,
     pub size: i32,
+    /// Something plays, so the room keeps quiet. A host from before this never
+    /// says.
+    #[serde(default = "plays")]
+    pub plays: bool,
+}
+fn plays() -> bool {
+    true
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Member {
@@ -44,6 +51,9 @@ pub struct Member {
     /// Their avatar and what they have on.
     #[serde(default)]
     pub look: Look,
+    /// What of the room they have on, by its place among `World::items`.
+    #[serde(default)]
+    pub item: Option<usize>,
 }
 /// What someone has said since they last paused. More of it comes as they go
 /// on, and may put right what was there.
@@ -84,6 +94,7 @@ pub enum FromGuest {
     Seat(usize),
     Muted(bool),
     Look(Look),
+    Item(Option<usize>),
     /// The last picture that has reached them, by its stamp. The host hears it
     /// a few times a second, and sees how much is still on its way.
     Seen(u64),

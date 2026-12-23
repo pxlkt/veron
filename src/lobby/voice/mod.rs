@@ -36,7 +36,7 @@ pub fn speech() -> Vec<f32> {
 }
 #[cfg(test)]
 pub use streams::Stage;
-pub use streams::format;
+pub use streams::{fill, format};
 
 pub const RATE: u32 = 48000;
 /// Every packet is this many samples: 20 ms.

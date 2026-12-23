@@ -7,6 +7,7 @@ test("only what is in view is drawn", () => {
     first: 0,
     count: 3,
     far: false,
+    off: 0,
     min: [x - 0.5, y - 0.5, z - 0.5] as [number, number, number],
     max: [x + 0.5, y + 0.5, z + 0.5] as [number, number, number],
   });

@@ -49,6 +49,7 @@ pub(super) fn living() -> Part {
     Part {
         label: Some(("Living Room", [-1.2, 9.6])),
         screen: TV,
+        copies: vec![],
         stage: rect(-6.68, BAY, 0.27, 2.1),
         across: TV.across(),
         area: [[-far, FRONT], [DIVIDER, far]],
@@ -60,6 +61,7 @@ pub(super) fn bedroom() -> Part {
     Part {
         label: Some(("Bed", [BED, 7.7])),
         screen: canopy(),
+        copies: vec![],
         stage: rect(BED, canopy().center[2], canopy().half[0], 0.18),
         across: canopy().across(),
         area: [[DIVIDER, FRONT], [far; 2]],

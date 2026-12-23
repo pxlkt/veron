@@ -357,6 +357,16 @@ marched through by src/fire.frag after the people are drawn, as they are see-thr
 seat has one before its screen (`no_fire_is_before_the_screen`). It stands no farther off than where others in
 a lobby can still be told of: src/lobby/wire.rs refuses places over 50 m away.
 
+**Wave Pool** is an indoor pool with a wave machine, white loungers in two rows and a 14 m
+screen over the deep end. The floor slopes down into the water: walk in, and from
+about the chest on the waves lift you as they come and carry you a little forth and back.
+Fall in, kick with the button that jumps or slap it with a hand, and it splashes.
+Beside the loungers lies a pile of tubes. Y takes one along, or **Take a Tube** as you point
+at it, and with it round you, you float higher and sooner. It is concrete all round, and
+echoes like it. Two doors at the side lead to a diner and a gift shop, each with screens
+of its own that show the same film. The room is
+a file, worlds/wave-pool.json, and only its water has code of its own: see [WORLDS](WORLDS.md).
+
 Each physical world in src/environment/world.rs supplies a plan, a preview
 and a geometry builder. The plan (`Plan`) is its perimeter, its
 stage and every seat with its shape and where its eyes are, in meters, made
@@ -370,9 +380,9 @@ how much screen light reaches them. In ambient mode it supplies the halo.
 
 ### How the rooms are lit
 
-How light spreads in The Marquee, the penthouse and the cabin at Stillwater is
+How light spreads in The Marquee, the penthouse, the cabin at Stillwater and the wave pool is
 worked out beforehand, by src/environment/world/bake.rs, which only the tests
-build. It takes the mesh of world.rs, dresses it in what world/finish.rs says
+build. It takes the mesh of world.rs, dresses it in what world/finish.rs or the world's file says
 each material is, follows light through the room, and writes to `rooms/`, which
 is checked in and built into the binary:
 
@@ -387,15 +397,23 @@ and the house lights, whenever those change (src/room-light.comp, room-way.comp
 and room-round.comp). So a frame looks its light up, and src/surface.glsl adds
 the material, the film's light and what is mirrored.
 
+A room is drawn twice: its depth first, and then only what shows is lit. Both times
+its clusters go from the nearest to the farthest, and the city and the sky come last.
+What goes by the time of day alone is worked out at the corners (src/rates.glsl), and so
+is the color of what is plain, which the baker marks with `PLAIN` in its kind.
+
 After a change to a room's shapes, finishes or lamps run
 
     scripts/rooms.sh                # all of them, some minutes each
-    scripts/rooms.sh penthouse 0.1  # one, or `cabin`, as a rough draft
+    scripts/rooms.sh penthouse 0.1  # one, `cabin` or `wave-pool`, as a rough draft
     cd web && bun run rooms         # the browser's smaller pictures
 
 The test the_rooms_are_lit_as_they_are_built fails until that is done. How much
 there is of each kind of light is `amounts` in src/room.glsl, and needs none of
-it. The materials' pictures come from scripts/materials.py: photographs by
+it. The water of a pool is drawn last, over all that stands in it: src/water.frag has the
+hall and the film mirrored in it, and lets the bottom through. What people stir in it, and
+the drops they throw, are in one small picture ([WORLDS](WORLDS.md#the-pool)). The slope of its waves
+comes from the corners. The materials' pictures come from scripts/materials.py: photographs by
 [Poly Haven](https://polyhaven.com), which are in the public domain (CC0), and
 some it draws.
 
@@ -486,7 +504,7 @@ src/glass.comp blurs the panorama and the nearest window behind it.
 | Either stick left/right | Turn for as long as it is held, or choose a game in the launcher's Games tab |
 | Either stick up/down | Scroll, also the launcher's games, turn its pages, one after another while held, or push and pull a held group |
 | A | Dictation on and off; in a room without the taskbar, jump, or get up |
-| Y, tapped in a room without the taskbar | Sit down or get up |
+| Y, tapped in a room without the taskbar | Sit down or get up, or take a tube from its pile |
 | B, held | Radial menu at that controller |
 | X | In theater, call the taskbar back or send it away; without it the lasers leave the picture alone |
 | Y, held half a second | Face me: bring the desktop round in front of you, leaning back with you when you lie back |
@@ -799,6 +817,22 @@ reachable. The code friends type is the tunnel's name without its
   reflections and its tail. All of it is quiet beside the voice. Under the sky (`open`) there is
   no tail, only what the floor and a wall nearby give back. Browsers fetch the same as WAV from
   `/lobby/acoustics/`. Passthrough adds nothing.
+- **A room is heard by itself** while nothing plays: the wave pool laps and hums,
+  a fridge runs in its diner, and Stillwater has small waves, wind in its pines and a stove
+  in its cabin. The Marquee and the penthouse are silent. src/ambience.rs plays what
+  acoustics.rs or the room's file names, one of
+  assets/ambience, in a stream of its own, as loud as theater's volume says. It fades
+  in 1.5 seconds once anything plays: a player on the desktop, or the sound of
+  whatever is on the screen, which services/audio.py watches for games that tell
+  nobody. It takes 4 to come back. In a lobby the host says when (`Room::plays`), so
+  it is as quiet for everyone. scripts/ambience.py makes the files from recordings
+  in the public domain and says whose they are. A wave is heard as it is seen
+  to break: the loop is as long as the waves' own, and begins where they are.
+- **People are heard to walk and splash**, from the side they are on, and all but
+  silently while a film plays. src/ui/shell/steps.rs works out steps from where
+  everyone is seen, as long as the avatars' own, so a lobby sends none. Each floor of a
+  plan says what it is (`Tread` in world/walk.rs): wood, boards, carpet or tile, and what
+  is under water is water. steps.ogg and splash.ogg have the sounds.
 - **Captions** are the host's to turn on. A process of their own
   (`veron --captions-worker`, src/dictation/captions.rs) has dictation's models.
   One copy of the model takes everyone in turn: what someone has said since they

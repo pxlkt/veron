@@ -3415,6 +3415,7 @@ fn a_camera_takes_pictures_of_everyone_here() -> Result<()> {
         name: name.into(),
         seat,
         muted: false,
+        item: None,
         look: Default::default(),
     };
     theater::show(r, film);

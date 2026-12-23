@@ -112,6 +112,7 @@ pub fn shown(expression: Option<&str>) -> Now<'_> {
         curls: [RELAXED; 2],
         holds: false,
         stance: Stance::Shown,
+        ring: false,
         mouth: [0.; 3],
         expression,
     }

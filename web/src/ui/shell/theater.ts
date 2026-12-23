@@ -2,7 +2,7 @@
 //! everything else steps away and the room goes dark. Its panel picks the
 //! environment and the screen's size, curve, lights and glow, and has the
 //! lobby's card.
-import { type Build, type Stance, eyesIn } from "../../avatar/figure.ts";
+import { type Build, type Stance, WAIST, eyesIn, waistOf } from "../../avatar/figure.ts";
 import { TALL } from "../../avatar/rig.ts";
 import type { Glow } from "../../contract.ts";
 import { Glide, PANEL as PANEL_TIME, Tween, ease } from "../anim.ts";
@@ -13,8 +13,10 @@ import {
   type Room,
   WORLDS,
   type World,
+  ambienceOf,
   between,
   hasDaylight,
+  itemsOf,
   nameOf,
   partAt,
   drawn,
@@ -44,7 +46,8 @@ import type { Glyph } from "../glyph.ts";
 import { Facing } from "../layout.ts";
 import { type Desktop, type Sample, type Spec, scrolls, touch } from "../mod.ts";
 import { type Registry, placement } from "../registry.ts";
-import { RUN, STANDS, Walk, push, pushed, under } from "../walk.ts";
+import { RUN, STANDS, Walk, floorAt, hangs, human, push, pushed, under } from "../walk.ts";
+import { tide } from "../waves.ts";
 import {
   BUTTON_RADIUS,
   Canvas,
@@ -81,6 +84,8 @@ const ASK_OUT = 0.2;
 /** The pill on a chair a hand points at, how far over the cushion it is, and
  *  from how far away it is there. */
 const SIT: Pair = [84, 36];
+/** The one on what can be taken along. */
+const TAKE: Pair = [144, 36];
 const OVER = 0.14;
 const FARTHEST = 4;
 /** Whoever points at the picture, or this much of its size past it, does not
@@ -96,7 +101,7 @@ const SINK = [0.12, 0.4] as const;
 const LIGHTS_DOWN = 0.36;
 const LIGHTS_UP = 0.78;
 /** The volume has this many steps, each of as many percent. */
-const LOUDEST = 10;
+export const LOUDEST = 10;
 const GLOW = 0.55;
 /** The glow reaches this far past the screen's edges. */
 const GLOW_REACH = 1.5;
@@ -120,8 +125,6 @@ const PULL = 0.6;
  *  sat down in without pointing at it. */
 const LEAVES = 0.6;
 const REACH = 0.8;
-/** How far who jumps draws their feet up. */
-const TUCK = 0.08;
 /** Changing seats is a blink: this long, and dark at this share of it, when
  *  the room is swapped. */
 const BLINK = 0.36;
@@ -165,6 +168,12 @@ export type { Glow } from "../../contract.ts";
 export type TimeOfDay = "Day" | "Sunset" | "Night";
 const phase = (time: TimeOfDay): number => ["Day", "Sunset", "Night"].indexOf(time);
 /** `Room` in src/lobby/wire.rs: what a lobby's host has chosen. */
+/** What is to be heard of the room itself: one of assets/ambience, and how loud,
+ *  from 0 to 1. */
+export interface Bed {
+  name: string | null;
+  loud: number;
+}
 export interface Hosted {
   /** Without a room it is the environment. */
   world: World | null;
@@ -174,6 +183,8 @@ export interface Hosted {
   glow: boolean;
   curve: boolean;
   size: number;
+  /** Something plays there. */
+  plays: boolean;
 }
 /** The screen's window and a mini one flying to each other's place. */
 interface Trade {
@@ -241,6 +252,11 @@ export class Theater {
   strides: boolean | null = null;
   /** They hold the stick down, to run. */
   runs = false;
+  /** What of the room's items they have on, by its place among them. */
+  private has: number | null = null;
+  /** How far the time that waves go by is ahead of the shell's own. Whatever plays
+   *  the shell by a clock of its own leaves it at 0. */
+  tides: number | null = null;
   /** Where their hands point. */
   points: Sample["poses"] = [null, null];
   immersion = Tween.at(1);
@@ -260,6 +276,8 @@ export class Theater {
   /** How loud what is on the screen is, for us alone, in steps of a tenth, and what
    *  was last asked for. */
   volume = LOUDEST;
+  /** Something plays, and the room keeps quiet. */
+  plays = false;
   private told = 100;
   spill = Tween.at(1);
   glowing: Glow | null = null;
@@ -276,6 +294,10 @@ export class Theater {
   active(): boolean {
     return this.transition.target() > 0;
   }
+  /** Whether this of what the room has goes round the waist. */
+  ring(item: number | null): boolean {
+    return item !== null && itemsOf(this.room)[item]?.floats != null;
+  }
   /** How whoever has this seat holds themselves with their head where `body`
    *  has it from its eyes, or null without a room. */
   stance(seat: number, { head, stands, jumps }: Body): Stance | null {
@@ -285,10 +307,14 @@ export class Theater {
     const [x, , z] = Pose(seatFrame(this.room, seat)).apply(Pose(head).origin());
     const below = under(planOf(this.room).ground, [x, z]);
     // Their feet come along, drawn up a little.
-    const up = STANDS - TUCK - head[1][3];
-    if (below === null) return { Standing: { floor: up } };
+    const hung = (over: number): Stance => {
+      const [air, up] = hangs(over);
+      return { Standing: { floor: STANDS + over - head[1][3] - up, air } };
+    };
+    if (below === null) return hung(1);
     const floor = taken.eye[1] - below;
-    return { Standing: { floor: jumps ? Math.min(floor, up) : floor } };
+    const over = head[1][3] + floor - STANDS;
+    return jumps && over > 0 ? hung(over) : { Standing: { floor, air: 0 } };
   }
   /** Where the head would be, from the eyes of their seat, of someone as tall as
    *  people are who holds it like this in their place: what others are told, who see an
@@ -308,9 +334,7 @@ export class Theater {
       const below = under(planOf(this.room).ground, [a, c]);
       floor = below === null ? null : taken.eye[1] - below;
     }
-    const air = STANDS - TUCK;
-    if (floor === null || (this.jumps() && (y + floor) / small > air)) return [x, y + air * (1 - small), z];
-    return [x, (y + floor) / small - floor, z];
+    return [x, human(y, floor, small, this.jumps()), z];
   }
   /** They look out of another avatar. */
   grow(build: Build): void {
@@ -345,6 +369,7 @@ export class Theater {
       frame: Pose(stands.upright()).then(Pose(Pose(viewer).inverse()).times(1 / this.build.small)),
       blink,
       drained: this.fallen(now, 0, DRAIN),
+      tide: this.tide(now),
     };
   }
   /** The seat the room is seen from, and how dark it is in between two. */
@@ -363,6 +388,15 @@ export class Theater {
       taking(seat, head),
       { ...before, head: was },
     ];
+    this.has = null;
+  }
+  /** The time that waves go by. */
+  tide(now: number): number {
+    return now + (this.tides ?? 0);
+  }
+  /** What of the room they have on. */
+  item(): number | null {
+    return this.active() && this.stood() ? this.has : null;
   }
   /** How far whoever fell into the water has got with something that begins and
    *  takes this many seconds, from 0 to 1. */
@@ -417,11 +451,12 @@ export class Theater {
     else this.rise(now, head, stands);
   }
   jumps(): boolean {
-    return this.seat[0].walk?.jumps() ?? false;
+    const { walk } = this.seat[0];
+    return walk !== null && (walk.jumps() || walk.floats);
   }
   /** Sit down in the chair they stand at, which `take` does, or get up from the
    *  one they are in. With no chair near, they stand as tall as they do. */
-  sitOrStand(d: Desktop, take: (seat: number) => void): void {
+  sitOrStand(d: Desktop, take: (b: { Seat: number } | { Item: number }) => void): void {
     const { now, shell } = d;
     const { head } = shell;
     const stands = () => d.layout.stands();
@@ -430,6 +465,11 @@ export class Theater {
     if (walk.risen() < 1 || walk.jumps()) return;
     const room = this.world(now, stands());
     const [x, , z] = room && head ? Pose(Pose(head).within(room.frame)).origin() : walk.at;
+    // What lies there to be taken comes first.
+    const there = itemsOf(this.room).findIndex((item) =>
+      item.piles.some(([a, b, r]) => Math.hypot(x - a, z - b) < r + REACH),
+    );
+    if (there >= 0) return take({ Item: there });
     const plan = planOf(this.room);
     let [near, nearest]: [number | null, number] = [null, REACH];
     for (const [i, seat] of plan.seats.entries()) {
@@ -438,7 +478,7 @@ export class Theater {
       [near, nearest] = [i, far];
     }
     if (near === null) this.stretch(now, head, stands);
-    else take(near);
+    else take({ Seat: near });
   }
   /** In a room with the taskbar away, the buttons are for getting about. */
   roams(): boolean {
@@ -466,6 +506,7 @@ export class Theater {
     const shown = this.active() && this.immersion.target() > 0;
     const still = this.blink.value(now) === 1;
     if (pushed(this.push)) this.rise(now, head, stands);
+    this.tides ??= tide() - now;
     const [own] = this.seat;
     const room = shown && head && own.walk && this.world(now, stands());
     if (room && own.walk) {
@@ -473,6 +514,10 @@ export class Theater {
       const [x, , z] = Pose(within).origin();
       const aside: Pair = [x - own.walk.at[0], z - own.walk.at[2]];
       const to = push(this.push, within).map((v) => v * (this.runs ? RUN : 1)) as Pair;
+      own.walk.tide = this.tide(now);
+      // Whose waist is lower sits higher out of the water.
+      const floats = this.has === null ? null : itemsOf(this.room)[this.has]!.floats;
+      own.walk.buoy = floats === null ? null : floats + waistOf(this.build) - WAIST;
       own.walk.update(ground, to, aside, since);
       const at: Pair = [own.walk.at[0] + aside[0], own.walk.at[2] + aside[1]];
       own.left ||= away(seats[own.seat]!, at) > LEAVES;
@@ -486,9 +531,11 @@ export class Theater {
     const part = this.part(now);
     if (part === this.parts[0]) return;
     this.parts = [part, this.film(now)[0]];
-    // While a seat is changed the room is dark anyway.
-    this.carried = Tween.at(still ? 0 : 1);
-    if (still) this.carried.set(now, 1, CARRY, "InOut");
+    // While a seat is changed the room is dark anyway, and in some the film is on
+    // wherever one goes.
+    const fades = still && !planOf(this.room).parts[part]!.copies.length;
+    this.carried = Tween.at(fades ? 0 : 1);
+    if (fades) this.carried.set(now, 1, CARRY, "InOut");
   }
   /** Whether they are in the dark on their way to a seat, which happens once for
    *  each: their head is the center point from now on. */
@@ -518,6 +565,15 @@ export class Theater {
     this.menu = false;
     this.transition.toggle(now, true, ENTER, "InOut");
   }
+  /** What is heard of the room by itself while nothing plays. */
+  ambience(now: number): Bed {
+    const there = this.active() && this.immersion.target() > 0;
+    return {
+      name: (there && ambienceOf(this.room)[this.part(now)]) || null,
+      // Whoever has it quiet wants it quiet.
+      loud: this.plays ? 0 : this.volume / LOUDEST,
+    };
+  }
   /** The volume in percent, if it has changed since the last time. */
   louder(): number | null {
     const loud = this.volume * LOUDEST;
@@ -530,6 +586,7 @@ export class Theater {
   }
   /** Have the room as the host of a lobby has it. */
   follow(now: number, to: Hosted, head: Point): void {
+    this.plays = to.plays;
     const world = this.immersion.target() > 0 ? this.room : null;
     const click = (b: Btn) => this.click(now, b, head);
     // One from before all lobbies were in a room may have none.
@@ -570,6 +627,7 @@ export class Theater {
           for (const seated of this.seat) Object.assign(seated, { seat: home, walk: null, left: false, word: null });
           this.parts = [seats[home]!.part, seats[home]!.part];
           this.carried = Tween.at(1);
+          this.has = null;
         }
         this.room = room;
         this.immersion.toggle(now, true, CURVE_TIME, "InOut");
@@ -584,6 +642,8 @@ export class Theater {
         this.blink = Tween.at();
         this.blink.set(now, 1, BLINK, "InOut");
       }
+    } else if ("Item" in b) {
+      if (b.Item < itemsOf(this.room).length && this.stood()) this.has = this.has === b.Item ? null : b.Item;
     } else if ("Volume" in b) this.volume = clamp(this.volume + b.Volume, 0, LOUDEST);
     else if ("Size" in b) {
       this.size = clamp(this.size + b.Size, ...SIZES);
@@ -1031,29 +1091,69 @@ function chairs(r: Registry, out: Spec[]): void {
     const hidden = between(plan, [ax, az], middle(seats[i]!)[0]);
     if (other || film || hidden || found === i || distance > FARTHEST || m.taken(i)) continue;
     found = i;
-    // It stands over the cushion, toward whoever looks.
+    // It stands over the cushion.
     const seat = seats[i]!;
     const [[x, z], [wide]] = middle(seat);
-    const up = Pose(frame).axis(1);
-    const at = Pose(frame).apply([x, seat.eye[1] - seat.rest.cushion + OVER, z]);
-    const to = viewer.map((v, i) => v - at[i]!) as Point;
-    const away = Math.sqrt(dot(to, to));
-    const near = Math.min((wide * Pose(frame).scale()) / 2, away / 2) / away;
-    const spot = at.map((v, i) => v + to[i]! * near) as Point;
-    const pose = Pose(aimed(spot, 0, 0)).facing(viewer, up);
-    const [w, h] = SIT;
-    const c = new Canvas(w, h);
-    c.fill([0, 0, w, h], h / 2, GLASS);
-    c.glyph("Seat", [14, 0, 20, h], 20, "Bright");
-    c.line([42, 0, w - 50, h], "Sit", 15, "Bright");
-    // Only this is pressed, and not all of the chair.
-    c.hit([0, 0, w, h], h / 2, { Seat: i });
-    const pill = c.finish(`chair.${i}`, pose, 1);
-    pill.scale = tags.sizeAt(away);
-    pill.solid = false;
-    pill.order = "Raised";
-    out.push(pill);
+    const at: Point = [x, seat.eye[1] - seat.rest.cushion + OVER, z];
+    out.push(pill(frame, viewer, at, wide, SIT, "Seat", "Sit", `chair.${i}`, { Seat: i }));
   }
+  if (t.stood()) piles(r, frame, viewer, out);
+}
+/** The same over what lies there to be taken along, or to be put back to. */
+function piles(r: Registry, frame: Matrix, viewer: Point, out: Spec[]): void {
+  const { theater: t } = r.desktop.shell;
+  const { ground } = planOf(t.room);
+  for (const [i, item] of itemsOf(t.room).entries()) {
+    const foot = ([x, z, r]: Point) => floorAt(ground, [x + r + 0.1, z]);
+    let over: Point | null = null;
+    for (const ray of t.points) {
+      if (!ray || over) continue;
+      const within = Pose(ray).within(frame);
+      let [near, nearest]: [Point | null, number] = [null, FARTHEST];
+      for (const pile of item.piles) {
+        const [[x, z, r], floor] = [pile, foot(pile)];
+        const far = through([[x - r, x + r], [floor, floor + item.high], [z - r, z + r]], within);
+        if (far !== null && far < nearest) [near, nearest] = [pile, far];
+      }
+      const beside = t.mini.flatMap(({ id }) => (r.reachable(id) ? (r.windows.get(id) ?? []) : []));
+      if (near && !beside.some((w) => hit(placement(w), ray)) && !touch(out, ray)) over = near;
+    }
+    if (!over) continue;
+    const on = t.item() === i;
+    const at: Point = [over[0], foot(over) + item.high * 0.6, over[1]];
+    const [glyph, says] = on ? (["Close", item.leave] as const) : (["Plus", item.take] as const);
+    out.push(pill(frame, viewer, at, 2 * over[2], TAKE, glyph, says, `item.${i}`, { Item: i }));
+  }
+}
+/** A pill over something in the room that is so wide, toward whoever looks. */
+function pill(
+  frame: Matrix,
+  viewer: Point,
+  over: Point,
+  wide: number,
+  [w, h]: Pair,
+  glyph: Glyph,
+  says: string,
+  key: string,
+  b: Btn,
+): Spec {
+  const at = Pose(frame).apply(over);
+  const to = viewer.map((v, i) => v - at[i]!) as Point;
+  const away = Math.sqrt(dot(to, to));
+  const near = Math.min((wide * Pose(frame).scale()) / 2, away / 2) / away;
+  const spot = at.map((v, i) => v + to[i]! * near) as Point;
+  const pose = Pose(aimed(spot, 0, 0)).facing(viewer, Pose(frame).axis(1));
+  const c = new Canvas(w, h);
+  c.fill([0, 0, w, h], h / 2, GLASS);
+  c.glyph(glyph, [14, 0, 20, h], 20, "Bright");
+  c.line([42, 0, w - 50, h], says, 15, "Bright");
+  // Only this is pressed, and not all of what it is over.
+  c.hit([0, 0, w, h], h / 2, b);
+  const pill = c.finish(key, pose, 1);
+  pill.scale = tags.sizeAt(away);
+  pill.solid = false;
+  pill.order = "Raised";
+  return pill;
 }
 /** The middle of a chair and its size, in x and z. */
 function middle({ shape }: Seat): [Pair, Pair] {
@@ -1074,21 +1174,26 @@ function away(seat: Seat, from: Pair): number {
  *  outside of it, and how far along it is. It goes through the one it is
  *  pointed from. */
 function met(seats: Seat[], own: number | null, ray: Matrix): [number, number] | null {
-  const [from, back] = [Pose(ray).origin(), Pose(ray).axis(2)];
   let first: [number, number] | null = null;
   for (const [n, seat] of seats.entries()) {
     if (n === own) continue;
     const [at, size] = middle(seat);
     const reach = (i: 0 | 1): Pair => [at[i] - size[i] / 2, at[i] + size[i] / 2];
-    let [enter, leave] = [0, Infinity];
-    for (const [i, side] of [reach(0), [seat.eye[1] - seat.rest.feet, seat.eye[1] - 0.25], reach(1)].entries()) {
-      const to = side.map((v) => (v - from[i]!) / -back[i]!);
-      enter = Math.max(enter, Math.min(...to));
-      leave = Math.min(leave, Math.max(...to));
-    }
-    if (enter > 0 && enter < leave && (!first || enter < first[1])) first = [n, enter];
+    const far = through([reach(0), [seat.eye[1] - seat.rest.feet, seat.eye[1] - 0.25], reach(1)], ray);
+    if (far !== null && (!first || far < first[1])) first = [n, far];
   }
   return first;
+}
+/** How far along a ray a box between these is, if it is met from outside. */
+function through(sides: [Pair, Pair, Pair], ray: Matrix): number | null {
+  const [from, back] = [Pose(ray).origin(), Pose(ray).axis(2)];
+  let [enter, leave] = [0, Infinity];
+  for (const [i, side] of sides.entries()) {
+    const to = side.map((v) => (v - from[i]!) / -back[i]!);
+    enter = Math.max(enter, Math.min(...to));
+    leave = Math.min(leave, Math.max(...to));
+  }
+  return enter > 0 && enter < leave ? enter : null;
 }
 /** Where the lobby's card begins, where our own does, and all of it. */
 const LOBBY = PICKER + GAP;

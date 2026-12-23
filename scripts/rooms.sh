@@ -3,7 +3,7 @@
 # of or what lights it: see src/environment/world/bake.rs. It takes some
 # minutes, and its files in rooms/ are checked in.
 #
-#     scripts/rooms.sh [cinema|penthouse|cabin] [share of all rays]
+#     scripts/rooms.sh [cinema|penthouse|cabin|wave-pool] [share of all rays]
 set -e
 cd "$(dirname "$0")/.."
 work=$(mktemp -d)

@@ -317,6 +317,9 @@ impl Export {
             "surfaces": out,
             "touches": touches(d, &frame),
             "world": s.theater.world(d.now, d.layout.stands()),
+            "worn": crate::ui::shell::lobby::held(d),
+            "splash": stirred(d),
+            "steps": d.shell.steps.taken,
             "glowing": s.theater.glowing,
             "amount": s.theater.amount(d.now),
             "watching": s.theater.watching(),
@@ -564,6 +567,7 @@ fn play(export: &mut Export, name: &str, steps: Vec<Step>) -> Result<Value> {
                         name: name.into(),
                         seat,
                         muted: false,
+                        item: None,
                         look: Default::default(),
                     })
                     .collect()
@@ -698,6 +702,13 @@ fn threads(all: &[(&str, &str)]) -> Step {
         .collect();
     Tell(json!({ "event": "threads", "state": "live", "items": items }))
 }
+/// How they stir the water, at a few places round them, and whether drops fly.
+fn stirred(d: &Desktop) -> Option<(bool, [f32; 5])> {
+    let (splash, walk) = (d.shell.splash.as_ref()?, d.shell.theater.walk()?);
+    let [x, _, z] = walk.at;
+    let at = |i: usize| splash.at([x + 0.4 * i as f32, z + 0.2 * i as f32]);
+    Some((splash.drops() > 0, std::array::from_fn(at)))
+}
 fn cases() -> Vec<(&'static str, Vec<Step>)> {
     use crate::ui::shell::{
         activity::Part,
@@ -716,6 +727,7 @@ fn cases() -> Vec<(&'static str, Vec<Step>)> {
         ("cinema", World::Cinema),
         ("penthouse", World::Penthouse),
         ("lake", World::Lake),
+        ("wave-pool", World::WavePool),
     ]
     .into_iter()
     .enumerate()
@@ -730,7 +742,14 @@ fn cases() -> Vec<(&'static str, Vec<Step>)> {
             Look(Some(name)),
             Press(Btn::Side(Side::Seats)),
             At(7001),
-            Look(Some(["cinema-seats", "penthouse-seats", "lake-seats"][i])),
+            Look(Some(
+                [
+                    "cinema-seats",
+                    "penthouse-seats",
+                    "lake-seats",
+                    "pool-seats",
+                ][i],
+            )),
         ]);
         let mut time = 7010;
         let seats = world.plan().seats.len();
@@ -986,6 +1005,7 @@ fn cases() -> Vec<(&'static str, Vec<Step>)> {
         (World::Cinema, "chairs"),
         (World::Penthouse, "penthouse-chairs"),
         (World::Lake, "lake-chairs"),
+        (World::WavePool, "pool-chairs"),
     ] {
         steps.extend([
             Press(Btn::Scene(Scene::Room(world))),
@@ -1016,6 +1036,57 @@ fn cases() -> Vec<(&'static str, Vec<Step>)> {
         steps.push(Point([None; 2]))
     }
     cases.push(("chairs", steps));
+    // A tube from its pile by the pool, out onto the water with it, and back.
+    let mut steps = theater();
+    let mut time = 8000;
+    steps.extend([
+        Head(Pose::aimed([0.1, 1.1, 0.2], 0., 0.)),
+        Press(Btn::Scene(Scene::Room(World::WavePool))),
+        At(6500),
+        Press(Btn::Seat(0)),
+        At(7500),
+        Menu,
+        At(time),
+    ]);
+    let hand = |down| Some(Pose::aimed([0.1, 1.0, 0.1], -1.4, down));
+    let points = |steps: &mut Vec<Step>, name| {
+        steps.extend([Point([None, hand(-0.3)]), Look(name), Point([None; 2])])
+    };
+    let go = |steps: &mut Vec<Step>, time: &mut u32, push, frames| {
+        steps.push(Walk(push));
+        for _ in 0..frames {
+            *time += 20;
+            steps.push(At(*time))
+        }
+        steps.push(Look(None))
+    };
+    go(&mut steps, &mut time, [-1., 0.], 125);
+    points(&mut steps, Some("tubes"));
+    steps.extend([Tap, Look(None)]);
+    points(&mut steps, Some("tube-on"));
+    go(&mut steps, &mut time, [1., 0.], 120);
+    for _ in 0..6 {
+        go(&mut steps, &mut time, [0., 1.], 60)
+    }
+    for _ in 0..6 {
+        go(&mut steps, &mut time, [0.; 2], 60)
+    }
+    // Without it they sink a little. Then they kick, and come down with a splash.
+    steps.push(Press(Btn::Item(0)));
+    go(&mut steps, &mut time, [0.; 2], 60);
+    steps.push(Jump);
+    for _ in 0..12 {
+        go(&mut steps, &mut time, [0.; 2], 5)
+    }
+    steps.extend([
+        Press(Btn::Item(0)),
+        Press(Btn::Seat(3)),
+        At(time + 100),
+        Look(None),
+        At(time + 1000),
+        Look(None),
+    ]);
+    cases.push(("tubes", steps));
     // Turning, being faced, and leaving.
     let (s, c) = 60f32.to_radians().sin_cos();
     let mut steps = theater();

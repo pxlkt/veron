@@ -66,7 +66,7 @@ impl Valley {
                 let g = g.clone();
                 std::thread::Builder::new()
                     .name("deck".into())
-                    .spawn(move || stacks(&g, &MADE, small))?
+                    .spawn(move || stacks(&g, &MADE, &[], small))?
             }),
             tiles: 0,
             at: None,

@@ -119,6 +119,8 @@ pub enum Status {
 }
 /// How long a closed lobby's guests have to be told.
 const GOODBYE: Duration = Duration::from_millis(700);
+/// A host that has not taken something in is told again after this long.
+const AGAIN: Duration = Duration::from_secs(2);
 struct Host {
     hall: Arc<Hall>,
     /// Tests do without.
@@ -189,6 +191,8 @@ pub struct Lobby {
     pub stage: voice::Stage,
     /// When the host was last told where we are.
     stood: Option<Instant>,
+    /// What we last told the host that we have on, and when.
+    held: Option<(Option<usize>, Instant)>,
 }
 impl Lobby {
     pub fn load(&mut self, path: PathBuf) {
@@ -509,6 +513,23 @@ impl Lobby {
             if self.stood.is_none_or(|at| now - at >= server::BODIES) {
                 self.stood = Some(now);
                 guest.stand(body)
+            }
+        }
+    }
+    /// Have everyone see this on us, of what the room has.
+    pub fn hold(&mut self, item: Option<usize>) {
+        if let Some(host) = &self.host {
+            host.hall.hold(HOST, item)
+        } else if let Some(guest) = self.guest.as_ref().filter(|_| self.watching()) {
+            let me = self.members.iter().find(|p| p.id == self.own());
+            // Again after a while, should the host have been elsewhere by then.
+            let known = me.is_some_and(|p| p.item == item);
+            let told = self
+                .held
+                .is_some_and(|(was, at)| was == item && at.elapsed() < AGAIN);
+            if !known && !told {
+                self.held = Some((item, Instant::now()));
+                guest.hold(item)
             }
         }
     }

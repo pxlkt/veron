@@ -382,6 +382,10 @@ pub enum Message {
     Threads(Threads),
     Thread(Reading),
     Cinema(Cinema),
+    /// Whether what is on the screen makes sound.
+    Heard {
+        on: bool,
+    },
     Games {
         items: Vec<Game>,
         categories: Vec<Category>,

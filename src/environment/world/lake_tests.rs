@@ -77,6 +77,7 @@ fn a_fall_into_the_lake() -> Result<()> {
                 curls: body.curls,
                 holds: false,
                 stance,
+                ring: false,
                 mouth: [0.; 3],
                 expression: None,
             },
@@ -213,6 +214,7 @@ fn lake_views() -> Result<()> {
         frame: sky.frame,
         blink: 0.,
         drained: 0.,
+        tide: 0.,
     });
     let frame = Pose(sky.frame);
     let quad = |room: &Room| {

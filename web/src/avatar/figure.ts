@@ -36,7 +36,9 @@ const DOWN: Point = [0, -1, 0];
 const AHEAD: Point = [0, 0, 1];
 
 /** How they are, all in meters from the seat's eyes. */
-export type Stance = "Shown" | { Standing: { floor: number } } | { Seated: Rest };
+/** Who stands has their feet on the floor, or they hang by so much of `air`, from 0
+ *  to 1, over it or in water. Then `floor` is as far down as they hang. */
+export type Stance = "Shown" | { Standing: { floor: number; air: number } } | { Seated: Rest };
 export interface Rest {
   /** How far down the cushion is, how far behind the eyes the back of the seat
    *  rises from it, and how far that leans back, from upright. */
@@ -93,6 +95,8 @@ export interface Now {
   /** Whether the controllers are seen in their hands. */
   holds: boolean;
   stance: Stance;
+  /** They have a ring round their waist, as `worn` in src/ui/walk.ts has it. */
+  ring: boolean;
   /** How open, wide and round the mouth is. */
   mouth: [number, number, number];
   expression: string | null;
@@ -150,6 +154,18 @@ const ASIDE = [1.25, 0.75, 0.55] as const;
 const ROUND_FRONT = [1.35, 1.45, 0.3] as const;
 const NARROW = 0.35;
 const DROOPS = 0.3;
+/** How far below the eyes a ring is that is round the waist of someone as tall
+ *  as people are. */
+export const WAIST = 0.64;
+/** The same for a body without legs, which is mostly head: it sits in the ring where it
+ *  is widest, and so higher out of the water. */
+const LEGLESS = 0.93;
+/** How far below the eyes a ring is, for someone as tall as people are. */
+export const waistOf = (build: Build): number => (build.sits ? WAIST : LEGLESS);
+/** Where on it a hand lies: to its side, over its middle and ahead of that. */
+const ON_RING: Point = [0.36, 0.185, 0.15];
+/** A tail goes up over it, and down on the other side. */
+const OVER = [1.0, -0.25, -1.35] as const;
 const RATE = 120;
 const SWINGS = [0.9, 6] as const;
 const ALONG = 0.8;
@@ -220,6 +236,8 @@ export class Figure {
   private sits = false;
   /** How much of the way their hands have closed round the controllers. */
   private holds = 0;
+  /** How much of the way they have come to lie on a ring. */
+  private rings = 0;
   /** How much each bone of each finger is curled. */
   private curls = [0, 1].map((): Closed => Array.from({ length: 5 }, () => [0, 0, 0]));
   /** Where those are, how they are turned and how large they are. */
@@ -351,7 +369,7 @@ export class Figure {
       if (l) legs = Math.max(legs, length(way(rig, l.upper, l.lower)) + length(way(rig, l.lower, l.foot)));
     const long = Math.max(legs || rig.eyes[1] * LEGS, 0.05);
     if (rest) this.gait.stop();
-    else this.gait.go(eyes, this.yaw, long, legs > 0, since);
+    else this.gait.go(eyes, this.yaw, long, legs > 0, "Standing" in stance ? stance.Standing.air : 0, since);
     const stride = this.gait.now;
     eyes[1] += stride.up;
     let head = sub(eyes, turn(look, toEyes));
@@ -439,6 +457,9 @@ export class Figure {
     const chest = goal.turns[rig.chest]!;
     this.holds += ((now.holds ? 1 : 0) - this.holds) * (1 - Math.exp(-since * CLOSES));
     this.held = [null, null];
+    const rung = now.ring && !(rest && seated) ? 1 : 0;
+    this.rings += (rung - this.rings) * (this.fresh ? 1 : 1 - Math.exp(-since * CLOSES));
+    const ring = add(eyes, UP, -waistOf(this.build()) * small);
     for (const [i, arm] of rig.arms.entries()) {
       if (!arm) continue;
       const side = i === 0 ? 1 : -1;
@@ -451,14 +472,20 @@ export class Figure {
           this.held[i] = { at: turn(back(turns), scale(from, -small)), turn: back(turns), size: small };
         hand = [add(eyes, far, small), then(turned, turns)];
       }
-      const idle: Idle = rest && seated ? { rest, hips } : [-side * swing(stride), stride.much];
+      const lies = turn(body, scale([side * ON_RING[0], ON_RING[1], ON_RING[2]], small));
+      const flat = then(body, frame([-side * 0.8, -0.25, 1], [side * 0.3, -1, 0]));
+      const idle: Idle =
+        rest && seated
+          ? { rest, hips }
+          : { swings: [-side * swing(stride), stride.much], ring: [add(ring, lies, 1), flat, this.rings] };
       reach(rig, arm, side, hand, idle, chest, goal, set);
-      const to = this.closes(i, arm.closed, seated && !hand ? SPREAD : now.curls[i]!, this.holds);
+      const to = this.closes(i, arm.closed, (seated || now.ring) && !hand ? SPREAD : now.curls[i]!, this.holds);
       const k = this.fresh ? 1 : 1 - Math.exp(-since * CURLS);
       this.curls[i] = this.curls[i]!.map((all, f) => all.map((v, b) => v + (to[f]![b]! - v) * k));
       this.curl(arm, this.curls[i]!, goal, set);
     }
     if (rest && seated) this.tuck((rest.arms?.apart ?? Infinity) < NARROW, goal, set);
+    else if (this.rings > 0.01) this.lift(goal, set);
     this.drape(goal, set);
   }
   /** The skirt goes with the legs. */
@@ -560,17 +587,32 @@ export class Figure {
     }
     follow(goal, rig, set);
   }
-  /** A tail that would go through the back of the seat goes round to a side. */
-  private tuck(narrow: boolean, goal: Posed, set: boolean[]): void {
+  /** The bones of a tail that points back, each with its share of `turns`: of its
+   *  root, of the next few and of the rest. */
+  private tail([first, next, rest]: readonly [number, number, number]): [number, number][] {
     const { tail } = this.rig;
-    if (!tail.length) return;
+    if (!tail.length) return [];
     const line = way(this.rig, tail[0]!, tail.at(-1)!);
-    if (line[2] > -0.6 * length(line)) return;
-    const [first, next, rest] = narrow ? ROUND_FRONT : ASIDE;
+    if (line[2] > -0.6 * length(line)) return [];
     const near = Math.max(Math.ceil(tail.length / 3), 2);
     let round = 0;
-    for (const [i, bone] of tail.entries()) {
+    return tail.map((bone, i) => {
       round += i === 0 ? first : i < near ? next / (near - 1) : rest / (tail.length - near);
+      return [bone, round];
+    });
+  }
+  /** A tail that would go through a ring goes over it. */
+  private lift(goal: Posed, set: boolean[]): void {
+    for (const [bone, up] of this.tail(OVER)) {
+      this.hang(goal, bone);
+      const to = then(about(UP, this.yaw), about(ACROSS, up));
+      goal.turns[bone] = mix(goal.turns[this.rig.bones[bone]!.above ?? bone]!, to, this.rings);
+      set[bone] = true;
+    }
+  }
+  /** A tail that would go through the back of the seat goes round to a side. */
+  private tuck(narrow: boolean, goal: Posed, set: boolean[]): void {
+    for (const [bone, round] of this.tail(narrow ? ROUND_FRONT : ASIDE)) {
       this.hang(goal, bone);
       // Level, however far they lean back.
       goal.turns[bone] = then(about(UP, round), about(ACROSS, -DROOPS));
@@ -832,7 +874,7 @@ function place(leg: Leg, bent: Bent, from: Point, goal: Posed, set: boolean[]): 
 /** What an arm does that has no hand to reach for: it swings this far ahead for
  *  so much of a walk, or lies on the seat's or on the legs of someone with hips
  *  here. */
-type Idle = [number, number] | { rest: Rest; hips: Point };
+type Idle = { swings: [number, number]; ring: [Point, Turn, number] } | { rest: Rest; hips: Point };
 /** An arm toward its hand, or to where it rests. */
 function reach(
   rig: Rig,
@@ -849,11 +891,12 @@ function reach(
   let from = goal.at[arm.upper]!;
   let to: Point;
   if (hand) to = hand[0];
-  else if (Array.isArray(idle)) {
+  else if ("swings" in idle) {
     // Bent a little as it comes forward, and hardly as it goes back.
-    const [ahead, much] = idle;
+    const [ahead, much] = idle.swings;
     const by = turn(chest, unit([side * 0.22, -1, 0.1 + 0.04 * much + ARMS * ahead]));
-    to = add(from, by, long * (0.96 - 0.03 * much - 0.09 * Math.max(ahead, 0)));
+    const hangs = add(from, by, long * (0.96 - 0.03 * much - 0.09 * Math.max(ahead, 0)));
+    to = lerp(hangs, idle.ring[0], idle.ring[2]);
   } else {
     const { rest, hips } = idle;
     const { arms } = rest;
@@ -897,8 +940,9 @@ function reach(
   // The forearm goes half the way round with the hand.
   let turned = lower;
   if (hand) turned = hand[1];
+  else if ("swings" in idle) turned = mix(lower, then(idle.ring[1], back(arm.palm)), idle.ring[2]);
   // Flat on what it lies on.
-  else if (!Array.isArray(idle)) turned = then(frame([-side * 0.15, 0, 1], DOWN), back(arm.palm));
+  else turned = then(frame([-side * 0.15, 0, 1], DOWN), back(arm.palm));
   const round = twist(then(back(lower), turned), unit(ways[1]));
   goal.turns[arm.lower] = then(lower, mix(NONE, round, 0.5));
   goal.turns[arm.hand] = turned;

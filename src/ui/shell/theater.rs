@@ -3,12 +3,14 @@
 //! the screen's size, curve, lights and glow, and has the lobby's card.
 use super::*;
 use crate::{
-    avatar::figure::{Build, Stance},
+    avatar::figure::{Build, Stance, WAIST},
     environment::{
-        Room, Seat, World,
+        Item, Room, Seat, World,
         walk::{self, Walk},
     },
     layout::Facing,
+    lobby::voice::acoustics,
+    vulkan::Mesh,
 };
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -28,6 +30,8 @@ const ASK_OUT: f32 = 0.2;
 /// The pill on a chair a hand points at, how far below the eyes of whoever
 /// sits there it is, and from how far away it is there.
 const SIT: [f32; 2] = [84., 36.];
+/// The one on what can be taken along.
+const TAKE: [f32; 2] = [144., 36.];
 const OVER: f32 = 0.14;
 const FARTHEST: f32 = 4.;
 /// Whoever points at the picture, or this much of its size past it, does not
@@ -67,8 +71,6 @@ const PULL: f32 = 0.6;
 /// sat down in without pointing at it.
 const LEAVES: f32 = 0.6;
 const REACH: f32 = 0.8;
-/// How far who jumps draws their feet up.
-const TUCK: f32 = 0.08;
 /// Changing seats is a blink: this long, and dark at this share of it, when
 /// the room is swapped. Nobody is carried through the room.
 const BLINK: f32 = 0.36;
@@ -180,6 +182,13 @@ pub struct Theater {
     strides: Option<bool>,
     /// They hold the stick down, to run.
     runs: bool,
+    /// What of the room's items they have on: `World::items`.
+    item: Option<usize>,
+    /// How those look, and of which room they are.
+    pub items: Vec<Arc<Mesh>>,
+    stocked: Option<World>,
+    /// How far the time that waves go by is ahead of the shell's own.
+    tides: Option<f32>,
     /// Where their hands point.
     points: [Option<Matrix>; 2],
     immersion: Tween,
@@ -196,6 +205,8 @@ pub struct Theater {
     lights: bool,
     house: Tween,
     glow: bool,
+    /// Something plays, in a lobby for its host, and the room keeps quiet.
+    plays: bool,
     spill: Tween,
     pub glowing: Option<Glow>,
     pub cinema: services::Cinema,
@@ -309,6 +320,10 @@ impl Default for Theater {
             push: [0.; 2],
             strides: None,
             runs: false,
+            item: None,
+            items: vec![],
+            stocked: None,
+            tides: None,
             points: [None; 2],
             immersion: Tween::at(1.),
             tab: Tab::Rooms,
@@ -322,6 +337,7 @@ impl Default for Theater {
             lights: false,
             house: Tween::default(),
             glow: true,
+            plays: false,
             spill: Tween::at(1.),
             glowing: None,
             cinema: Default::default(),
@@ -378,6 +394,7 @@ impl Theater {
                 .then(Pose(Pose(viewer).inverse()).times(1. / self.build.small)),
             blink,
             drained: self.fallen(now, 0., DRAIN),
+            tide: self.tide(now),
         })
     }
     /// The seat the room is seen from, and how dark it is in between two.
@@ -403,7 +420,33 @@ impl Theater {
             left: false,
             word: None,
         };
-        self.seat = [taken, before]
+        self.seat = [taken, before];
+        self.item = None
+    }
+    /// The time that waves go by. Tests have the shell's.
+    pub fn tide(&self, now: f32) -> f32 {
+        now + self.tides.unwrap_or(0.)
+    }
+    /// We, while we are up.
+    #[cfg(test)]
+    pub(super) fn walk(&self) -> Option<&Walk> {
+        self.seat[0].walk.as_ref()
+    }
+    pub(super) fn walks(&mut self) -> Option<&mut Walk> {
+        self.seat[0].walk.as_mut()
+    }
+    pub fn item(&self) -> Option<usize> {
+        self.item.filter(|_| self.active() && self.stood())
+    }
+    /// Have what can be taken along in the room to draw.
+    fn stock(&mut self, gpu: Option<&Arc<Gpu>>) {
+        let Some(gpu) = gpu.filter(|_| self.stocked != Some(self.room)) else {
+            return;
+        };
+        self.stocked = Some(self.room);
+        let items = self.room.items().iter();
+        // Without them one still floats.
+        self.items = items.filter_map(|i| self.room.item(gpu, i).ok()).collect()
     }
     /// How far whoever fell into the water has got with something that begins
     /// and takes this many seconds, from 0 to 1.
@@ -491,7 +534,7 @@ impl Theater {
         }
     }
     pub fn jumps(&self) -> bool {
-        self.seat[0].walk.is_some_and(|w| w.jumps())
+        self.seat[0].walk.is_some_and(|w| w.jumps() || w.floats())
     }
     /// In a room with the taskbar away, the buttons are for getting about.
     pub fn roams(&self) -> bool {
@@ -535,6 +578,13 @@ impl Theater {
         if walk::pushed(push) {
             self.rise(now, head, stands)
         }
+        if self.tides.is_none() && !cfg!(test) {
+            self.tides = Some(crate::environment::tide() - now)
+        }
+        let (tide, items) = (self.tide(now), self.room.items());
+        // Whose waist is lower sits higher out of the water.
+        let buoy =
+            (self.item.and_then(|i| items[i].floats)).map(|f| f + self.build.waist() - WAIST);
         let fast = if self.runs { walk::RUN } else { 1. };
         if shown
             && let Some(head) = head
@@ -552,6 +602,7 @@ impl Theater {
             let [x, _, z] = Pose(head).origin();
             let aside = [x - walk.at[0], z - walk.at[2]];
             let push = walk::push(push, head).map(|v| v * fast);
+            (walk.tide, walk.buoy) = (tide, buoy);
             walk.update(&plan.ground, push, aside, since);
             let at = [walk.at[0] + aside[0], walk.at[2] + aside[1]];
             *left |= plan.seats[*seat].away(at) > LEAVES;
@@ -567,8 +618,9 @@ impl Theater {
         if part != self.film[0] {
             self.film = [part, self.film(now).0];
             self.carried = Tween::at(1.);
-            // While a seat is changed the room is dark anyway.
-            if self.blink.value(now) == 1. {
+            // While a seat is changed the room is dark anyway, and in some the film
+            // is on wherever one goes.
+            if self.blink.value(now) == 1. && plan.parts[part].copies.is_empty() {
                 self.carried = Tween::default();
                 self.carried.set(now, 1., CARRY, Ease::InOut)
             }
@@ -623,6 +675,7 @@ impl Theater {
             glow: self.glow,
             curve: self.curve,
             size: self.size,
+            plays: self.plays,
         }
     }
     /// Whoever watches together sits in a room: the last they were in.
@@ -634,6 +687,7 @@ impl Theater {
     /// Have the room as the host has it.
     pub fn follow(&mut self, now: f32, to: crate::lobby::wire::Room, head: [f32; 3]) {
         let is = self.room();
+        self.plays = to.plays;
         let time = to.time.clamp(0., 2.);
         // One from before all lobbies were in a room may have none.
         let world = to.world.or(is.world).unwrap_or(self.room);
@@ -662,6 +716,11 @@ impl Theater {
     pub fn world_seat(&self, seat: usize) -> Option<Matrix> {
         (seat < self.room.plan().seats.len()).then(|| self.room.seat_frame(seat))
     }
+    /// Whether this of what the room has goes round the waist.
+    pub fn ring(&self, item: Option<usize>) -> bool {
+        item.and_then(|i| self.room.items().get(i))
+            .is_some_and(|i| i.floats.is_some())
+    }
     /// How whoever has this seat holds themselves with their head at `head`
     /// from its eyes, while there is a room.
     pub fn stance(&self, seat: usize, body: &crate::lobby::wire::Body) -> Option<Stance> {
@@ -673,13 +732,17 @@ impl Theater {
             let [x, _, z] = Pose(self.room.seat_frame(seat)).apply(Pose(head).origin());
             let under = plan.ground.under([x, z]).map(|floor| taken.eye[1] - floor);
             // Their feet come along, drawn up a little.
-            let up = walk::STANDS - TUCK - head[1][3];
-            let floor = match under {
-                Some(floor) if body.jumps => floor.min(up),
-                Some(floor) => floor,
-                None => up,
+            let over = |floor: f32| head[1][3] + floor - walk::STANDS;
+            let hung = |over: f32| {
+                let (air, up) = walk::hangs(over);
+                let floor = walk::STANDS + over - head[1][3] - up;
+                Stance::Standing { floor, air }
             };
-            Stance::Standing { floor }
+            match under {
+                Some(floor) if body.jumps && over(floor) > 0. => hung(over(floor)),
+                Some(floor) => Stance::on(floor),
+                None => hung(1.),
+            }
         }))
     }
     /// Where the head would be, from the eyes of their seat, of someone as tall
@@ -701,14 +764,7 @@ impl Theater {
         } else {
             Some(lobby::FLOOR)
         };
-        let air = walk::STANDS - TUCK;
-        let up = match floor {
-            Some(floor) if !self.jumps() || (y + floor) / small <= air => {
-                (y + floor) / small - floor
-            }
-            _ => y + air * (1. - small),
-        };
-        [x, up, z]
+        [x, walk::human(y, floor, small, self.jumps()), z]
     }
     pub fn house_lights(&self, now: f32) -> f32 {
         let left = LIGHTS_DOWN + (LIGHTS_UP - LIGHTS_DOWN) * self.house.value(now);
@@ -731,7 +787,8 @@ impl Theater {
                         (seated.left, seated.word) = (false, None)
                     }
                     self.film = [plan.seats[plan.home].part; 2];
-                    self.carried = Tween::at(1.)
+                    self.carried = Tween::at(1.);
+                    self.item = None
                 }
                 self.room = room;
                 self.immersion.toggle(now, true, CURVE_TIME, Ease::InOut)
@@ -744,6 +801,9 @@ impl Theater {
                     self.blink = Tween::default();
                     self.blink.set(now, 1., BLINK, Ease::InOut)
                 }
+            }
+            Btn::Item(item) if item < self.room.items().len() && self.stood() => {
+                self.item = (self.item != Some(item)).then_some(item)
             }
             Btn::Size(n) => {
                 self.size = (self.size + n).clamp(*SIZES.start(), *SIZES.end());
@@ -962,6 +1022,15 @@ pub fn sit_or_stand(r: &mut Registry) {
         Pose(Pose(head).within(room.frame)).origin()
     });
     let at = [at[0], at[2]];
+    // What lies there to be taken comes first.
+    let there = |item: &Item| {
+        item.piles
+            .iter()
+            .any(|&[x, z, r]| (at[0] - x).hypot(at[1] - z) < r + REACH)
+    };
+    if let Some(i) = t.room.items().iter().position(there) {
+        return click(r, Btn::Item(i));
+    }
     let (plan, lobby) = (t.room.plan(), &d.shell.lobby);
     let near = (plan.seats.iter().enumerate())
         .map(|(i, seat)| (i, seat.away(at), seat.middle().0))
@@ -1205,6 +1274,7 @@ pub fn update(r: &mut Registry, since: f32) {
     if std::mem::replace(&mut d.shell.theater.volume.told, loud) != loud {
         d.shell.send(Request::Volume(loud))
     }
+    d.shell.theater.stock(d.shell.gpu.as_ref());
     let t = &mut d.shell.theater;
     if t.asking.target() == 0. && t.asking.value(d.now) == 0. {
         t.prompt = None
@@ -1233,6 +1303,33 @@ pub fn update(r: &mut Registry, since: f32) {
             }
         }
     }
+}
+/// Have the room heard by itself while nothing plays, wherever that is. In a
+/// lobby it keeps quiet for all of them at once.
+pub fn ambience(d: &mut Desktop) {
+    let s = &mut d.shell;
+    if !s.lobby.guest() {
+        // A game says only by its sound that it runs, and a film without any only
+        // by its player.
+        s.theater.plays = s.heard || s.now.players.iter().any(|p| p.playing)
+    }
+    let t = &s.theater;
+    let there = t.active() && t.immersion.target() > 0.;
+    let place = acoustics::named(t.room, t.part(d.now)).filter(|_| there);
+    let sound = place.and_then(acoustics::of);
+    let bed = crate::ambience::Bed {
+        name: sound.and_then(|s| s.ambience),
+        // Whoever has it quiet wants it quiet.
+        loud: if t.plays {
+            0.
+        } else {
+            f32::from(t.volume.percent()) / 100.
+        },
+    };
+    if let Some(ambience) = &mut s.ambience {
+        ambience.tell(bed)
+    }
+    super::splash::sound(d)
 }
 /// How the screen hangs.
 struct Hang {
@@ -1521,34 +1618,89 @@ fn chairs(r: &Registry, out: &mut Vec<Spec>) {
             continue;
         }
         found = Some(i);
-        // It stands over the cushion, toward whoever looks.
+        // It stands over the cushion.
         let ([x, z], [wide, _]) = seats[i].middle();
-        let up = Pose(frame).axis(1);
-        let at = Pose(frame).apply([x, seats[i].eye[1] - seats[i].rest.cushion + OVER, z]);
-        let to: [f32; 3] = std::array::from_fn(|i| viewer[i] - at[i]);
-        let away = crate::geom::dot(to, to).sqrt();
-        let near = (wide * Pose(frame).scale() / 2.).min(away / 2.) / away;
-        let at = Pose::aimed(std::array::from_fn(|i| at[i] + to[i] * near), 0., 0.);
-        let pose = Pose(at).facing(viewer, up);
-        let [w, h] = SIT;
-        let mut c = Canvas::new(w, h);
-        c.fill([0., 0., w, h], h / 2., GLASS);
-        c.glyph(Glyph::Seat, [14., 0., 20., h], 20., Ink::Bright);
-        c.line([42., 0., w - 50., h], "Sit", 15., Ink::Bright);
-        // Only this is pressed, and not all of the chair.
-        c.hit([0., 0., w, h], h / 2., Btn::Seat(i));
-        let mut pill = c.finish(&format!("chair.{i}"), pose, 1.);
-        pill.scale = tags::size(away);
-        pill.solid = false;
-        pill.order = ZOrder::Raised;
-        out.push(pill)
+        let at = [x, seats[i].eye[1] - seats[i].rest.cushion + OVER, z];
+        let place = (frame, viewer, at, wide);
+        out.push(pill(
+            place,
+            SIT,
+            (Glyph::Seat, "Sit"),
+            format!("chair.{i}"),
+            Btn::Seat(i),
+        ))
     }
+    if t.stood() {
+        piles(r, frame, viewer, out)
+    }
+}
+/// The same over what lies there to be taken along, or to be put back to.
+fn piles(r: &Registry, frame: Matrix, viewer: [f32; 3], out: &mut Vec<Spec>) {
+    let d = &r.desktop;
+    let t = &d.shell.theater;
+    let ground = &t.room.plan().ground;
+    for (i, item) in t.room.items().iter().enumerate() {
+        let over = t.points.into_iter().flatten().find_map(|ray| {
+            let within = Pose(ray).within(frame);
+            let all = item.piles.iter().filter_map(|&[x, z, r]| {
+                let floor = ground.floor([x + r + 0.1, z]);
+                let sides = [[x - r, x + r], [floor, floor + item.high], [z - r, z + r]];
+                Some(([x, z, r], through(sides, within)?))
+            });
+            let near = all.min_by(|a, b| a.1.total_cmp(&b.1))?;
+            let beside = (r.windows.iter())
+                .filter(|(id, _)| t.is_mini(**id) && r.reachable(**id))
+                .any(|(_, w)| w.placement().hit(ray).is_some());
+            (near.1 < FARTHEST && !beside && touch(out, ray).is_none()).then_some(near.0)
+        });
+        let Some([x, z, r]) = over else { continue };
+        let (glyph, says) = if t.item == Some(i) {
+            (Glyph::Close, &item.leave)
+        } else {
+            (Glyph::Plus, &item.take)
+        };
+        let at = [x, ground.floor([x + r + 0.1, z]) + item.high * 0.6, z];
+        let place = (frame, viewer, at, 2. * r);
+        out.push(pill(
+            place,
+            TAKE,
+            (glyph, says),
+            format!("item.{i}"),
+            Btn::Item(i),
+        ))
+    }
+}
+/// A pill over something in the room that is so wide, toward whoever looks.
+fn pill(
+    (frame, viewer, at, wide): (Matrix, [f32; 3], [f32; 3], f32),
+    [w, h]: [f32; 2],
+    (glyph, says): (Glyph, &str),
+    key: String,
+    b: Btn,
+) -> Spec {
+    let up = Pose(frame).axis(1);
+    let at = Pose(frame).apply(at);
+    let to: [f32; 3] = std::array::from_fn(|i| viewer[i] - at[i]);
+    let away = crate::geom::dot(to, to).sqrt();
+    let near = (wide * Pose(frame).scale() / 2.).min(away / 2.) / away;
+    let at = Pose::aimed(std::array::from_fn(|i| at[i] + to[i] * near), 0., 0.);
+    let pose = Pose(at).facing(viewer, up);
+    let mut c = Canvas::new(w, h);
+    c.fill([0., 0., w, h], h / 2., GLASS);
+    c.glyph(glyph, [14., 0., 20., h], 20., Ink::Bright);
+    c.line([42., 0., w - 50., h], says, 15., Ink::Bright);
+    // Only this is pressed, and not all of what it is over.
+    c.hit([0., 0., w, h], h / 2., b);
+    let mut pill = c.finish(&key, pose, 1.);
+    pill.scale = tags::size(away);
+    pill.solid = false;
+    pill.order = ZOrder::Raised;
+    pill
 }
 /// The first chair that a ray in the room meets below its shoulders, from
 /// outside of it, and how far along it is. It goes through the one it is
 /// pointed from.
 fn met(seats: &[Seat], own: Option<usize>, ray: Matrix) -> Option<(usize, f32)> {
-    let (from, back) = (Pose(ray).origin(), Pose(ray).axis(2));
     let along = |seat: &Seat| {
         let (middle, size) = seat.middle();
         let floor = seat.eye[1] - seat.rest.feet;
@@ -1558,18 +1710,23 @@ fn met(seats: &[Seat], own: Option<usize>, ray: Matrix) -> Option<(usize, f32)> 
             [floor, seat.eye[1] - 0.25],
             reach(middle[1], size[1]),
         ];
-        let (mut enter, mut leave) = (0f32, f32::INFINITY);
-        for (i, side) in sides.into_iter().enumerate() {
-            let to = side.map(|v| (v - from[i]) / -back[i]);
-            enter = enter.max(to[0].min(to[1]));
-            leave = leave.min(to[0].max(to[1]))
-        }
-        (enter > 0. && enter < leave).then_some(enter)
+        through(sides, ray)
     };
     let others = (seats.iter().enumerate()).filter(|(i, _)| Some(*i) != own);
     others
         .filter_map(|(i, seat)| Some((i, along(seat)?)))
         .min_by(|a, b| a.1.total_cmp(&b.1))
+}
+/// How far along a ray a box between these is, if it is met from outside.
+fn through(sides: [[f32; 2]; 3], ray: Matrix) -> Option<f32> {
+    let (from, back) = (Pose(ray).origin(), Pose(ray).axis(2));
+    let (mut enter, mut leave) = (0f32, f32::INFINITY);
+    for (i, side) in sides.into_iter().enumerate() {
+        let to = side.map(|v| (v - from[i]) / -back[i]);
+        enter = enter.max(to[0].min(to[1]));
+        leave = leave.min(to[0].max(to[1]))
+    }
+    (enter > 0. && enter < leave).then_some(enter)
 }
 /// Where the lobby's card begins, where our own does, and all of it.
 const LOBBY: f32 = PICKER + GAP;
@@ -1857,6 +2014,35 @@ fn ticket(c: &mut Canvas, t: &Theater, m: &lobby::State) {
 mod tests {
     use super::*;
     #[test]
+    fn a_room_keeps_quiet_while_anything_plays() {
+        use crate::ui::shell::services::Player;
+        let mut r = Registry::default();
+        let plays = |r: &mut Registry| {
+            ambience(&mut r.desktop);
+            r.desktop.shell.theater.room().plays
+        };
+        assert!(!plays(&mut r));
+        r.desktop.shell.heard = true;
+        assert!(plays(&mut r));
+        r.desktop.shell.heard = false;
+        r.desktop.shell.now.players = vec![Player {
+            playing: true,
+            ..Default::default()
+        }];
+        assert!(plays(&mut r));
+        r.desktop.shell.now.players[0].playing = false;
+        assert!(!plays(&mut r));
+        // A host from before this does not say, and may well play something.
+        let t = &r.desktop.shell.theater;
+        let mut told = serde_json::to_value(t.room()).unwrap();
+        told.as_object_mut().unwrap().remove("plays");
+        let old: crate::lobby::wire::Room = serde_json::from_value(told).unwrap();
+        assert!(old.plays);
+        let t = &mut r.desktop.shell.theater;
+        t.follow(0., old, [0.; 3]);
+        assert!(t.room().plays)
+    }
+    #[test]
     fn face_me_keeps_the_picture_and_pointer_in_the_resting_view() {
         use crate::geom::Placement;
         let mut t = Theater::default();
@@ -2058,7 +2244,7 @@ mod tests {
                 stands: true,
                 ..Default::default()
             };
-            let Some(Stance::Standing { floor }) = t.stance(home, &body) else {
+            let Some(Stance::Standing { floor, .. }) = t.stance(home, &body) else {
                 panic!("they sit")
             };
             let below = plan.seats[home].eye[1] - plan.ground.floor([x, z]);
@@ -2102,6 +2288,7 @@ mod tests {
                         curls: body.curls,
                         holds: false,
                         stance: t.stance(home, &body).unwrap(),
+                        ring: false,
                         mouth: [0.; 3],
                         expression: None,
                     };
@@ -2140,6 +2327,55 @@ mod tests {
                 }
             }
         }
+    }
+    #[test]
+    fn what_lies_there_is_taken_along_and_stays_in_its_room() {
+        let mut r = Registry::default();
+        r.desktop.shell.head = Some(Pose::aimed([0.; 3], 0., 0.));
+        let t = &mut r.desktop.shell.theater;
+        t.begin(0., 1);
+        t.click(0., Btn::Scene(Scene::Room(World::WavePool)), [0.; 3]);
+        // Whoever sits takes nothing.
+        t.click(4., Btn::Item(0), [0.; 3]);
+        assert_eq!(t.item, None);
+        r.desktop.now = 5.;
+        sit_or_stand(&mut r);
+        let step = |r: &mut Registry, seconds: usize| {
+            for _ in 0..seconds * 90 {
+                r.desktop.now += 1. / 90.;
+                update(r, 1. / 90.)
+            }
+        };
+        step(&mut r, 1);
+        // Beside the pile, Y takes one of it, and puts it back.
+        let [x, z, wide] = World::WavePool.items()[0].piles[0];
+        let walk = |r: &mut Registry, x: f32, z: f32| {
+            let floor = World::WavePool.plan().ground.floor([x, z]);
+            let walk = r.desktop.shell.theater.seat[0].walk.as_mut().unwrap();
+            walk.at = [x, floor + walk::STANDS, z]
+        };
+        walk(&mut r, x - wide - 0.4, z);
+        for has in [Some(0), None, Some(0)] {
+            sit_or_stand(&mut r);
+            assert_eq!(r.desktop.shell.theater.item(), has)
+        }
+        // They float where they could stand, and others see their legs hang.
+        walk(&mut r, 0., -7.);
+        step(&mut r, 2);
+        let d = &r.desktop;
+        assert!(d.shell.theater.jumps());
+        let eyes = d.shell.theater.seat[0].walk.unwrap().at;
+        let sea = World::WavePool
+            .plan()
+            .ground
+            .sea([eyes[0], eyes[2]], d.shell.theater.tide(d.now));
+        let over = eyes[1] - sea.unwrap().height;
+        // The ring is round their waist, wherever that is, and lies on the water.
+        let ring = over - d.shell.theater.build.waist();
+        assert!((-0.19..0.16).contains(&ring), "{over}");
+        let t = &mut r.desktop.shell.theater;
+        t.click(9., Btn::Scene(Scene::Room(World::Cinema)), [0.; 3]);
+        assert_eq!(t.item, None)
     }
     #[test]
     fn y_sits_and_stands_and_a_jumps_until_the_taskbar_is_there() {
@@ -2266,7 +2502,7 @@ mod tests {
                             jumps: true,
                             ..Default::default()
                         };
-                        let Some(Stance::Standing { floor }) = t.stance(home, &body) else {
+                        let Some(Stance::Standing { floor, .. }) = t.stance(home, &body) else {
                             panic!("they sit")
                         };
                         let feet = plan.seats[home].eye[1] - floor;

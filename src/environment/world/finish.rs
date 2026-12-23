@@ -5,7 +5,7 @@ use super::*;
 /// Meters from the seats beyond which there is only the city.
 pub(super) const FAR: f32 = 45.;
 /// The pictures in rooms/materials, which scripts/materials.py makes.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Deserialize)]
 #[repr(u8)]
 pub(super) enum Layer {
     Velvet,
@@ -23,9 +23,25 @@ pub(super) enum Layer {
     Marble,
     Metal,
     Leaf,
+    /// What is printed for one world alone: print-N.jpg in its folder of rooms/,
+    /// which scripts/prints.py makes. `file::PRINTS` and on.
+    Print0 = file::PRINTS,
+    Print1,
+    Print2,
+    Print3,
+    Print4,
+    Print5,
+    Print6,
+    Print7,
+    Print8,
+    Print9,
+    Print10,
+    Print11,
+    Print12,
+    Print13,
 }
 /// How room.frag draws a surface.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Deserialize)]
 #[repr(u8)]
 pub(super) enum Kind {
     /// Lit, with its picture and its relief.
@@ -47,6 +63,9 @@ pub(super) enum Kind {
     Lens,
     /// Solid, but nothing shows in it.
     Dull,
+    /// Under a pool's waves, or where those run up. Its picture has to lie along the
+    /// world: `Grain::Floor` or `Grain::Wall`.
+    Sunk,
 }
 /// One surface.
 #[derive(Clone, Copy, Debug)]
@@ -64,8 +83,14 @@ pub(super) struct Finish {
     pub sheen: f32,
     /// Whether the picture lies across the way the surface is longest.
     pub grain: Grain,
+    /// The left, top, right and lower edge of a print, as shares of its picture.
+    pub cut: Option<[f32; 4]>,
+    /// How many times as much a lamp sheds as one does.
+    pub sheds: f32,
+    /// How stained it is, which is in the picture of its light.
+    pub wear: f32,
 }
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Deserialize)]
 pub(super) enum Grain {
     /// Along the longer side, from somewhere else in the picture each time.
     Long,
@@ -87,9 +112,17 @@ pub(super) struct Lie {
     pub rows: usize,
 }
 impl Finish {
-    pub fn of(world: World, m: u8, lie: &Lie) -> Self {
+    pub fn of(world: World, m: u16, lie: &Lie) -> Self {
         use Layer::*;
-        let is = |other: Material| m == other as u8;
+        if let (Some(own), Some(file)) = (m.checked_sub(file::OWN), world.file()) {
+            return Self::stated(
+                file.materials
+                    .values()
+                    .nth(own as usize)
+                    .expect("of the file"),
+            );
+        }
+        let is = |other: Material| m == other as u16;
         let Lie { min, max, .. } = *lie;
         let mid: Point = std::array::from_fn(|a| (min[a] + max[a]) / 2.);
         let size: Point = std::array::from_fn(|a| max[a] - min[a]);
@@ -103,6 +136,9 @@ impl Finish {
             rough: 1.,
             sheen: 0.,
             grain: Grain::Long,
+            cut: None,
+            sheds: 1.,
+            wear: 0.,
         };
         let dull = |layer, tile, tint| Self {
             kind: Kind::Dull,
@@ -268,6 +304,35 @@ impl Finish {
             _ => unreachable!("Stillwater has its own"),
         }
     }
+    /// As a world that is a file says it.
+    fn stated(stuff: &file::Stuff) -> Self {
+        fn named<T: serde::de::DeserializeOwned>(name: &str) -> T {
+            serde_json::from_value(name.into()).unwrap_or_else(|e| panic!("{name}: {e}"))
+        }
+        let kind = named(&stuff.kind);
+        Self {
+            kind,
+            layer: named(&stuff.layer),
+            tile: stuff.tile,
+            tint: stuff.tint,
+            metal: stuff.metal,
+            rough: stuff.rough,
+            // How large its picture is, for what water does to it: `dive` in
+            // surface.glsl.
+            sheen: match kind {
+                Kind::Sunk => 0.5 / stuff.tile,
+                _ => stuff.sheen,
+            },
+            grain: named(&stuff.grain),
+            cut: stuff.cut,
+            sheds: stuff.sheds,
+            wear: stuff.wear,
+        }
+    }
+    /// Whether its picture is so large that all of the surface is one spot of it.
+    pub fn plain(&self) -> bool {
+        self.tile > 1e3
+    }
     /// What a lamp sheds, for the bake.
     pub fn shed(&self, world: World) -> [f32; 3] {
         let much = match self.kind {
@@ -276,6 +341,6 @@ impl Finish {
             Kind::Guide => 40.,
             _ => 0.,
         };
-        self.tint.map(|c| c * much)
+        self.tint.map(|c| c * much * self.sheds)
     }
 }

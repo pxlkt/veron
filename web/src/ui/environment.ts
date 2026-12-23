@@ -1,6 +1,6 @@
 //! src/environment.rs, and what the interface knows of src/environment/world.rs.
 //! `bun run sync` has the rooms' plans and screens.
-import type { Environment, Sky, World } from "../contract.ts";
+import type { Environment, Placement, Room, Sky, World } from "../contract.ts";
 import { environments } from "../../generated/ui/index.json";
 import worlds from "../../generated/worlds.json";
 import type { Rest } from "../avatar/figure.ts";
@@ -32,6 +32,8 @@ export interface Part {
   /** What it is called on the plan, and where that is written. */
   label: [string, Pair] | null;
   screen: Screen;
+  /** The other screens in the room that have the film on as well. */
+  copies: Screen[];
   /** What stands under the screen. */
   stage: Pair[];
   /** The ends of the screen. One that is far away is drawn nearer. */
@@ -62,10 +64,28 @@ export interface Screen {
   /** Yaw, pitch and roll. */
   angles: Point;
 }
+/** `Item` in src/environment/world/file.rs: something to take along, which is
+ *  worn round the waist. */
+export interface Item {
+  name: string;
+  /** What the button says to take it, and to put it back. */
+  take: string;
+  leave: string;
+  /** The middle of each pile of them and how wide it is to either side, and how
+   *  high they are. */
+  piles: Point[];
+  high: number;
+  /** How far above the water the eyes of whoever wears it stay. */
+  floats: number | null;
+}
 interface Model {
   name: string;
   hasDaylight: boolean;
   plan: Plan;
+  items: Item[];
+  /** What a world that is a file has in place of code of its own. */
+  own?: { tiles: number; sounds: string[] };
+  ambience: (string | null)[];
 }
 const MODELS = worlds as unknown as Record<World, Model>;
 export const WORLDS = Object.keys(worlds) as World[];
@@ -73,6 +93,11 @@ export function nameOf(of: World | Environment): string {
   return of in MODELS ? MODELS[of as World].name : environments.find((v) => v.key === of)!.name;
 }
 export const plan = (w: World): Plan => MODELS[w].plan;
+export const itemsOf = (w: World): Item[] => MODELS[w].items;
+/** What its parts sound like, if a file says so. */
+export const soundsOf = (w: World): string[] | null => MODELS[w].own?.sounds ?? null;
+/** What each part of it is heard to do by itself, of assets/ambience. */
+export const ambienceOf = (w: World): (string | null)[] => MODELS[w].ambience;
 /** Whether the time of day can be seen from it. */
 export const hasDaylight = (w: World): boolean => MODELS[w].hasDaylight;
 /** One in a part stays in it this far past where it ends, so that nobody is in
@@ -110,6 +135,23 @@ export function drawn({ parts }: Plan, at: Pair): Pair {
 export function screenPose({ center, angles: [yaw, pitch, roll] }: Screen): Matrix {
   const pose = Pose(aimed(center, yaw, pitch));
   return pose.about(center, pose.axis(2), roll);
+}
+/** Where else in the room what is at `place` on its screen is seen: `Room::copies`
+ *  in Rust. */
+export function copies({ world, part, frame, amount }: Room, place: Placement): Placement[] {
+  const { screen, copies } = plan(world).parts[part]!;
+  // They are of the room, and none are there before it is.
+  if (amount <= 0.5 || !copies.length) return [];
+  const on = Pose(Pose(place.pose).within(Pose(frame).then(screenPose(screen))));
+  return copies.map((to) => {
+    const k = Math.min(to.half[0] / screen.half[0], to.half[1] / screen.half[1]);
+    const there = on.squared().map((r) => [r[0], r[1], r[2], r[3] * k]) as Matrix;
+    return {
+      pose: Pose(Pose(Pose(frame).then(screenPose(to))).then(there)).squared(),
+      size: [place.size[0] * k, place.size[1] * k],
+      curve: place.curve,
+    };
+  });
 }
 /** The viewer in this seat, level and facing the way it does. */
 export function seatFrame(w: World, seat: number): Matrix {

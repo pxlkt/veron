@@ -37,8 +37,11 @@ import {
 } from "./math.ts";
 import { HallRenderer } from "./hall.ts";
 import { LakeRenderer } from "./lake.ts";
+import { ItemRenderer } from "./items.ts";
 import { Materials } from "./materials.ts";
+import { copies } from "../ui/environment.ts";
 import { SurfaceManager } from "./surfaces.ts";
+import { WORLDS } from "./worlds.ts";
 import { type XrEyeView, XrSessionManager } from "./xr.ts";
 
 export interface StereoEyeSpec {
@@ -65,6 +68,9 @@ export interface VeronRenderer extends Renderer {
   /** Reads RGBA8 pixels of the last `renderView` call (top-to-bottom row order). */
   readPixels(out?: Uint8Array): Uint8Array;
   setStaticCanvasMode(staticMode: boolean): void;
+  /** Draws the rooms as for a small GPU, or not, whatever the time between frames
+   *  says. */
+  setSmallGpu(small: boolean): void;
 }
 
 interface EyeUniforms {
@@ -190,6 +196,7 @@ export function createRenderer(canvas: HTMLCanvasElement): VeronRenderer {
 
   const materials = new Materials(gl);
   const halls = new HallRenderer(gl, emptyVao, reversedZ, materials);
+  const items = new ItemRenderer(gl, reversedZ);
   const lake = new LakeRenderer(gl, emptyVao, reversedZ, materials);
   const backdrop = new BackdropPipeline(gl, emptyVao, caps);
   const surfaces = new SurfaceManager(gl, emptyVao);
@@ -349,6 +356,8 @@ export function createRenderer(canvas: HTMLCanvasElement): VeronRenderer {
       gl.depthRange(0.0, 0.75);
     }
 
+    // It is on in other places of some rooms too, none of which is a layer.
+    const others = screenInRoom && hasDrawScreen ? copies(room!, screen!.place) : [];
     // 0. Early opaque film screen (writes depth first; nearer chairs/railings still win depth!).
     if (screenEarlyOpaque) {
       gl.enable(gl.DEPTH_TEST);
@@ -356,7 +365,8 @@ export function createRenderer(canvas: HTMLCanvasElement): VeronRenderer {
       gl.disable(gl.CULL_FACE);
       gl.useProgram(sheetProg);
       gl.bindVertexArray(emptyVao);
-      drawSheet(viewPose, fov, screen!.place, 1, 0, 0, backdrop.screenTex, true);
+      for (const place of [screen!.place, ...others])
+        drawSheet(viewPose, fov, place, 1, 0, 0, backdrop.screenTex, true);
       gl.bindVertexArray(null);
     }
 
@@ -420,6 +430,7 @@ export function createRenderer(canvas: HTMLCanvasElement): VeronRenderer {
       } else {
         drawSheet(viewPose, fov, screen!.place, screen!.alpha, 0, 0, backdrop.screenTex, true);
       }
+      for (const place of others) drawSheet(viewPose, fov, place, screen!.alpha, 0, 0, backdrop.screenTex, true);
       gl.bindVertexArray(null);
     }
 
@@ -427,7 +438,9 @@ export function createRenderer(canvas: HTMLCanvasElement): VeronRenderer {
     const { people = [], own, controllers } = frame;
     const everyone = own ? [...people, own] : people;
     if (everyone.length) figures.draw(everyone, viewPose, fov, sky.shade);
+    if (frame.worn?.length) items.draw(frame.worn, viewPose, fov, sky.shade);
     if (hasRoom && room.world === "Lake") lake.drawFire(sky, room, viewPose, fov);
+    if (hasRoom) halls.drawWater(sky, room, viewPose, fov, backdrop.filmRt.texture);
 
     // 5. Desktop layer over the room: zero 2nd depth clear via depthRange [0.5, 1.0]!
     const hasDesktop =
@@ -650,9 +663,11 @@ export function createRenderer(canvas: HTMLCanvasElement): VeronRenderer {
       drainTarget = null;
     }
     if (room?.world === "Lake" && !lake.asked) lake.prepare().catch(console.error);
+    if (room && WORLDS[room.world].items.length && !items.asked) items.prepare().catch(console.error);
     if (room) {
       if (!halls.asked(room.world)) halls.prepare(room.world).catch(console.error);
       halls.update(frame.sky, nowMs, forceBackdrop);
+      halls.stir(room.world, frame.splash ?? null);
     }
     const { people = [], own, controllers, mirror, finder } = frame;
     // The camera sees the others too, and us whole.
@@ -683,7 +698,8 @@ export function createRenderer(canvas: HTMLCanvasElement): VeronRenderer {
   function drawFilmed(frame: Frame, { view, people, shade }: Finder, target: EyeTarget): void {
     const { width, height, msaaFbo, resolveFbo } = target;
     const sky = { ...frame.sky, shade };
-    const filmed: Frame = { sky, screen: frame.screen, surfaces: [], beams: [], people };
+    const { screen, worn, splash } = frame;
+    const filmed: Frame = { sky, screen, surfaces: [], beams: [], people, worn, splash };
     if (drainedBy(filmed) > 0) {
       drawDrained(filmed, view.pose, view.fov, resolveFbo, [0, 0, width, height], false);
       return;
@@ -885,7 +901,11 @@ export function createRenderer(canvas: HTMLCanvasElement): VeronRenderer {
     gl,
     caps,
     async prepare(world: World): Promise<void> {
-      await Promise.all([halls.prepare(world), world === "Lake" && lake.prepare()]);
+      await Promise.all([
+        halls.prepare(world),
+        world === "Lake" && lake.prepare(),
+        WORLDS[world].items.length > 0 && items.prepare(),
+      ]);
     },
     render(frame: Frame, viewer: Matrix): void {
       if (xr.session) {
@@ -925,10 +945,14 @@ export function createRenderer(canvas: HTMLCanvasElement): VeronRenderer {
     setStaticCanvasMode(staticMode: boolean): void {
       backdrop.setStaticCanvasMode(staticMode);
     },
+    setSmallGpu(small: boolean): void {
+      halls.settle(small);
+    },
     dispose(): void {
       xr.dispose();
       halls.dispose();
       lake.dispose();
+      items.dispose();
       materials.dispose();
       backdrop.dispose();
       surfaces.dispose();

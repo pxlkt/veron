@@ -114,6 +114,7 @@ pub(super) fn plan() -> Plan {
         parts: vec![Part {
             label: None,
             screen: SCREEN,
+            copies: vec![],
             stage: vec![[-half, back], [half, back], [half, lip], [-half, lip]],
             across: SCREEN.across(),
             area: ALL,
@@ -135,13 +136,12 @@ fn ground() -> Ground {
         [[wall, -9.], [9., 9.]],
         [[-9., REAR - 0.4], [9., 9.]],
     ];
-    let mut floors = vec![Floor::new([[-9., -9.], [9., 9.]], -2.4)];
+    let mut floors = vec![Floor::new([[-9., -9.], [9., 9.]], -2.4).of(Tread::Carpet)];
     for r in 0..ROWS {
         let [z, floor] = row(r);
-        floors.push(Floor::new(
-            [[-9., z + TREAD[0] - TREAD[1] / 2.], [9., 9.]],
-            floor,
-        ));
+        floors.push(
+            Floor::new([[-9., z + TREAD[0] - TREAD[1] / 2.], [9., 9.]], floor).of(Tread::Carpet),
+        );
         // The legs of whoever goes past a chair go a little under it.
         for [from, to] in [[0, 2], [3, 8], [9, 11]] {
             let arm = ARM[0] + ARM[1] / 2.;
@@ -155,6 +155,7 @@ fn ground() -> Ground {
         floors,
         walls,
         water: None,
+        pool: None,
     }
 }
 /// A chair from above: arms at its sides and a rounded shell behind.

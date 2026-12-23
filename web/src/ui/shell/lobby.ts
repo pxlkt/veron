@@ -1,15 +1,17 @@
 //! src/ui/shell/lobby.rs, of which a browser has the guest's side: the way
 //! into a lobby, and once they are in one who is there. Everyone else has a
 //! page, with how loud they are to us.
-import { type Curls, gesture } from "../../avatar/figure.ts";
+import { type Build, type Curls, gesture, waistOf } from "../../avatar/figure.ts";
 import { type Matrix, type Pair, type Point, Pose, clamp } from "../geom.ts";
 import type { Glyph } from "../glyph.ts";
 import type { Desktop, Spec } from "../mod.ts";
 import { BUTTON_RADIUS, Canvas, GLASS, HI, type Ink, type Rect, WHITE } from "./canvas.ts";
 import type { World } from "../environment.ts";
-import { plan, seatFrame } from "../environment.ts";
-import type { Person } from "../../contract.ts";
+import { itemsOf, plan, seatFrame } from "../environment.ts";
+import { worn as wornAt } from "../walk.ts";
+import type { Person, Prop } from "../../contract.ts";
 import type { Avatar, Fetch, Look } from "../../avatar/mod.ts";
+import type { Swimmer } from "./splash.ts";
 import type * as dressing from "./dressing.ts";
 import * as camera from "./camera.ts";
 import * as tags from "./tags.ts";
@@ -70,6 +72,8 @@ export interface Member {
   muted: boolean;
   /** Their avatar and what they have on. */
   look: Look;
+  /** What of the room they have on, by its place among its items. */
+  item?: number | null;
 }
 /** What someone has said since they last paused. */
 export interface Caption {
@@ -134,8 +138,9 @@ export class State {
       const person = before.find((p) => p.id === id) ?? new tags.Person(id, body);
       person.call(name, muted);
       if (shell.sees && this.fetch) person.wear(look, this.fetch);
-      const stance = shell.theater.stance(seat, body) ?? { Standing: { floor: FLOOR } };
-      person.update(now, since, body, stance, this.levels.get(id) ?? null);
+      const stance = shell.theater.stance(seat, body) ?? { Standing: { floor: FLOOR, air: 0 } };
+      const ring = shell.theater.ring(this.members.find((p) => p.id === id)?.item ?? null);
+      person.update(now, since, body, stance, ring, this.levels.get(id) ?? null);
       return [person];
     });
     for (const { id, text } of this.said.splice(0)) this.people.find((p) => p.id === id)?.say(now, text);
@@ -342,6 +347,45 @@ export function cameras(d: Desktop): [tags.Person, Matrix][] {
   return others(d).flatMap(([p, at]): [tags.Person, Matrix][] =>
     p.body.camera ? [[p, Pose(Pose(at).then(p.body.camera)).squared()]] : [],
   );
+}
+/** Everyone else who stands, in the frame of the room. */
+export function swimmers(d: Desktop, frame: Matrix): Swimmer[] {
+  const { theater: t, lobby } = d.shell;
+  return others(d).flatMap(([p, at]) => {
+    const [head, eyes] = [p.body.head, p.eyes()];
+    if (!p.body.stands || !head || !eyes) return [];
+    const within = (m: Matrix) => Pose(Pose(Pose(at).then(m)).within(frame)).origin();
+    const [from, to] = [within(head), within(eyes)];
+    const build = p.dressing.figure()?.build() ?? { small: 1, sits: null };
+    const { small } = build;
+    const item = lobby.members.find((m) => m.id === p.id)?.item ?? null;
+    // Their hands are as far from their eyes as they are large.
+    const hand = (m: Matrix) => within(m).map((v, i) => to[i]! + (v - from[i]!) * small) as Point;
+    const ring = t.ring(item) ? waistOf(build) * small : null;
+    return [{ id: 1 + p.id, eyes: to, small, ring, hands: p.body.hands.map((h) => h && hand(h)) }];
+  });
+}
+/** What of the room everyone has on, where it is. The first is our own, if we have
+ *  any. */
+export function worn(d: Desktop): Prop[] {
+  const { theater: t, lobby, head } = d.shell;
+  const at = place(d);
+  if (!at) return [];
+  const [world, frame] = at;
+  const { ground } = plan(world);
+  const lies = (item: number | null | undefined, eyes: Matrix, build: Build): Prop[] => {
+    if (item == null || item >= itemsOf(world).length) return [];
+    const there = Pose(Pose(eyes).within(frame)).origin();
+    const ring = Pose(wornAt(ground, there, waistOf(build) * build.small, t.tide(d.now))).sized(build.small);
+    return [{ world, item, pose: Pose(frame).then(ring) }];
+  };
+  const own = head ? lies(t.item(), head, t.build) : [];
+  const theirs = others(d).flatMap(([p, at]) => {
+    const eyes = p.eyes();
+    const build = p.dressing.figure()?.build() ?? { small: 1, sits: null };
+    return eyes ? lies(lobby.members.find((m) => m.id === p.id)?.item, Pose(at).then(eyes), build) : [];
+  });
+  return [...own, ...theirs];
 }
 /** All of them, where they are. */
 export function people(d: Desktop): Person[] {

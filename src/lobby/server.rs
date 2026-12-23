@@ -401,6 +401,7 @@ async fn attend(socket: &mut WebSocket, hall: &Hall, id: u16) -> Option<()> {
                         match serde_json::from_str(&text) {
                             Ok(FromGuest::Seat(seat)) => hall.sit(id, seat),
                             Ok(FromGuest::Muted(muted)) => hall.mute(id, muted),
+                            Ok(FromGuest::Item(item)) => hall.hold(id, item),
                             Ok(FromGuest::Look(look)) => hall.dress(id, look),
                             Ok(FromGuest::Seen(stamp)) => flow.seen = flow.sent.min(stamp),
                             Ok(FromGuest::Lost) => flow.follows = false,

@@ -48,9 +48,9 @@ test("a walk goes as it does on the desktop", () => {
   const figure = new Figure(rig, 1);
   for (const [n, [head, sits]] of (walk.heads as [Point, boolean][]).entries()) {
     const [x, z, yaw] = head;
-    const stance: Stance = sits ? { Seated: walk.seat } : { Standing: { floor: walk.floor } };
+    const stance: Stance = sits ? { Seated: walk.seat } : { Standing: { floor: walk.floor, air: 0 } };
     const now = { head: aimed([x, 0, z], yaw, 0), stance, mouth: [0, 0, 0] as Point, expression: null };
-    figure.step({ ...now, hands: [null, null], curls: [RELAXED, RELAXED], holds: false }, 1 / 72);
+    figure.step({ ...now, hands: [null, null], curls: [RELAXED, RELAXED], holds: false, ring: false }, 1 / 72);
     if (n % walk.every !== walk.every - 1) continue;
     const there = walk.frames[(n + 1) / walk.every - 1] as Point[];
     for (const [bone, at] of figure.posed.at.entries())

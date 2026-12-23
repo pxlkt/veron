@@ -303,9 +303,9 @@ function dress(d: Desktop, since: number): void {
   }
   const { theater } = shell;
   const all = { head, hands, curls, holds, ...body };
-  const stance = theater.stance(theater.seat[0].seat, all) ?? { Standing: { floor: lobby.FLOOR } };
+  const stance = theater.stance(theater.seat[0].seat, all) ?? { Standing: { floor: lobby.FLOOR, air: 0 } };
   const { expression } = closet;
-  own.step({ head, hands, curls, holds, stance, mouth: [0, 0, 0], expression }, since);
+  own.step({ head, hands, curls, holds, stance, ring: theater.ring(theater.item()), mouth: [0, 0, 0], expression }, since);
 }
 /** Everyone the camera sees: all others, and us, each whole. */
 function people(d: Desktop): Person[] {

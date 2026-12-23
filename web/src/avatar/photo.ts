@@ -87,6 +87,7 @@ export const shown = (expression: string | null): Now => ({
   curls: [RELAXED, RELAXED],
   holds: false,
   stance: "Shown",
+  ring: false,
   mouth: [0, 0, 0],
   expression,
 });

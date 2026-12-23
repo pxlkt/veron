@@ -1,10 +1,22 @@
-//! The Marquee, the penthouse and the cabin at Stillwater, drawn by veron's own
-//! shaders. How light spreads in them was worked out beforehand:
+//! The Marquee, the penthouse, the cabin at Stillwater and the worlds that are
+//! files, drawn by veron's own shaders. How light spreads in them was worked out beforehand:
 //! src/environment/world/bake.rs wrote the meshes, and the pictures of the
 //! light by its kinds, of which assets/rooms has smaller ones. They are added
 //! up for the time of day and the house lights whenever those change.
 import type { Matrix, Room, Sky, World } from "../contract.ts";
-import { roomFrag, roomLightFrag, roomRoundFrag, roomVert, roomWayFrag } from "../../generated/shaders.ts";
+import type { Splash } from "../ui/splash.ts";
+import { net } from "../ui/waves.ts";
+import {
+  dropsFrag,
+  dropsVert,
+  roomFrag,
+  roomLightFrag,
+  roomRoundFrag,
+  roomVert,
+  roomWayFrag,
+  waterFrag,
+  waterVert,
+} from "../../generated/shaders.ts";
 import {
   FULLSCREEN_VERT,
   type RenderTarget2D,
@@ -14,21 +26,29 @@ import {
   linkProgram,
 } from "./gl.ts";
 import { drawHeavens, fill } from "./heavens.ts";
-import { type Materials, picture, plain } from "./materials.ts";
+import { MATERIALS, type Materials, ask, picture, plain, slanted } from "./materials.ts";
 import { type Fov, clipMatrix, within } from "./math.ts";
 import { meshFile, weaver } from "./meshes.ts";
 import { WORLDS } from "./worlds.ts";
 
 /** As World counts them in src/environment/world.rs. Of the lake it is the cabin,
  *  round which lake.ts draws the rest. */
-const ROOMS: Record<World, number> = { Cinema: 0, Penthouse: 1, Lake: 2 };
-const FOLDERS: Record<World, string> = { Cinema: "cinema", Penthouse: "penthouse", Lake: "cabin" };
+const ROOMS: Record<World, number> = { Cinema: 0, Penthouse: 1, Lake: 2, WavePool: 3 };
+const FOLDERS: Record<World, string> = {
+  Cinema: "cinema",
+  Penthouse: "penthouse",
+  Lake: "cabin",
+  WavePool: "wave-pool",
+};
 /** Parts of it that have a picture all round, as `tiles` in src/room.glsl. */
-const TILES: Record<World, number> = { Cinema: 1, Penthouse: 3, Lake: 2 };
+const TILES = (world: World): number =>
+  WORLDS[world].own?.tiles ?? { Cinema: 1, Penthouse: 3, Lake: 2, WavePool: 1 }[world];
+/** Whether it has a sky of its own. The cabin stands under the lake's. */
+const HEAVENS = (world: World): boolean => world !== "Lake" && WORLDS[world].hasDaylight;
 /** Kinds of light: day, dusk, night and lamps, and then the film's from the
- *  screen of each part of the room. The cinema has no sky. */
+ *  screen of each part of the room. Without a sky there are fewer. */
 const KINDS = 4;
-const KINDS_OF = (world: World): number[] => (world === "Cinema" ? [2, 3] : [0, 1, 2, 3]);
+const KINDS_OF = (world: World): number[] => (WORLDS[world].hasDaylight ? [0, 1, 2, 3] : [2, 3]);
 /** Pixels across the light, where it comes from, and each part of the room all
  *  round. */
 const LIGHT = 1024;
@@ -36,25 +56,31 @@ const WAY = 512;
 const ROUND = 256;
 /** Sky and Beacon of Kind there, between which is all that is far off. */
 const FAR_KINDS = [3, 6] as const;
+/** On top of a kind: see src/environment/world/bake.rs. */
+const PLAIN = 128;
 /** As in src/environment/interior.rs. */
 const WEST = [-0.584, -0.811] as const;
 /** Milliseconds between two pictures of light that changes. */
 const FRAME = 32;
 /** The textures of room.frag, each at the unit of its place here. */
-const SAMPLERS = ["film", "lit", "way", "surround", "colors", "reliefs", "heavens"] as const;
+const SAMPLERS = ["film", "lit", "way", "surround", "colors", "reliefs", "heavens", "ripples", "splash"] as const;
 
 const meshUrl = (room: string) => new URL(`../../../rooms/${room}/mesh.gz`, import.meta.url).href;
 const roomUrl = (room: string, name: string) =>
   new URL(`../../assets/rooms/${room}/${name}.avif`, import.meta.url).href;
 const MAGIC = 0x56525232; // VRR2
 /** Bytes ahead of the clusters: the magic, three counts and the slots. */
-const HEADER = 32;
+const HEADER = 40;
 /** What a meter and a material's picture are in there: ROOM_UNITS in
  *  src/vulkan/raster.rs. */
 const PLACES = 4096;
 const PICTURES = 2048;
 
-const ROOM_VERT = roomVert.replace("out vec3 at;", "invariant gl_Position;\nout vec3 at;");
+/** Small waves, as src/ripples.glsl has them: how many moments of them there are,
+ *  so many beside each other, and how many pixels wide each is. */
+const RIPPLES = { moments: 64, beside: 8, wide: 128 };
+const ripplesUrl = new URL("../../assets/rooms/ripples.avif", import.meta.url).href;
+
 /** Where room.vert has each corner, to the last bit, and no more. */
 const DEPTH_VERT = `#version 300 es
 precision highp float;
@@ -80,11 +106,15 @@ export interface Cluster {
   /** The corners of a box round it. */
   min: [number, number, number];
   max: [number, number, number];
+  /** How far it is from the eye that looks now. */
+  off: number;
 }
 
 export interface HallMesh {
   /** The materials it is made of. */
   layers: number[];
+  /** Whether some of those are its own. */
+  prints: boolean;
   clusters: Cluster[];
   /** One array for each attribute of room.vert, by location. */
   streams: ArrayBufferView<ArrayBuffer>[];
@@ -98,7 +128,7 @@ export function readMesh(file: ArrayBuffer): HallMesh {
   const [vertices, indexCount, clusterCount] = [4, 8, 12].map((at) => view.getUint32(at, true)) as [
     number, number, number,
   ];
-  const layers = [...new Uint8Array(file, 16, 16)].filter((l) => l !== 255);
+  const layers = [...new Uint8Array(file, 16, HEADER - 16)].filter((l) => l !== 255);
   const clusters: Cluster[] = [];
   let at = HEADER;
   for (let i = 0; i < clusterCount; i++, at += 32) {
@@ -113,6 +143,7 @@ export function readMesh(file: ArrayBuffer): HallMesh {
       far: false,
       min: corner(8),
       max: corner(20),
+      off: 0,
     });
   }
   const woven = weaver(file, at);
@@ -125,13 +156,15 @@ export function readMesh(file: ArrayBuffer): HallMesh {
   const make = woven(new Uint8Array(vertices * 4), 4);
   const indices = woven(new Uint32Array(indexCount), 1);
   for (const cluster of clusters) {
-    const kind = make[indices[cluster.first]! * 4 + 1]!;
+    const kind = make[indices[cluster.first]! * 4 + 1]! & ~PLAIN;
     cluster.far = kind >= FAR_KINDS[0] && kind <= FAR_KINDS[1];
   }
-  // All rooms share one stack of materials here.
-  for (let i = 0; i < vertices; i++) make[i * 4] = layers[make[i * 4]!]!;
+  // Rooms share one stack of materials here, but for those with prints.
+  const prints = layers.some((l) => l >= MATERIALS.length);
+  if (!prints) for (let i = 0; i < vertices; i++) make[i * 4] = layers[make[i * 4]!]!;
   return {
     layers,
+    prints,
     clusters,
     streams: [position, place, normal, along, lit, dye, make],
     indices,
@@ -152,6 +185,13 @@ export function inView(clip: Float32Array, { min, max }: Cluster): boolean {
   return true;
 }
 
+/** How far a box is from the eye that `seen` is of. */
+function off({ min, max }: Cluster, seen: Float32Array): number {
+  let sum = 0;
+  for (let k = 0; k < 3; k++) sum += Math.max(min[k]! - seen[4 * k + 3]!, seen[4 * k + 3]! - max[k]!, 0) ** 2;
+  return Math.sqrt(sum);
+}
+
 /** Adds up the kinds of light, as src/room-*.comp do. */
 interface Sum {
   program: WebGLProgram;
@@ -162,6 +202,18 @@ interface Sum {
 }
 /** One part of a room's shader, see src/surface.glsl. */
 type Part = "NEAR" | "FAR" | "LIGHT";
+/** What is drawn with it: the room itself, its water, and drops of that. */
+type Thing = "room" | "water" | "drops";
+const CODE: Record<Thing, readonly [string, string]> = {
+  room: [roomVert, roomFrag],
+  water: [waterVert, waterFrag],
+  drops: [dropsVert, dropsFrag],
+};
+/** How water and its drops are drawn, and the same for a small GPU. */
+interface Wet {
+  look: Look;
+  drops: Look;
+}
 interface Look {
   program: WebGLProgram;
   at: Record<"clip" | "light" | "screen" | "eye" | "orientation", WebGLUniformLocation | null>;
@@ -176,6 +228,10 @@ interface Hall {
   small: Look | null;
   /** Of what is outside, where there is an outside. */
   far: Look | null;
+  /** The water of its pool, and how a small GPU draws that. */
+  water: { vao: WebGLVertexArrayObject; count: number; wet: Wet; small: Wet | null } | null;
+  /** How whoever is in it stirs that, once anyone has, and of when that is. */
+  splash: { texture: WebGLTexture; of: Splash; revision: number; drops: number } | null;
   /** By kind, with nothing where the room has none of it; then the film's from
    *  each screen. */
   light: WebGLTexture[];
@@ -187,8 +243,8 @@ interface Hall {
   /** The time, the house lights and the part with the film that is for, and
    *  when it was. */
   last: { time: number; house: number; part: number; ms: number } | null;
-  /** Whether its materials are there. */
-  dressed: boolean;
+  /** Its materials, once they are there. */
+  dressed: readonly [colors: WebGLTexture, reliefs: WebGLTexture] | null;
 }
 
 /** Milliseconds between frames that are too many: under 45 a second. */
@@ -206,6 +262,11 @@ export class Pace {
   private settled = false;
   private steps: number[] = [];
 
+  /** It is known already. */
+  settle(light: boolean): void {
+    this.light = light;
+    this.settled = true;
+  }
   tick(nowMs: number): void {
     const step = nowMs - this.last;
     // The other eye of the same frame.
@@ -232,6 +293,11 @@ export class HallRenderer {
   private readonly loading = new Map<World, Promise<void>>();
   private readonly halls = new Map<World, Hall>();
   private heavens: RenderTarget2D | null = null;
+  /** One moment of still water, until there is more. */
+  private readonly still: WebGLTexture;
+  private ripples: WebGLTexture | null = null;
+  /** Water that nobody stirs. */
+  private readonly calm: WebGLTexture;
   private depth: { program: WebGLProgram; clip: WebGLUniformLocation | null } | null = null;
   private sums: Record<"light" | "way" | "round", Sum> | null = null;
   /** No light at all. */
@@ -241,6 +307,8 @@ export class HallRenderer {
 
   private readonly clip = new Float32Array(16);
   private readonly seen = new Float32Array(12);
+  /** What is in view, for as long as it is drawn. */
+  private readonly shown: Cluster[] = [];
 
   constructor(
     private readonly gl: WebGL2RenderingContext,
@@ -249,11 +317,20 @@ export class HallRenderer {
     private readonly materials: Materials,
   ) {
     this.none = createTexture2D(gl, 1, 1);
+    this.calm = createTexture2D(gl, 1, 1);
+    gl.bindTexture(gl.TEXTURE_2D, this.calm);
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([128, 128, 128, 0]));
+    this.still = this.moments(1, 1);
+    gl.texSubImage3D(gl.TEXTURE_2D_ARRAY, 0, 0, 0, 0, 1, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([128, 128, 104, 255]));
   }
 
   /** Whether it can be drawn, if perhaps without its materials yet. */
   ready(world: World): boolean {
     return this.halls.get(world)?.last != null;
+  }
+
+  settle(small: boolean): void {
+    this.pace.settle(small);
   }
 
   /** How much of a headset's resolution there is time for, by side. */
@@ -280,32 +357,81 @@ export class HallRenderer {
   private async load(world: World): Promise<void> {
     const room = FOLDERS[world];
     const kinds = KINDS_OF(world);
-    const films = WORLDS[world].plan.parts.map((_, i) => KINDS + i);
+    // Where every part has the film on, its light is one picture.
+    const { parts } = WORLDS[world].plan;
+    const films = (parts[0]!.copies.length ? parts.slice(0, 1) : parts).map((_, i) => KINDS + i);
     const every = (name: string, of: number[]) =>
       Promise.all(of.map((k) => picture(roomUrl(room, `${name}-${k}`))));
     const mesh = meshFile(meshUrl(room), MAGIC).then(readMesh);
     const { materials } = this;
-    const dressed = mesh.then((m) => materials.load(m.layers));
+    const dressed = mesh.then(async (m) => {
+      if (m.prints) return materials.dress(room, m.layers);
+      await materials.load(m.layers);
+      return materials.full;
+    });
+    const pooled = WORLDS[world].plan.ground.pool ? this.ripple() : null;
+    pooled?.catch(() => {});
     // Whichever fails first is told of below.
     dressed.catch(() => {});
     const pictures = Promise.all([every("light", [...kinds, ...films]), every("way", kinds), every("around", kinds)]);
     // While they are on their way: this takes a while as well.
     const near = this.look(world, "NEAR");
-    const far = world === "Penthouse" ? this.look(world, "FAR") : null;
+    const far = HEAVENS(world) ? this.look(world, "FAR") : null;
+    const pool = WORLDS[world].plan.ground.pool ? this.wet(world, "NEAR") : null;
     this.helpers();
     const [light, way, round] = await pictures;
     if (this.disposed) return;
-    const hall = this.build(world, await mesh, { near, far }, { light, way, round });
+    const hall = this.build(world, await mesh, { near, far, pool }, { light, way, round });
     this.halls.set(world, hall);
-    await dressed;
-    hall.dressed = true;
+    await pooled;
+    hall.dressed = await dressed;
   }
 
-  private look(world: World, part: Part): Look {
+  /** Room for so many moments of water. */
+  private moments(wide: number, moments: number): WebGLTexture {
+    const { gl } = this;
+    const texture = gl.createTexture()!;
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D_ARRAY, texture);
+    gl.texStorage3D(gl.TEXTURE_2D_ARRAY, Math.log2(wide) + 1, gl.RGBA8, wide, wide, moments);
+    gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    slanted(gl);
+    return texture;
+  }
+  private async ripple(): Promise<void> {
+    if (this.ripples) return;
+    const { moments, beside, wide } = RIPPLES;
+    const all = await (await ask(ripplesUrl)).blob();
+    const as = { colorSpaceConversion: "none", premultiplyAlpha: "none" } as const;
+    const whole = await createImageBitmap(all, as);
+    const each = await Promise.all(
+      Array.from({ length: moments }, (_, i) =>
+        createImageBitmap(whole, (i % beside) * wide, Math.floor(i / beside) * wide, wide, wide, as),
+      ),
+    );
+    whole.close();
+    if (this.disposed) return;
+    const { gl } = this;
+    plain(gl);
+    const texture = this.moments(wide, moments);
+    each.forEach((moment, i) => {
+      gl.texSubImage3D(gl.TEXTURE_2D_ARRAY, 0, 0, 0, i, wide, wide, 1, gl.RGBA, gl.UNSIGNED_BYTE, moment);
+      moment.close();
+    });
+    gl.generateMipmap(gl.TEXTURE_2D_ARRAY);
+    this.ripples = texture;
+  }
+
+  private wet(world: World, part: Part): Wet {
+    return { look: this.look(world, part, "water"), drops: this.look(world, part, "drops") };
+  }
+  private look(world: World, part: Part, thing: Thing = "room"): Look {
     const { gl } = this;
     const defines = `#define ROOM ${ROOMS[world]}\n#define ${part}\n${part === "LIGHT" ? "#define NEAR\n" : ""}`;
-    const frag = roomFrag.replace("#version 300 es\n", `#version 300 es\n${defines}`);
-    const program = linkProgram(gl, ROOM_VERT, frag, `${world} ${part}`);
+    const told = (code: string) => code.replace("#version 300 es\n", `#version 300 es\n${defines}`);
+    const [vert, frag] = CODE[thing];
+    const program = linkProgram(gl, told(vert), told(frag), `${world} ${thing} ${part}`);
     gl.useProgram(program);
     SAMPLERS.forEach((name, unit) => gl.uniform1i(gl.getUniformLocation(program, name), unit));
     const at = (name: string) => gl.getUniformLocation(program, name);
@@ -354,7 +480,7 @@ export class HallRenderer {
   private build(
     world: World,
     mesh: HallMesh,
-    looks: Pick<Hall, "near" | "far">,
+    { near, far, pool }: { near: Look; far: Look | null; pool: Wet | null },
     pictures: Record<"light" | "way" | "round", ImageBitmap[]>,
   ): Hall {
     const { gl } = this;
@@ -391,28 +517,43 @@ export class HallRenderer {
       return made;
     });
     buffers.push(buffer(gl.ELEMENT_ARRAY_BUFFER, mesh.indices));
+    let water: Hall["water"] = null;
+    const { ground } = WORLDS[world].plan;
+    if (pool && ground.pool) {
+      const { corners, indices } = net(ground.pool);
+      const vao = gl.createVertexArray()!;
+      gl.bindVertexArray(vao);
+      buffers.push(buffer(gl.ARRAY_BUFFER, corners));
+      gl.enableVertexAttribArray(0);
+      gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0);
+      buffers.push(buffer(gl.ELEMENT_ARRAY_BUFFER, indices));
+      water = { vao, count: indices.length, wet: pool, small: null };
+    }
     gl.bindVertexArray(null);
     gl.bindBuffer(gl.ARRAY_BUFFER, null);
     // They are on the GPU now.
     mesh = { ...mesh, streams: [], indices: new Uint32Array() };
 
-    if (world === "Penthouse") this.heavens ??= drawHeavens(gl, this.emptyVao, WEST);
-    const round = createRenderTarget2D(gl, ROUND * TILES[world], ROUND);
+    if (HEAVENS(world)) this.heavens ??= drawHeavens(gl, this.emptyVao, WEST);
+    const round = createRenderTarget2D(gl, ROUND * TILES(world), ROUND);
     gl.bindTexture(gl.TEXTURE_2D, round.texture);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
     return {
       mesh,
       vao,
       buffers,
-      ...looks,
+      near,
+      far,
+      water,
+      splash: null,
       small: null,
       light: byKind(pictures.light),
       way: byKind(pictures.way),
       round: byKind(pictures.round),
-      heavens: world === "Penthouse" ? this.heavens!.texture : this.none,
+      heavens: HEAVENS(world) ? this.heavens!.texture : this.none,
       now: { light: createRenderTarget2D(gl, LIGHT, LIGHT), way: createRenderTarget2D(gl, WAY, WAY), round },
       last: null,
-      dressed: false,
+      dressed: null,
     };
   }
 
@@ -421,6 +562,25 @@ export class HallRenderer {
     this.gl.bindTexture(kind, texture);
   }
 
+  /** Show the water of its pool as whoever is in it stirs it now. */
+  stir(world: World, splash: Splash | null): void {
+    const { gl } = this;
+    const hall = this.halls.get(world);
+    if (!hall?.water) return;
+    if (hall.splash && hall.splash.of !== splash) {
+      gl.deleteTexture(hall.splash.texture);
+      hall.splash = null;
+    }
+    // Most of the time nothing moves in it.
+    if (!splash?.revision || hall.splash?.revision === splash.revision) return;
+    const [wide, high] = splash.pictureSize();
+    hall.splash ??= { texture: createTexture2D(gl, wide, high), of: splash, revision: 0, drops: 0 };
+    plain(gl);
+    this.bind(0, hall.splash.texture);
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, wide, high, gl.RGBA, gl.UNSIGNED_BYTE, splash.picture());
+    hall.splash.revision = splash.revision;
+    hall.splash.drops = splash.count();
+  }
   /** Add up the light, if it is another than it was. */
   update(sky: Sky, nowMs: number, force: boolean): void {
     const { gl, sums } = this;
@@ -430,7 +590,10 @@ export class HallRenderer {
     if (hall.dressed && !force) {
       // At the lake it is the water that takes long.
       if (world !== "Lake") this.pace.tick(nowMs);
-      if (this.pace.light) hall.small ??= this.look(world, "LIGHT");
+      if (this.pace.light) {
+        hall.small ??= this.look(world, "LIGHT");
+        if (hall.water) hall.water.small ??= this.wet(world, "LIGHT");
+      }
     }
     const { time, part } = sky.room!;
     const house = sky.shade;
@@ -453,7 +616,7 @@ export class HallRenderer {
       gl.uniform1f(sum.house, house);
       const kinds = hall.light.slice(0, KINDS);
       const from = {
-        light: () => [...kinds, hall.light[KINDS + part]!],
+        light: () => [...kinds, hall.light[KINDS + part] ?? hall.light[KINDS]!],
         way: () => [...kinds, ...hall.way],
         round: () => hall.round,
       }[kind]();
@@ -468,20 +631,10 @@ export class HallRenderer {
   }
 
   draw(sky: Sky, room: Room, viewPose: Matrix, fov: Fov, film: WebGLTexture): void {
-    const { gl, clip, seen } = this;
+    const { gl, clip } = this;
     const hall = this.halls.get(room.world);
     if (!hall) return;
-    clipMatrix(viewPose, fov, room.frame, this.reversedZ, clip, seen);
-    within(viewPose, room.frame, seen);
-    const { center, half, angles } = WORLDS[room.world].plan.parts[room.part]!.screen;
-    const [colors, reliefs] = hall.dressed ? this.materials.full : this.materials.bare;
-    this.bind(0, film);
-    this.bind(1, hall.now.light.texture);
-    this.bind(2, hall.now.way.texture);
-    this.bind(3, hall.now.round.texture);
-    this.bind(4, colors, gl.TEXTURE_2D_ARRAY);
-    this.bind(5, reliefs, gl.TEXTURE_2D_ARRAY);
-    this.bind(6, hall.heavens);
+    this.view(hall, room, viewPose, fov, film);
     gl.enable(gl.DEPTH_TEST);
     gl.depthMask(true);
     gl.disable(gl.BLEND);
@@ -495,35 +648,89 @@ export class HallRenderer {
     gl.colorMask(true, true, true, true);
     for (const look of [this.pace.light && hall.small ? hall.small : hall.near, hall.far]) {
       if (!look) continue;
-      gl.useProgram(look.program);
-      gl.uniform4fv(look.at.clip, clip);
-      gl.uniform4f(look.at.light, sky.shade, sky.glow ? sky.glow.amount : 0, 1 - room.blink, room.time);
-      gl.uniform4f(look.at.screen, center[0], center[1], center[2], half[0]);
-      gl.uniform4f(look.at.eye, seen[3]!, seen[7]!, seen[11]!, sky.seconds);
-      gl.uniform4f(look.at.orientation, angles[0], angles[1], angles[2], half[1]);
+      this.tell(look, sky, room, hall.water ? room.tide : sky.seconds);
       this.clusters(hall, look === hall.far);
     }
     gl.bindVertexArray(null);
     gl.disable(gl.CULL_FACE);
     gl.activeTexture(gl.TEXTURE0);
   }
+  /** The water of its pool, over all that stands in it. */
+  drawWater(sky: Sky, room: Room, viewPose: Matrix, fov: Fov, film: WebGLTexture): void {
+    const { gl } = this;
+    const hall = this.halls.get(room.world);
+    if (!hall?.water) return;
+    const { vao, count, wet, small } = hall.water;
+    const { look, drops } = this.pace.light && small ? small : wet;
+    this.view(hall, room, viewPose, fov, film);
+    gl.enable(gl.DEPTH_TEST);
+    gl.depthMask(true);
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+    gl.disable(gl.CULL_FACE);
+    this.tell(look, sky, room, room.tide);
+    gl.bindVertexArray(vao);
+    gl.drawElements(gl.TRIANGLES, count, gl.UNSIGNED_INT, 0);
+    if (hall.splash?.drops) {
+      this.tell(drops, sky, room, room.tide);
+      gl.bindVertexArray(this.emptyVao);
+      gl.depthMask(false);
+      gl.drawArrays(gl.TRIANGLES, 0, 6 * hall.splash.drops);
+      gl.depthMask(true);
+    }
+    gl.bindVertexArray(null);
+    gl.activeTexture(gl.TEXTURE0);
+  }
+  /** From where a room is seen, and all that its shaders look things up in. */
+  private view(hall: Hall, room: Room, viewPose: Matrix, fov: Fov, film: WebGLTexture): void {
+    const { gl, clip, seen } = this;
+    clipMatrix(viewPose, fov, room.frame, this.reversedZ, clip, seen);
+    within(viewPose, room.frame, seen);
+    const [colors, reliefs] = hall.dressed ?? this.materials.bare;
+    this.bind(0, film);
+    this.bind(1, hall.now.light.texture);
+    this.bind(2, hall.now.way.texture);
+    this.bind(3, hall.now.round.texture);
+    this.bind(4, colors, gl.TEXTURE_2D_ARRAY);
+    this.bind(5, reliefs, gl.TEXTURE_2D_ARRAY);
+    this.bind(6, hall.heavens);
+    if (!hall.water) return;
+    this.bind(7, this.ripples ?? this.still, gl.TEXTURE_2D_ARRAY);
+    this.bind(8, hall.splash?.texture ?? this.calm);
+  }
+  private tell(look: Look, sky: Sky, room: Room, seconds: number): void {
+    const { gl, clip, seen } = this;
+    const { center, half, angles } = WORLDS[room.world].plan.parts[room.part]!.screen;
+    gl.useProgram(look.program);
+    gl.uniform4fv(look.at.clip, clip);
+    gl.uniform4f(look.at.light, sky.shade, sky.glow ? sky.glow.amount : 0, 1 - room.blink, room.time);
+    gl.uniform4f(look.at.screen, center[0], center[1], center[2], half[0]);
+    gl.uniform4f(look.at.eye, seen[3]!, seen[7]!, seen[11]!, seconds);
+    gl.uniform4f(look.at.orientation, angles[0], angles[1], angles[2], half[1]);
+  }
 
   /** Draws what is near or far of it, as much as is in view of `clip`. */
   private clusters(hall: Hall, far: boolean): void {
-    const { gl, clip } = this;
+    const { gl, clip, seen, shown } = this;
+    shown.length = 0;
+    for (const c of hall.mesh.clusters) {
+      if (c.far !== far || !inView(clip, c)) continue;
+      if (!far) c.off = off(c, seen);
+      shown.push(c);
+    }
+    // What is near hides what is behind it.
+    if (!far) shown.sort((a, b) => a.off - b.off);
     gl.bindVertexArray(hall.vao);
-    // They are in an order that has what is near first. Those that are in
-    // view and follow each other are drawn at once.
+    // Those that follow each other are drawn at once.
     let first = 0;
     let count = 0;
-    for (const cluster of hall.mesh.clusters) {
-      if (cluster.far !== far || !inView(clip, cluster)) continue;
-      if (first + count !== cluster.first) {
+    for (const c of shown) {
+      if (first + count !== c.first) {
         if (count > 0) gl.drawElements(gl.TRIANGLES, count, gl.UNSIGNED_INT, first * 4);
-        first = cluster.first;
+        first = c.first;
         count = 0;
       }
-      count += cluster.count;
+      count += c.count;
     }
     if (count > 0) gl.drawElements(gl.TRIANGLES, count, gl.UNSIGNED_INT, first * 4);
   }
@@ -535,13 +742,15 @@ export class HallRenderer {
       for (const t of [...hall.light, ...hall.way, ...hall.round]) if (t !== this.none) gl.deleteTexture(t);
       for (const t of Object.values(hall.now)) disposeRenderTarget2D(gl, t);
       for (const buffer of hall.buffers) gl.deleteBuffer(buffer);
-      gl.deleteVertexArray(hall.vao);
-      for (const look of [hall.near, hall.far, hall.small]) if (look) gl.deleteProgram(look.program);
+      for (const vao of [hall.vao, hall.water?.vao]) if (vao) gl.deleteVertexArray(vao);
+      if (hall.splash) gl.deleteTexture(hall.splash.texture);
+      const wet = [hall.water?.wet, hall.water?.small].flatMap((w) => (w ? [w.look, w.drops] : []));
+      for (const look of [hall.near, hall.far, hall.small, ...wet]) if (look) gl.deleteProgram(look.program);
     }
     this.halls.clear();
     if (this.heavens) disposeRenderTarget2D(gl, this.heavens);
     if (this.depth) gl.deleteProgram(this.depth.program);
     for (const sum of Object.values(this.sums ?? {})) gl.deleteProgram(sum.program);
-    gl.deleteTexture(this.none);
+    for (const t of [this.none, this.still, this.calm, this.ripples]) if (t) gl.deleteTexture(t);
   }
 }

@@ -12,6 +12,7 @@ licenses=$to/share/licenses/veron
 install -Dm755 "$binary" "$to/bin/veron"
 install -Dm644 -t "$share/actions" actions/*.json
 install -Dm644 -t "$share/assets" assets/gsf.ttf assets/gsc.ttf assets/gsc-italic.ttf assets/haptics.json
+install -Dm644 -t "$share/assets/ambience" assets/ambience/*.ogg
 install -Dm644 -t "$share/assets/steam" assets/steam/*.png
 for name in audio capture desktop discord media microphones notices pictures portal sharing steam t3; do
     install -Dm644 -t "$share/services" "services/$name.py"

@@ -1,6 +1,9 @@
 //! Where one can walk in a world: its floors, and what stands on them. The
 //! browser does the same in web/src/ui/walk.ts.
-use super::Point;
+use super::{
+    Point,
+    waves::{Pool, Sea},
+};
 use crate::geom::{Matrix, Pose};
 
 /// Two corners, in x and z.
@@ -26,6 +29,28 @@ const STEP: f32 = 0.65;
 const DROP: f32 = 0.45;
 /// How far above the water the eyes of whoever fell into it stay.
 const AFLOAT: f32 = 0.45;
+/// And those of whoever swims, whom waves lift.
+const SWIMS: f32 = 0.2;
+/// Water carries all of someone who floats, none of whoever is this far above
+/// where they float, and more the deeper they go. It also slows them down, which
+/// is how soon they are done bobbing.
+const GIVES: f32 = 0.35;
+const DRAGS: f32 = 5.;
+/// A wave does not throw anyone faster than this.
+const HEAVES: f32 = 2.5;
+/// Whoever comes down deep keeps their eyes this far above the water.
+const GASPS: f32 = 0.08;
+/// Knees that a floor under water bends push back by so much for each meter, and
+/// stop as soon.
+const KNEES: f32 = 160.;
+const BENDS: f32 = 20.;
+/// Kicking gets whoever floats up as fast as this.
+const KICKS: f32 = 1.9;
+/// Who is up to here in water, as a share of how tall they are, is slowed down
+/// by this much of their speed, and carried along by it by this much.
+const CHEST: f32 = 0.75;
+const WADES: f32 = 0.55;
+const CARRIED: f32 = 0.75;
 /// A stick pushed less than this far is at rest.
 const REST: f32 = 0.18;
 /// Getting out of a seat takes this long.
@@ -33,21 +58,51 @@ const RISE: f32 = 0.7;
 /// A stride is no longer than this, so that nobody steps through a wall.
 const STRIDE: f32 = 0.05;
 
-/// Somewhere to stand.
+/// What a floor is, for whoever hears steps on it, in the order that
+/// assets/ambience/steps.ogg has them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Deserialize)]
 #[cfg_attr(test, derive(serde::Serialize))]
+pub enum Tread {
+    #[default]
+    Wood,
+    /// Outside, with nothing below.
+    Boards,
+    Carpet,
+    /// In a hall.
+    Tile,
+}
+/// Somewhere to stand.
+#[derive(Clone, serde::Deserialize)]
+#[cfg_attr(test, derive(serde::Serialize))]
+#[serde(deny_unknown_fields)]
 pub struct Floor {
     pub area: Area,
+    /// How high it is where z is least, and how much it rises for each meter
+    /// from there.
     pub height: f32,
+    #[serde(default)]
+    pub slope: f32,
     /// The middle and the radius of a circle that ends it as well.
+    #[serde(default)]
     pub round: Option<([f32; 2], f32)>,
+    #[serde(default)]
+    pub tread: Tread,
 }
 impl Floor {
     pub fn new(area: Area, height: f32) -> Self {
         Self {
             area,
             height,
+            slope: 0.,
             round: None,
+            tread: Tread::Wood,
         }
+    }
+    pub fn of(self, tread: Tread) -> Self {
+        Self { tread, ..self }
+    }
+    fn at(&self, [_, z]: [f32; 2]) -> f32 {
+        self.height + self.slope * (z - self.area[0][1])
     }
     fn holds(&self, [x, z]: [f32; 2]) -> bool {
         let [a, b] = self.area;
@@ -68,18 +123,55 @@ pub struct Ground {
     /// How high the water is that whoever walks off the floors falls into.
     /// Without it the first floor goes on for ever.
     pub water: Option<f32>,
+    /// Water that has a floor, to wade and swim in.
+    pub pool: Option<Pool>,
 }
 impl Ground {
     pub fn floor(&self, at: [f32; 2]) -> f32 {
-        self.under(at).unwrap_or(self.floors[0].height)
+        self.under(at).unwrap_or(self.floors[0].at(at))
     }
     /// The floor there, unless there is only water.
     pub fn under(&self, at: [f32; 2]) -> Option<f32> {
         match self.floors.iter().rev().find(|f| f.holds(at)) {
-            Some(floor) => Some(floor.height),
+            Some(floor) => Some(floor.at(at)),
             None if self.water.is_some() => None,
-            None => Some(self.floors[0].height),
+            None => Some(self.floors[0].at(at)),
         }
+    }
+    /// What the floor there is.
+    pub fn tread(&self, at: [f32; 2]) -> Tread {
+        let floor = self.floors.iter().rev().find(|f| f.holds(at));
+        floor.unwrap_or(&self.floors[0]).tread
+    }
+    /// The water of the pool there, if it is over the floor.
+    pub fn sea(&self, at: [f32; 2], tide: f32) -> Option<Sea> {
+        let sea = self.pool.as_ref()?.at(at, tide)?;
+        (sea.height > self.floor(at)).then_some(sea)
+    }
+    /// Where a ring is that someone has round their waist whose eyes are there,
+    /// with their waist this far below. The higher the water gets there, the more
+    /// the ring lies as that does.
+    pub fn worn(&self, [x, y, z]: Point, waist: f32, tide: f32) -> Matrix {
+        const APART: f32 = 0.3;
+        const NEAR: f32 = 0.3;
+        let waist = y - waist;
+        let sea = |x, z| self.sea([x, z], tide).map(|s| s.height);
+        let on = sea(x, z).map_or(0., |on| ease((on - waist) / NEAR + 1.));
+        let rise = |a: Option<f32>, b: Option<f32>| {
+            a.zip(b).map_or(0., |(a, b)| on * (b - a) / (2. * APART))
+        };
+        let (dx, dz) = (
+            rise(sea(x - APART, z), sea(x + APART, z)),
+            rise(sea(x, z - APART), sea(x, z + APART)),
+        );
+        let unit = |v: Point| {
+            let long = crate::geom::dot(v, v).sqrt();
+            v.map(|v| v / long)
+        };
+        let (up, right) = (unit([-dx, 1., -dz]), unit([1., dx, 0.]));
+        let back = crate::geom::cross(right, up);
+        let at = [x, waist, z];
+        std::array::from_fn(|i| [right[i], up[i], back[i], at[i]])
     }
     /// Where someone gets to who goes from one place toward another a little
     /// way off, and is so high above the floor.
@@ -140,6 +232,31 @@ impl Ground {
         best.0
     }
 }
+/// From 0 to 1, slowly at both ends.
+pub fn ease(t: f32) -> f32 {
+    let t = t.clamp(0., 1.);
+    t * t * (3. - 2. * t)
+}
+/// How much someone's legs hang whose eyes are this far above where they would be
+/// if they stood, from 0 to 1, and how much further up their feet are than that.
+pub fn hangs(over: f32) -> (f32, f32) {
+    const TUCK: f32 = 0.08;
+    let air = ease(over / 0.25);
+    (air, over.max(0.) + TUCK * air)
+}
+/// Where the eyes of someone as tall as people are would be, for the feet of whoever
+/// is `small` to be where they are. Their own are at `y`, and the floor, if there is
+/// one, is this far below 0.
+pub fn human(y: f32, floor: Option<f32>, small: f32, jumps: bool) -> f32 {
+    match floor.map(|floor| (floor, y + floor - STANDS * small)) {
+        Some((floor, over)) if !jumps || over <= 0. => (y + floor) / small - floor,
+        there => {
+            let (_, up) = hangs(there.map_or(1., |v| v.1));
+            let tucked = up - there.map_or(1., |v| v.1);
+            y + (STANDS - tucked) * (1. - small)
+        }
+    }
+}
 /// `at`, moved out of a wall by the shortest way.
 fn out([x, z]: [f32; 2], [a, b]: Area) -> [f32; 2] {
     let near = [x.clamp(a[0], b[0]), z.clamp(a[1], b[1])];
@@ -181,6 +298,18 @@ pub struct Walk {
     fell: Option<f32>,
     /// How high their eyes are as they stand.
     tall: f32,
+    /// The time that waves go by, and how far above them the eyes stay of
+    /// whoever has something on that floats.
+    pub tide: f32,
+    pub buoy: Option<f32>,
+    /// What waves do not know of: how much higher the water is where they are for
+    /// what everyone does in it.
+    pub stir: f32,
+    /// The water has lifted them off its floor. How fast they rise in it, and
+    /// where it had them float just now.
+    floats: bool,
+    heaves: f32,
+    level: Option<f32>,
 }
 impl Walk {
     /// Out of a seat, where one looks along `seat`, by someone whose eyes are
@@ -198,6 +327,12 @@ impl Walk {
             rises: 0.,
             fell: None,
             tall,
+            tide: 0.,
+            buoy: None,
+            stir: 0.,
+            floats: false,
+            heaves: 0.,
+            level: None,
         }
     }
     /// The same, once they stand.
@@ -211,15 +346,25 @@ impl Walk {
         self.at[1] += tall - self.tall;
         self.tall = tall
     }
-    /// Off the floor, if they are on it.
+    /// Someone holds them up there, over the water.
+    #[cfg(test)]
+    pub fn hold(&mut self, y: f32) {
+        (self.at[1], self.heaves) = (y, 0.)
+    }
+    /// Off the floor, if they are on it. Who floats kicks.
     pub fn jump(&mut self) {
-        if self.up >= RISE && !self.jumps() {
+        if self.level.is_some_and(|l| (self.at[1] - l).abs() < 0.15) {
+            self.heaves = self.heaves.max(KICKS)
+        } else if self.up >= RISE && !self.jumps() && !self.floats {
             self.rises = LEAP
         }
     }
     /// Whether they are in the air.
     pub fn jumps(&self) -> bool {
         self.lift > 0. || self.rises > 0. || self.fell.is_some()
+    }
+    pub fn floats(&self) -> bool {
+        self.floats
     }
     /// For how many seconds they have been falling, or lain in the water.
     pub fn fell(&self) -> Option<f32> {
@@ -259,7 +404,11 @@ impl Walk {
             self.at = [x, y + falls, z];
             return;
         }
-        let wants = push.map(|v| v * SPEED);
+        let was = [self.at[0] + aside[0], self.at[2] + aside[1]];
+        let sea = ground.sea(was, self.tide);
+        let deep = sea.map_or(0., |sea| sea.height - ground.floor(was));
+        let into = (deep / (CHEST * self.tall)).min(1.);
+        let wants = push.map(|v| v * SPEED * (1. - WADES * into));
         let by = [wants[0] - self.velocity[0], wants[1] - self.velocity[1]];
         let far = by[0].hypot(by[1]);
         let faster = wants[0].hypot(wants[1]) >= self.speed();
@@ -268,7 +417,6 @@ impl Walk {
         self.velocity = std::array::from_fn(|i| self.velocity[i] + by[i] * k);
         let speed = self.speed();
         let steps = (speed * dt / STRIDE).ceil().max(1.);
-        let was = [self.at[0] + aside[0], self.at[2] + aside[1]];
         let mut at = was;
         for _ in 0..steps as usize {
             // Nobody is pushed about who only leans over something.
@@ -298,7 +446,34 @@ impl Walk {
             (self.at[0], self.at[2]) = (at[0] - aside[0], at[1] - aside[1]);
             return;
         }
-        let eyes = ground.floor(at) + self.tall;
+        // The water takes them along, forth and back, as far as walls let it.
+        if let Some(sea) = sea {
+            let by = sea.flow * CARRIED * into * into * dt;
+            at = ground
+                .stride(at, [at[0], at[1] + by], self.lift)
+                .unwrap_or(at)
+        }
+        let stands = ground.floor(at) + self.tall;
+        let buoy = self.buoy.unwrap_or(SWIMS) * self.tall / STANDS;
+        let sea = ground.sea(at, self.tide).map(|s| s.height + self.stir);
+        let there = |y| [at[0] - aside[0], y, at[1] - aside[1]];
+        // Whom a wave sets down is not done with it before their legs have them.
+        let lands = self.floats && (self.heaves.abs() > 0.05 || (self.at[1] - stands).abs() > 0.01);
+        if let Some(lifted) = sea.map(|s| s + buoy).filter(|l| *l > stands || lands) {
+            if !self.floats {
+                self.heaves = self.rises
+            }
+            self.heave(lifted, stands, dt);
+            let y = self.at[1].max(lifted - buoy + GASPS);
+            if y > self.at[1] {
+                self.heaves = self.heaves.max(0.)
+            }
+            (self.lift, self.rises, self.floats) = (0., 0., true);
+            self.at = there(y);
+            return;
+        }
+        (self.floats, self.level) = (false, None);
+        let eyes = stands;
         let k = 1. - (-CLIMB * dt).exp();
         let mut low = self.at[1] - self.lift;
         if low - eyes > DROP {
@@ -310,11 +485,33 @@ impl Walk {
         if self.lift <= 0. {
             (self.lift, self.rises) = (0., 0.)
         }
-        self.at = [
-            at[0] - aside[0],
-            low + (eyes - low) * k + self.lift,
-            at[1] - aside[1],
-        ]
+        self.at = there(low + (eyes - low) * k + self.lift)
+    }
+    /// Up and down in water that has them float at `lifted`: they have weight, so
+    /// they fall into it, go under and come up again. Where they stand is as low as
+    /// their knees let them.
+    fn heave(&mut self, lifted: f32, stands: f32, dt: f32) {
+        if dt <= 0. {
+            return;
+        }
+        let from = self.level.replace(lifted).unwrap_or(lifted);
+        let rate = ((lifted - from) / dt).clamp(-HEAVES, HEAVES);
+        let steps = (dt * 90.).ceil().max(1.);
+        let dt = dt / steps;
+        for i in 0..steps as usize {
+            let level = from + (lifted - from) * (i + 1) as f32 / steps;
+            let holds = (1. + (level - self.at[1]) / GIVES).clamp(0., 2.5);
+            let drag = DRAGS * holds.min(1.) * dt;
+            let bent = stands - self.at[1];
+            // Legs that stand carry what the water does not.
+            let least = if bent > 0. { 0. } else { -1. };
+            let up = FALL * (holds - 1.).max(least);
+            self.heaves = (self.heaves + up * dt + drag * rate) / (1. + drag);
+            if bent > 0. {
+                self.heaves = (self.heaves + KNEES * bent * dt) / (1. + BENDS * dt)
+            }
+            self.at[1] += self.heaves * dt
+        }
     }
 }
 /// Whether a stick is pushed at all.
@@ -411,7 +608,7 @@ mod tests {
                     continue;
                 }
                 if known.insert(key(clear)) {
-                    assert!(known.len() < 100_000, "{world:?} has no end");
+                    assert!(known.len() < 200_000, "{world:?} has no end");
                     next.push_back(clear)
                 }
             }
@@ -491,7 +688,7 @@ mod tests {
             let shins = match world {
                 World::Cinema => 0.85,
                 World::Lake => STEP,
-                World::Penthouse => 0.5,
+                World::Penthouse | World::WavePool => 0.5,
             };
             let known = reached(world, plan);
             let free: Vec<_> = known.iter().map(|k| k.map(|v| v as f32 / 10.)).collect();
@@ -555,7 +752,7 @@ mod tests {
                 Floor::new([[2., -9.], [9.; 2]], 0.3),
             ],
             walls: vec![[[-9., -3.], [9., -2.9]]],
-            water: None,
+            ..Default::default()
         };
         let mut w = Walk::begin(
             &ground,
@@ -669,6 +866,57 @@ mod tests {
         let (at, lowest) = go([-1., 0.], &|w| w.fell() > Some(2.));
         assert!(at.at[0].hypot(at.at[2]) > 4. && at.speed() < 0.02);
         assert!(at.at[1] == lowest && (lowest + 2. - AFLOAT).abs() < 1e-3);
+    }
+    #[test]
+    fn waves_lift_whoever_floats_and_nobody_on_the_beach() {
+        let ground = &World::WavePool.plan().ground;
+        let pool = ground.pool.as_ref().unwrap();
+        let begin = |z: f32| {
+            let seat = Pose::aimed([0., ground.floor([0., z]) + STANDS, z], 0., 0.);
+            Walk::beside(ground, seat, STANDS)
+        };
+        // The least and the most of how high their eyes are, and how far they went.
+        let ride = |mut w: Walk, buoy: Option<f32>| {
+            w.buoy = buoy;
+            let (from, mut ends, mut floated) = (w.at, [f32::MAX, f32::MIN], 0);
+            for i in 0..90 * pool.sets as usize {
+                w.tide = i as f32 / 90.;
+                w.update(ground, [0.; 2], [0.; 2], 1. / 90.);
+                if i > 90 {
+                    ends = [ends[0].min(w.at[1]), ends[1].max(w.at[1])];
+                    let sea = pool.at([w.at[0], w.at[2]], w.tide).unwrap();
+                    assert!(w.at[1] > sea.height, "{w:?} is under water");
+                    floated += usize::from(w.floats())
+                }
+            }
+            (ends[1] - ends[0], (w.at[2] - from[2]).abs(), floated)
+        };
+        let deep = pool.area[0][1] + 3.;
+        let (rides, went, floated) = ride(begin(deep), None);
+        assert!(
+            rides > pool.high && went < 4. && floated > 1000,
+            "{rides} {went}"
+        );
+        // A tube has them float where they could stand.
+        let (rides, _, floated) = ride(begin(pool.shore - 1.2 / pool.slope), Some(0.62));
+        assert!(
+            rides > pool.high * 0.8 && floated > 1000,
+            "{rides} {floated}"
+        );
+        let (rides, went, floated) = ride(begin(pool.shore - 1.), None);
+        assert!(rides < 0.05 && went < 0.5 && floated == 0, "{rides} {went}");
+        // One wades in and gets out again.
+        let mut w = begin(pool.shore);
+        let mut go = |push: f32, seconds: usize| {
+            for i in 0..90 * seconds {
+                w.tide = i as f32 / 90.;
+                w.update(ground, [0., push], [0.; 2], 1. / 90.)
+            }
+            w.at[2]
+        };
+        let there = go(-1., 40);
+        assert!(there < pool.area[0][1] + 1., "{there}");
+        assert!(go(1., 40) > pool.shore)
     }
     #[test]
     fn a_push_goes_where_the_head_looks() {

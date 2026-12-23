@@ -31,6 +31,8 @@ export type FromGuest =
   | { seat: number }
   | { muted: boolean }
   | { look: Look }
+  /** What of the room they have on, by its place among its items. */
+  | { item: number | null }
   /** The last picture they are done with, by its stamp. The host hears it a
    *  few times a second, and sees how far behind they are. */
   | { seen: number }

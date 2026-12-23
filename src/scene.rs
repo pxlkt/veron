@@ -108,6 +108,8 @@ pub struct Scene {
     pub quads: Vec<Quad>,
     /// Everyone else in the room, behind the desktop as its walls are.
     pub people: Vec<Person>,
+    /// What of the room they have on.
+    pub worn: Vec<Prop>,
     /// What we see of ourselves.
     pub own: Option<Person>,
     /// Whether the controllers are seen: our own hands may be there instead. If
@@ -236,6 +238,8 @@ fn paint(
             geometry: &standing.geometry,
             film: &scene.film,
             views: &standing.views,
+            water: standing.water.as_ref(),
+            drops: standing.drops,
             house: (standing.house.as_ref()).map(|h| (&h.geometry, &h.views[..])),
             clip: view.clip(room.frame).0,
             amount: room.amount,
@@ -247,7 +251,11 @@ fn paint(
                 1. - room.blink,
                 room.time,
             ],
-            eye: [x, y, z, seconds],
+            // Waves go on between two moments as all else does.
+            eye: match standing.water {
+                Some(_) => [x, y, z, room.tide + seconds - sky.seconds],
+                None => [x, y, z, seconds],
+            },
         }
     });
     let shade = PROP_FLOOR + (1. - PROP_FLOOR) * sky.shade.clamp(0., 1.);
@@ -263,7 +271,7 @@ fn paint(
         };
         props.iter().map(draw).collect()
     };
-    let meshes = solid(props);
+    let (meshes, worn) = (solid(props), solid(&scene.worn));
     let figures = |p: &Person, near| -> Vec<_> {
         let (clip, view) = view.clip(p.pose);
         let figure = |worn: &Arc<vulkan::Worn>| Figure {
@@ -287,6 +295,17 @@ fn paint(
         (scene.quads.iter()).map(|q| (Fill::Picture(q.image.clone()), q.place, q.alpha, q.order));
     let porthole = (scene.porthole).map(|p| (real, p.place, 1., ZOrder::Window));
     let mut standing: Vec<_> = pictures.chain(porthole).filter(|v| v.2 > 0.).collect();
+    // The film is on more than one screen in some rooms.
+    let mut others = vec![];
+    if let Some(room) = &sky.room {
+        for (fill, place, alpha, order) in standing.iter().filter(|v| v.3 == ZOrder::Room) {
+            others.extend(
+                room.copies(*place)
+                    .map(|to| (fill.clone(), to, *alpha, *order)),
+            )
+        }
+    }
+    standing.extend(others);
     standing.sort_by(|a, b| far(&b.1).total_cmp(&far(&a.1)).then(a.3.cmp(&b.3)));
     let sheet = |(fill, place, alpha, order): (Fill, Placement, f32, ZOrder)| Sheet {
         fill,
@@ -339,6 +358,7 @@ fn paint(
         iris: iris.as_ref().map(|v| &v[..]),
         fixed: &fixed,
         people: &people,
+        worn: &worn,
         hands: &hands,
         meshes: &meshes,
         sheets: &sheets,
@@ -517,6 +537,7 @@ pub mod tests {
             film: film.clone(),
             quads,
             people: vec![],
+            worn: vec![],
             own: None,
             controllers: true,
             porthole: None,
@@ -560,6 +581,7 @@ pub mod tests {
                 frame: sky.frame,
                 blink: 0.,
                 drained: 0.,
+                tide: 0.,
             });
             let mut scene = world(sky, &film, vec![quad]);
             scene.room = Some(hall.whole(&sky, &Film::new(&gpu)?, None, false)?);
@@ -1037,6 +1059,7 @@ pub mod tests {
                 frame: whole.frame,
                 blink: 0.,
                 drained: 0.,
+                tide: 0.,
             }),
             ..whole
         };
@@ -1074,6 +1097,7 @@ pub mod tests {
                 frame: lit.frame,
                 blink: 0.,
                 drained: 0.,
+                tide: 0.,
             });
             let mut scene = world(lit, &film, vec![]);
             let mut film = Film::new(&gpu)?;

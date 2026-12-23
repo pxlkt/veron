@@ -46,7 +46,7 @@ export class State {
     if (!this.eyes || !body.head || !stance) return;
     const { head, hands, curls, holds } = body;
     this.dressing.step(
-      { head, hands, curls, holds, stance, mouth: [0, 0, 0], expression: null },
+      { head, hands, curls, holds, stance, ring: shell.theater.ring(shell.theater.item()), mouth: [0, 0, 0], expression: null },
       since,
     );
   }

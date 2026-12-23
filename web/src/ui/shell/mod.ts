@@ -5,6 +5,7 @@ import { type Matrix, type Pair, type Point, Pose, clamp, toRadians, wrap } from
 import { Glide, PANEL, QUICK, Tween } from "../anim.ts";
 import * as chrome from "../chrome.ts";
 import { ENVIRONMENTS, type Environment } from "../environment.ts";
+import type { Splash } from "../splash.ts";
 import { OUTPUT } from "../geom.ts";
 import { Facing, type Layout } from "../layout.ts";
 import { type Desktop, type Router, type Sample, type Spec, touch } from "../mod.ts";
@@ -28,6 +29,8 @@ import {
   type Request,
 } from "./services.ts";
 import * as share from "./share.ts";
+import * as splash from "./splash.ts";
+import * as steps from "./steps.ts";
 import * as tags from "./tags.ts";
 import * as taskbar from "./taskbar.ts";
 import * as theater from "./theater.ts";
@@ -86,6 +89,8 @@ export type Btn =
   | { Scene: theater.Scene }
   /** A seat of the room, by its place in the room's plan. */
   | { Seat: number }
+  /** Take this along of what lies in the room, or put it back. */
+  | { Item: number }
   | { TimeOfDay: theater.TimeOfDay }
   | { Size: number }
   /** Have what is on the screen louder or quieter. */
@@ -170,6 +175,11 @@ export class Shell {
   activity = new activity.State();
   share = new share.State();
   lobby = new lobby.State();
+  /** What everyone stirs the water with, where there is a pool. */
+  splash: Splash | null = null;
+  /** How everyone walks, and what there is to hear of that. */
+  steps = new steps.Steps();
+  struck: splash.Struck[] = [];
   dressing = new dressing.State();
   camera = new camera.State();
   /** What a hand has hold of. */
@@ -305,6 +315,8 @@ export function update(r: Registry, time: number): void {
   dressing.update(d, since);
   camera.update(d, since);
   s.lobby.update(d, since);
+  splash.update(d, since);
+  steps.update(d, since);
   share.update(r);
   const open = [...r.windows.values()].map((w): [number, string] => [w.id, chrome.label(w)[0]]);
   open.sort((a, b) => a[0] - b[0]);
@@ -450,7 +462,7 @@ export function click(r: Registry, b: Btn): void {
   // Back into their own, the host need not be asked.
   else if ("Seat" in b && s.lobby.guest() && b.Seat !== s.theater.seat[0].seat)
     s.send({ lobby: { seat: b.Seat } });
-  else if ("Side" in b || "Tab" in b || "Scene" in b || "TimeOfDay" in b || "Seat" in b || "Size" in b || "Volume" in b)
+  else if ("Side" in b || "Tab" in b || "Scene" in b || "TimeOfDay" in b || "Seat" in b || "Item" in b || "Size" in b || "Volume" in b)
     s.theater.click(now, b, head);
   else if ("Media" in b) s.send({ media: { id: b.Media[0], action: b.Media[1] } });
   else if ("Call" in b) s.send({ call: b.Call });
@@ -545,7 +557,7 @@ export function shortcuts(router: Router, r: Registry, sample: Sample): void {
   if (sample.face && !router.last.face) view.facing = now;
   else if (!sample.face) {
     if (view.facing !== null && s.theater.roams())
-      s.theater.sitOrStand(d, (Seat) => click(r, { Seat }));
+      s.theater.sitOrStand(d, (b) => click(r, b));
     view.facing = null;
   }
   if (sample.jump && !router.last.jump && s.theater.roams())

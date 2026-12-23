@@ -7,7 +7,7 @@ use super::*;
 use crate::avatar::{
     Avatar,
     closet::Closet,
-    figure::{RELAXED, Stance, gesture},
+    figure::{Build, RELAXED, Stance, gesture},
     photo::Shot,
 };
 use crate::lobby::{
@@ -15,6 +15,7 @@ use crate::lobby::{
     voice::Scene,
     wire::{Body, Member},
 };
+use crate::scene::Prop;
 use std::{collections::HashMap, sync::mpsc};
 /// The card, as tall as theater's panel. Then the card that shows what is typed.
 pub const CARD: f32 = 340.;
@@ -566,8 +567,10 @@ pub fn update(r: &mut Registry, since: f32) {
             people[i].wear(gpu, &member.look, || link.fetch())
         }
         let stance = s.theater.stance(o.seat, &o.body);
-        let stance = stance.unwrap_or(Stance::Standing { floor: FLOOR });
-        people[i].update(now, since, o.body, stance, link.level(o.id))
+        let stance = stance.unwrap_or(Stance::on(FLOOR));
+        let item = (link.members.iter().find(|p| p.id == o.id)).and_then(|p| p.item);
+        let ring = s.theater.ring(item);
+        people[i].update(now, since, o.body, (stance, ring), link.level(o.id))
     }
     for said in link.said.drain(..) {
         if let Some(p) = people.iter_mut().find(|p| p.id == said.id) {
@@ -601,6 +604,7 @@ pub fn update(r: &mut Registry, since: f32) {
     let playing = screen.and_then(|id| r.windows.get(&id)?.pid);
     let volume = s.theater.volume.percent() as f32 / 100.;
     m.link.tell(room, seat, body, playing, volume);
+    m.link.hold(s.theater.item());
     m.link
         .dress(s.dressing.closet.avatar(), s.dressing.closet.shown());
     if !guest {
@@ -711,6 +715,65 @@ pub fn people(r: &Registry) -> Vec<crate::scene::Person> {
             pose: at.0,
         })
         .collect()
+}
+/// Everyone else who stands, where they are in the room that stands at `frame`.
+pub fn swimmers(d: &Desktop, frame: Matrix) -> Vec<super::splash::Swimmer> {
+    let members = &d.shell.lobby.link.members;
+    let all = others(d).filter(|(p, _)| p.body.stands);
+    all.filter_map(|(p, at)| {
+        let within = |m: Matrix| Pose(Pose(at.then(m)).within(frame)).origin();
+        let (head, eyes) = (within(p.body.head?), within(p.eyes()?));
+        let build = p.dressing.figure().map(|f| f.build()).unwrap_or_default();
+        let item = members.iter().find(|m| m.id == p.id).and_then(|m| m.item);
+        // Their hands are as far from their eyes as they are large.
+        let hand = |m: Matrix| {
+            let there = within(m);
+            std::array::from_fn(|i| eyes[i] + (there[i] - head[i]) * build.small)
+        };
+        Some(super::splash::Swimmer {
+            id: 1 + u32::from(p.id),
+            eyes,
+            small: build.small,
+            ring: (d.shell.theater.ring(item)).then(|| build.waist() * build.small),
+            hands: p.body.hands.map(|h| h.map(hand)),
+        })
+    })
+    .collect()
+}
+/// What of the room everyone has on, by its place among its items, and where
+/// that is. The first is our own, if we have any.
+pub fn held(d: &Desktop) -> Vec<(usize, Matrix)> {
+    let t = &d.shell.theater;
+    let (Some(frame), Some(world)) = (frame(d), t.room().world) else {
+        return vec![];
+    };
+    let ground = &world.plan().ground;
+    let place = |item: Option<usize>, eyes: Matrix, build: Build| {
+        let small = build.small;
+        let item = item.filter(|&i| i < world.items().len())?;
+        let at = Pose(Pose(eyes).within(frame)).origin();
+        let at = Pose(ground.worn(at, build.waist() * small, t.tide(d.now))).sized(small);
+        Some((item, Pose(frame).then(at)))
+    };
+    let own = (d.shell.head).and_then(|head| place(t.item(), head, t.build));
+    let members = &d.shell.lobby.link.members;
+    let others = others(d).filter_map(|(p, at)| {
+        let item = members.iter().find(|m| m.id == p.id)?.item;
+        let build = p.dressing.figure().map(|f| f.build()).unwrap_or_default();
+        place(item, at.then(p.eyes()?), build)
+    });
+    own.into_iter().chain(others).collect()
+}
+/// The same to draw.
+pub fn worn(d: &Desktop) -> Vec<Prop> {
+    let prop = |(item, pose)| {
+        let mesh: &std::sync::Arc<_> = d.shell.theater.items.get::<usize>(item)?;
+        Some(Prop {
+            mesh: mesh.clone(),
+            pose,
+        })
+    };
+    held(d).into_iter().filter_map(prop).collect()
 }
 /// The card on its own, or the one to type on.
 pub fn draw(d: &Desktop, a: f32) -> Spec {

@@ -76,6 +76,7 @@ pub(super) fn plan() -> Plan {
     let deck = Part {
         label: Some(("Deck", [0., 2.5])),
         screen: SCREEN,
+        copies: vec![],
         stage: vec![[-w, RAIL], [w, RAIL], [w, -4.7], [-w, -4.7]],
         across: SCREEN.across(),
         area: [[-far; 2], [far, FRONT]],
@@ -133,9 +134,16 @@ fn ground() -> Ground {
     walls.extend([-EDGE, DIVIDER, EDGE].map(|x| around([x, FRONT - 0.17], [0.24, 0.28])));
     walls.extend(interior::walls());
     Ground {
-        floors: vec![Floor::new([[-9.; 2], [9., 12.]], FLOOR)],
+        floors: vec![
+            Floor::new([[-9.; 2], [9., 12.]], FLOOR).of(Tread::Boards),
+            Floor::new([[-9., FRONT], [9., 12.]], FLOOR),
+            // The rugs by the bed and before the television.
+            Floor::new([[2.62, 7.34], [6.38, 10.78]], FLOOR).of(Tread::Carpet),
+            Floor::new([[-6.42, 5.08], [-2.74, 9.22]], FLOOR).of(Tread::Carpet),
+        ],
         walls,
         water: None,
+        pool: None,
     }
 }
 #[cfg(test)]

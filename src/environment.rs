@@ -5,7 +5,7 @@ mod world;
 use crate::vulkan::{Kernel, Texture};
 use anyhow::Result;
 pub use hall::{Hall, Standing};
-pub use world::{Screen, Seat, World, walk};
+pub use world::{Item, Screen, Seat, World, splash, tide, walk};
 impl Texture {
     pub fn environment(
         &mut self,
@@ -71,7 +71,7 @@ impl Environment {
     }
 }
 use crate::{
-    geom::Matrix,
+    geom::{Matrix, Placement, Pose},
     ui::{Desktop, shell::theater::Glow},
     vulkan::{Gpu, Image},
 };
@@ -104,10 +104,31 @@ pub struct Room {
     pub blink: f32,
     /// How much of all color has gone, once they fell out of it.
     pub drained: f32,
+    /// The time that waves go by: world/waves.rs.
+    pub tide: f32,
 }
 impl Room {
     pub fn screen(&self) -> Screen {
         self.world.plan().parts[self.part].screen
+    }
+    /// Where else something on that screen is shown, on other screens.
+    pub fn copies(&self, place: Placement) -> impl Iterator<Item = Placement> {
+        let (Self { frame, amount, .. }, screen) = (*self, self.screen());
+        let on = Pose(place.pose).within(Pose(frame).then(screen.pose()));
+        // They are of the room, and none are there before it is.
+        let copies = &self.world.plan().parts[self.part].copies;
+        copies.iter().filter(move |_| amount > 0.5).map(move |to| {
+            let k = (to.half[0] / screen.half[0]).min(to.half[1] / screen.half[1]);
+            let mut on = on;
+            for row in &mut on {
+                row[3] *= k
+            }
+            Placement {
+                pose: Pose(Pose(Pose(frame).then(to.pose())).then(on)).squared(),
+                size: place.size.map(|v| v * k),
+                curve: place.curve,
+            }
+        })
     }
 }
 /// How the environment looks at one moment: which one, how lit, and where

@@ -5,9 +5,12 @@
 use super::{EAR, RATE, SOUND};
 use crate::{environment::World, lobby::wire::Room};
 
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Acoustics {
     /// What it is called in the address browsers find it at.
-    pub name: &'static str,
+    #[serde(deserialize_with = "kept")]
+    pub name: Name,
     /// From wall to wall, floor to ceiling and front to back, in meters, and
     /// where in that one listens from.
     size: [f32; 3],
@@ -22,6 +25,19 @@ pub struct Acoustics {
     /// Under the sky, where a sound is gone once it is past: only what is right
     /// there answers, and nothing goes on after that.
     open: bool,
+    /// What it is heard to do by itself, of assets/ambience.
+    #[serde(default, deserialize_with = "bed")]
+    pub ambience: Option<Name>,
+}
+/// serde takes a reference it can see for one into the file.
+type Name = &'static str;
+/// A world's file is read once, and its names stay.
+fn kept<'de, D: serde::Deserializer<'de>>(d: D) -> Result<&'static str, D::Error> {
+    let name: String = serde::Deserialize::deserialize(d)?;
+    Ok(name.leak())
+}
+fn bed<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<&'static str>, D::Error> {
+    kept(d).map(Some)
 }
 const PLACES: [Acoustics; 6] = [
     // Large, with a carpet, curtains and a hundred soft seats: a cinema is
@@ -34,6 +50,7 @@ const PLACES: [Acoustics; 6] = [
         times: [0.6, 0.42, 0.26],
         wet: 0.13,
         open: false,
+        ambience: None,
     },
     // Open air: the wood below and the glass behind.
     Acoustics {
@@ -44,6 +61,7 @@ const PLACES: [Acoustics; 6] = [
         times: [0.; 3],
         wet: 0.04,
         open: true,
+        ambience: None,
     },
     Acoustics {
         name: "Living",
@@ -53,6 +71,7 @@ const PLACES: [Acoustics; 6] = [
         times: [0.42, 0.34, 0.24],
         wet: 0.12,
         open: false,
+        ambience: None,
     },
     // Small, and mostly bed.
     Acoustics {
@@ -63,6 +82,7 @@ const PLACES: [Acoustics; 6] = [
         times: [0.28, 0.22, 0.15],
         wet: 0.08,
         open: false,
+        ambience: None,
     },
     // Nothing but the wood below, and slats behind that let most of it out.
     Acoustics {
@@ -73,6 +93,7 @@ const PLACES: [Acoustics; 6] = [
         times: [0.; 3],
         wet: 0.03,
         open: true,
+        ambience: Some("lake"),
     },
     // Small, of boards that give, with a rug, a bed and a sofa.
     Acoustics {
@@ -83,20 +104,29 @@ const PLACES: [Acoustics; 6] = [
         times: [0.34, 0.26, 0.18],
         wet: 0.1,
         open: false,
+        ambience: Some("cabin"),
     },
 ];
 /// The place's name, for ears in this part of the room. Without a room nothing
 /// answers.
 pub fn name(room: &Room, part: usize) -> Option<&'static str> {
-    let parts: &[_] = match room.world? {
+    named(room.world?, part)
+}
+pub fn named(world: World, part: usize) -> Option<&'static str> {
+    if let Some(file) = world.file() {
+        return file.sounds.get(part).map(|s| s.name);
+    }
+    let parts: &[_] = match world {
         World::Cinema => &["Cinema"],
         World::Penthouse => &["Deck", "Living", "Bedroom"],
         World::Lake => &["Lake", "Cabin"],
+        _ => &[],
     };
     parts.get(part).copied()
 }
 pub fn of(name: &str) -> Option<&'static Acoustics> {
-    PLACES.iter().find(|p| p.name == name)
+    let files = World::ALL.into_iter().filter_map(World::file);
+    (PLACES.iter().chain(files.flat_map(|f| &f.sounds))).find(|p| p.name == name)
 }
 /// Reflections of up to this many walls are told apart, and for this long.
 const BOUNCES: i32 = 2;
@@ -258,10 +288,21 @@ impl Acoustics {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// How each place sounds, as files to listen to or to play a voice through.
+    #[test]
+    #[ignore = "writes every place's answer to VERON_SOUNDS_DIR"]
+    fn every_place_can_be_listened_to() {
+        let dir = std::path::PathBuf::from(std::env::var_os("VERON_SOUNDS_DIR").unwrap());
+        let files = World::ALL.into_iter().filter_map(World::file);
+        for place in PLACES.iter().chain(files.flat_map(|f| &f.sounds)) {
+            std::fs::write(dir.join(format!("{}.wav", place.name)), place.wav()).unwrap()
+        }
+    }
     #[test]
     fn every_place_answers_as_it_should() {
         let mut lengths = vec![];
-        for place in &PLACES {
+        let files = World::ALL.into_iter().filter_map(World::file);
+        for place in PLACES.iter().chain(files.flat_map(|f| &f.sounds)) {
             let answer = place.answer();
             let energy = |part: &[f32]| part.iter().map(|v| v * v).sum::<f32>();
             for ear in &answer {

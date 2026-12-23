@@ -46,6 +46,7 @@ enum Say {
     Seat(usize),
     Muted(bool),
     Look(Look),
+    Item(Option<usize>),
     Body(Body),
     Voice(Bytes),
 }
@@ -165,6 +166,9 @@ impl Link {
     pub fn mute(&self, muted: bool) {
         let _ = self.say.send(Say::Muted(muted));
     }
+    pub fn hold(&self, item: Option<usize>) {
+        let _ = self.say.send(Say::Item(item));
+    }
     pub fn look(&self, look: Look) {
         let _ = self.say.send(Say::Look(look));
     }
@@ -237,6 +241,7 @@ async fn attend(
                     }
                     Some(Say::Seat(seat)) => text(&FromGuest::Seat(seat))?,
                     Some(Say::Muted(muted)) => text(&FromGuest::Muted(muted))?,
+                    Some(Say::Item(item)) => text(&FromGuest::Item(item))?,
                     Some(Say::Look(look)) => text(&FromGuest::Look(look))?,
                     Some(Say::Voice(opus)) => {
                         let bytes = [&[Kind::Voice as u8], &opus[..]].concat();

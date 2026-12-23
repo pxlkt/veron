@@ -1,5 +1,6 @@
 //! Exports room plans, the mesh of Stillwater and Vulkan parity reference renders for the browser client (`web/generated`, `web/parity`).
 use super::*;
+use crate::lobby::voice::acoustics;
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -10,6 +11,19 @@ struct WorldJson {
     name: &'static str,
     has_daylight: bool,
     plan: &'static Plan,
+    /// What can be taken along in it, whose meshes are in items.bin.
+    items: &'static [Item],
+    /// What a world that is a file has in place of code of its own: how many of
+    /// its parts have a picture all round, and how each sounds.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    own: Option<OwnJson>,
+    /// What each part is heard to do by itself.
+    ambience: Vec<Option<&'static str>>,
+}
+#[derive(Serialize)]
+struct OwnJson {
+    tiles: usize,
+    sounds: Vec<&'static str>,
 }
 /// By name, in the order that theater's panel has them.
 struct Worlds;
@@ -20,6 +34,14 @@ impl Serialize for Worlds {
                 name: w.name(),
                 has_daylight: w.has_daylight(),
                 plan: w.plan(),
+                items: w.items(),
+                own: w.file().map(|f| OwnJson {
+                    tiles: f.light.hearts.len(),
+                    sounds: f.sounds.iter().map(|s| s.name).collect(),
+                }),
+                ambience: (0..w.plan().parts.len())
+                    .map(|p| acoustics::of(acoustics::named(*w, p)?)?.ambience)
+                    .collect(),
             };
             (format!("{w:?}"), world)
         }))
@@ -67,6 +89,41 @@ fn encode_plain(mesh: &Builder) -> (Vec<u8>, [usize; 5]) {
     (out, passes.map(|p| p.len() / 3))
 }
 
+/// What can be taken along in every world, one after another: how many corners
+/// and indices each has, then its places, normals, colors and triangles.
+fn encode_items() -> Vec<u8> {
+    let mut out = b"VRI1".to_vec();
+    for world in World::ALL {
+        for item in world.items() {
+            let (corners, indices) = world.file().unwrap().mesh(&item.thing);
+            out.extend((corners.len() as u32).to_le_bytes());
+            out.extend((indices.len() as u32).to_le_bytes());
+            let places: Vec<_> = (corners.iter())
+                .map(|c| c.0.map(|v| (v * 4096.).round() as i32))
+                .collect();
+            let normals: Vec<_> = (corners.iter())
+                .map(|c| {
+                    let long = crate::geom::dot(c.1, c.1).sqrt();
+                    let [x, y, z] = c.1.map(|v| (v / long * 32767.).round() as i16);
+                    [x, y, z, 0]
+                })
+                .collect();
+            let colors: Vec<_> = (corners.iter())
+                .map(|c| {
+                    let [r, g, b] = file::color(c.2);
+                    [r, g, b, 255]
+                })
+                .collect();
+            let indices: Vec<_> = indices.iter().map(|&i| [i]).collect();
+            bake::each(&mut out, &places, 4);
+            bake::each(&mut out, &normals, 2);
+            bake::each(&mut out, &colors, 1);
+            bake::each(&mut out, &indices, 4)
+        }
+    }
+    out
+}
+
 #[test]
 #[ignore = "exports room plans and meshes for the web client"]
 fn export_web_rooms() -> Result<()> {
@@ -81,7 +138,8 @@ fn export_web_rooms() -> Result<()> {
     let (bytes, passes) = encode_plain(&mesh);
     eprintln!("{passes:?} triangles, {} bytes", bytes.len());
     if let Some(dir) = &dir {
-        std::fs::write(Path::new(dir).join("lake.bin"), &bytes)?
+        std::fs::write(Path::new(dir).join("lake.bin"), &bytes)?;
+        std::fs::write(Path::new(dir).join("items.bin"), encode_items())?
     }
     Ok(())
 }
@@ -98,6 +156,11 @@ struct ParityRoom {
     frame: Matrix,
     blink: f32,
     drained: f32,
+    #[serde(default)]
+    tide: f32,
+    /// Someone jumped into the pool there: x, z and how many seconds ago.
+    #[serde(default)]
+    plunge: Option<[f32; 3]>,
 }
 
 #[derive(Deserialize)]
@@ -140,6 +203,13 @@ struct ParityGlass {
     word: bool,
 }
 
+/// Something of the room's that someone has on.
+#[derive(Deserialize)]
+struct ParityProp {
+    item: usize,
+    pose: Matrix,
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ParityView {
@@ -159,6 +229,8 @@ struct ParityView {
     screen: Option<ParityScreen>,
     #[serde(default)]
     beams: Vec<ParityBeam>,
+    #[serde(default)]
+    worn: Vec<ParityProp>,
     glass: Option<ParityGlass>,
 }
 
@@ -268,6 +340,7 @@ fn render_web_parity() -> Result<()> {
             frame: r.frame,
             blink: r.blink,
             drained: r.drained,
+            tide: r.tide,
         });
 
         let sky = Sky {
@@ -367,7 +440,20 @@ fn render_web_parity() -> Result<()> {
                     e.insert(Hall::small(&gpu, r.world)?)
                 }
             };
-            scene.room = Some(hall.whole(&sky, film, screen_tex, false)?)
+            let pool = r.world.plan().ground.pool.as_ref();
+            let told = v.room.as_ref().unwrap();
+            if let Some(pool) = pool {
+                hall.stir(&match told.plunge {
+                    Some([x, z, ago]) => splash::tests::plunge([x, z], r.tide, ago),
+                    None => splash::Splash::new(pool),
+                })?
+            }
+            scene.room = Some(hall.whole(&sky, film, screen_tex, false)?);
+            let prop = |p: &ParityProp| {
+                let mesh = r.world.item(&gpu, &r.world.items()[p.item])?;
+                Ok(crate::scene::Prop { mesh, pose: p.pose })
+            };
+            scene.worn = v.worn.iter().map(prop).collect::<Result<_>>()?
         }
 
         let beams: Vec<Beam> = v

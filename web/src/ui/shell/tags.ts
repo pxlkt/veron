@@ -123,7 +123,7 @@ export class Person {
   }
   /** They are here now, sitting or standing like this, and speak this loud if
    *  they do. */
-  update(now: number, since: number, body: Body, stance: Stance, level: number | null): void {
+  update(now: number, since: number, body: Body, stance: Stance, ring: boolean, level: number | null): void {
     const [was, is] = [this.body.head, body.head];
     // Who is somewhere else all of a sudden did not go there.
     const gone = was && is && Math.hypot(...is.map((row, i) => row[3] - was[i]![3])) > GONE;
@@ -152,7 +152,7 @@ export class Person {
       const { head, hands, curls, holds } = this.body;
       const { expression } = this;
       this.dressing.step(
-        { head, hands, curls, holds, stance, mouth: [open, wide!, round!], expression },
+        { head, hands, curls, holds, stance, ring, mouth: [open, wide!, round!], expression },
         since,
       );
     }

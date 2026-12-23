@@ -96,7 +96,14 @@ impl Person {
     }
     /// They are here now, sitting or standing like this, and speak this loud
     /// if they do.
-    pub fn update(&mut self, now: f32, since: f32, body: Body, stance: Stance, level: Option<f32>) {
+    pub fn update(
+        &mut self,
+        now: f32,
+        since: f32,
+        body: Body,
+        (stance, ring): (Stance, bool),
+        level: Option<f32>,
+    ) {
         let far = |(from, to): (Matrix, Matrix)| {
             let by: [f32; 3] = std::array::from_fn(|i| to[i][3] - from[i][3]);
             crate::geom::dot(by, by) > GONE * GONE
@@ -136,6 +143,7 @@ impl Person {
                 curls: self.body.curls,
                 holds: self.body.holds,
                 stance,
+                ring,
                 mouth: [open, wide, round],
                 expression: self.expression.as_deref(),
             };
@@ -380,10 +388,28 @@ mod tests {
         assert!(*w <= WIDEST + 1. && *h < TEXT * talk::PLAIN * (LINES + 0.5));
         assert!(*h > TEXT * talk::PLAIN * 1.5);
         // It goes once there was time to read it.
-        p.update(p.until - 0.1, 0.01, Body::default(), Stance::Shown, None);
+        p.update(
+            p.until - 0.1,
+            0.01,
+            Body::default(),
+            (Stance::Shown, false),
+            None,
+        );
         assert_eq!(p.shown.target(), 1.);
-        p.update(p.until + 0.1, 0.01, Body::default(), Stance::Shown, None);
-        p.update(p.until + 1., 0.01, Body::default(), Stance::Shown, None);
+        p.update(
+            p.until + 0.1,
+            0.01,
+            Body::default(),
+            (Stance::Shown, false),
+            None,
+        );
+        p.update(
+            p.until + 1.,
+            0.01,
+            Body::default(),
+            (Stance::Shown, false),
+            None,
+        );
         assert!(p.words.is_none());
         // One word that is too long is cut nowhere, and shows nothing wrong.
         p.say(9., &"é".repeat(900));

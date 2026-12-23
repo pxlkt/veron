@@ -145,7 +145,7 @@ impl Ours {
     }
 }
 /// Give a stream what it asks for.
-fn fill(stream: &pw::stream::Stream, play: impl FnOnce(&mut [[f32; 2]])) {
+pub fn fill(stream: &pw::stream::Stream, play: impl FnOnce(&mut [[f32; 2]])) {
     let Some(mut buffer) = stream.dequeue_buffer() else {
         return;
     };

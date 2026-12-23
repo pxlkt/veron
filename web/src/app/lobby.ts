@@ -2,7 +2,7 @@
 //! it as they are seen. src/ui/shell/lobby.rs is Veron's own.
 import { needs } from "../avatar/folder.ts";
 import { type Bytes, type Look, sameParts } from "../avatar/mod.ts";
-import type { World } from "../ui/environment.ts";
+import { type World, soundsOf } from "../ui/environment.ts";
 import { type Matrix, Pose } from "../ui/geom.ts";
 import type { Desktop } from "../ui/mod.ts";
 import { heads, own as seat, place as placeOf } from "../ui/shell/lobby.ts";
@@ -19,8 +19,8 @@ const OFTEN = 33;
 /** Where it is kept whether their microphone is off. */
 const MUTED = "muted";
 /** What the parts of each room sound like, as `name` in
- *  src/lobby/voice/acoustics.rs has them. */
-const SOUNDS: Record<World, string[]> = {
+ *  src/lobby/voice/acoustics.rs has them. A file says so itself. */
+const SOUNDS: Partial<Record<World, string[]>> = {
   Cinema: ["Cinema"],
   Penthouse: ["Deck", "Living", "Bedroom"],
   Lake: ["Lake", "Cabin"],
@@ -29,6 +29,8 @@ const SOUNDS: Record<World, string[]> = {
  *  time, this many times. */
 const AGAIN = 500;
 const TRIES = 6;
+/** A host that has not taken something in is told again after this long. */
+const HOLDS = 2000;
 
 export interface Hears {
   /** We are in. */
@@ -47,6 +49,8 @@ export class Lobby {
   /** How everyone sees us, and what of it the host has got. */
   private shown: Look | null = null;
   private brought = new Set<string>();
+  /** What we last told the host that we have on, and when. */
+  private held: { item: number | null; at: number } | null = null;
   constructor(
     private d: Desktop,
     context: AudioContext,
@@ -142,6 +146,16 @@ export class Lobby {
     this.voice.mute(muted);
     this.say({ muted });
   }
+  /** Have everyone see this on us, of what the room has. */
+  private hold(item: number | null, time: number): void {
+    const { members, own } = this.d.shell.lobby;
+    const me = members.find((p) => p.id === own);
+    // Again after a while, should the host have been elsewhere by then.
+    if (!me || (me.item ?? null) === item) return;
+    if (this.held?.item === item && time - this.held.at < HOLDS) return;
+    this.held = { item, at: time };
+    this.say({ item });
+  }
   /** Have everyone see us as we have dressed. */
   private dress(): void {
     const { closet } = this.d.shell.dressing;
@@ -178,8 +192,9 @@ export class Lobby {
     }
     if (lobby.own === null) return;
     this.dress();
+    this.hold(theater.item(), time);
     // Without a room nothing answers.
-    const parts = theater.immersion.target() > 0 ? SOUNDS[theater.room] : [];
+    const parts = theater.immersion.target() > 0 ? (soundsOf(theater.room) ?? SOUNDS[theater.room] ?? []) : [];
     // As far as it is in the room, whatever size we are.
     const frame = placeOf(this.d)?.[1] ?? seat(this.d);
     const within = (m: Matrix) => Pose(Pose(m).within(frame)).squared();
