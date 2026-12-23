@@ -452,9 +452,9 @@ fn play(export: &mut Export, name: &str, steps: Vec<Step>) -> Result<Value> {
                     std::thread::sleep(std::time::Duration::from_millis(1));
                     super::update(r, ms)
                 }
-                // It has no inbox, and what is told of there depends on the
-                // machine.
-                r.desktop.shell.notifications = Default::default()
+                // It has no inbox but tells of who joins. What else is told of
+                // depends on the machine.
+                r.desktop.shell.notifications.only_ours()
             }
             Press(b) => click(&mut app.server.registry, b),
             Hover(b) => app.server.registry.desktop.highlights.hover = b.map(Lit::Shell),
@@ -1463,7 +1463,13 @@ fn cases() -> Vec<(&'static str, Vec<Step>)> {
         all[1].1 = 17;
         all
     };
-    let three: &[_] = &[("Pxl", 18), ("Fox", 17), ("Someone with a long name", 3)];
+    const FOUR: &[(&str, usize)] = &[
+        ("Pxl", 18),
+        ("Fox", 17),
+        ("Someone with a long name", 3),
+        ("Ada", 5),
+    ];
+    let three = &FOUR[..3];
     let mut steps = theater();
     steps.extend([
         Hover(Some(Btn::Lobby(lobby::Act::Type(lobby::Field::Code)))),
@@ -1540,11 +1546,28 @@ fn cases() -> Vec<(&'static str, Vec<Step>)> {
         At(11400),
         Look(None),
         At(12400),
-        Lobby(None, &[]),
+        // Some go, and others come.
+        Lobby(Some(1), three),
+        Others(&TURNED, &[]),
+        At(12410),
+        Look(None),
+        Lobby(Some(1), FOUR),
+        Others(&TURNED, &[]),
         At(12420),
         At(12600),
         Look(None),
         At(13400),
+        Look(Some("lobby-joined")),
+        At(16950),
+        At(17100),
+        Look(None),
+        At(17500),
+        Look(None),
+        Lobby(None, &[]),
+        At(17520),
+        At(17700),
+        Look(None),
+        At(18500),
         Look(None),
     ]);
     cases.push(("lobby", steps));

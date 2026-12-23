@@ -95,7 +95,7 @@ that leads somewhere wants a step in `cases` of src/ui/shell/web.rs.
 
 | Rust | here |
 | --- | --- |
-| src/ui/shell/{theater,lobby,dressing,camera,grab,tags,now,activity,share,splash,steps,taskbar,talk,canvas,control,pins,services,mod}.rs | web/src/ui/shell/ |
+| src/ui/shell/{theater,lobby,dressing,camera,grab,tags,now,activity,share,splash,steps,taskbar,talk,canvas,control,pins,notifications,services,mod}.rs | web/src/ui/shell/ |
 | src/ui/{anim,highlight,mod}.rs, src/hold.rs | web/src/ui/ |
 | src/{geom,layout,registry,input,chrome,environment,icons,glyph}.rs, as far as theater goes by them | web/src/ui/ |
 | Pango, Cairo's part in canvas.rs | web/src/ui/pango.ts, web/src/ui/shell/canvas.ts |
@@ -169,6 +169,8 @@ millisecond of JavaScript for four of them at once.
   on the taskbar, and a lobby is always in the host's room.
 - lobbies of their own: those need a server on the host's computer
 - sending an avatar to someone, which only a host does
+- the list of notifications, which is on the taskbar. Toasts tell of who joins a
+  lobby.
 - the sounds of cues, which are the user's own files. Controllers do pulse.
 - a room that goes quiet for music elsewhere: a page cannot tell
   what else plays, only its own film. The room is silent before the first press, as pages

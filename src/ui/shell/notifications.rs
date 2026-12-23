@@ -55,6 +55,15 @@ impl Inbox {
     pub fn items(&self) -> &[Notice] {
         &self.items
     }
+    /// Forget what apps have told of, which is another on every machine.
+    #[cfg(test)]
+    pub fn only_ours(&mut self) {
+        let shown = self.items.first().is_some_and(|v| v.glyph.is_some());
+        self.items.retain(|v| v.glyph.is_some());
+        self.toast = self.toast.filter(|_| shown);
+        // The mark for this is on the list's button.
+        self.unread = false
+    }
     pub fn read(&mut self) {
         self.unread = false;
     }
@@ -79,7 +88,11 @@ const CARD_RADIUS: f32 = 20.;
 const ACTION: [f32; 2] = [92., 28.];
 fn card(c: &mut Canvas, v: &Notice, y: f32) {
     c.fill([0., y, WIDTH, CARD], CARD_RADIUS, GLASS);
-    c.icon([14., y + 15., 32., 32.], &v.icon, 1.);
+    let icon = [14., y + 15., 32., 32.];
+    match v.glyph {
+        Some(glyph) => c.glyph(glyph, icon, 26., Ink::Bright),
+        None => c.icon(icon, &v.icon, 1.),
+    }
     if !v.note.is_empty() || v.action.is_some() {
         // veron's own: what happened, then small print beside its button.
         let right = WIDTH - 14.;
@@ -155,7 +168,9 @@ fn risen(d: &Desktop) -> Option<f32> {
     let s = &d.shell;
     let elapsed = d.now - s.notifications.toast?;
     let leaving = elapsed - RISE_TIME - STAY;
-    if leaving >= SINK_TIME || s.theater.open {
+    // Apps do not come between them and a film, but who joins them there does.
+    let ours = (s.notifications.items.first()).is_some_and(|v| v.glyph.is_some());
+    if leaving >= SINK_TIME || s.theater.open && !ours {
         return None;
     }
     Some(if leaving > 0. {
@@ -174,7 +189,14 @@ pub fn toast(d: &Desktop) -> Option<Spec> {
     let mut c = Canvas::new(WIDTH, CARD);
     // Pressed anywhere it opens the list, but for its button, which is on
     // top of that.
-    if s.open.is_none() {
+    #[allow(unused_mut)]
+    let mut opens = s.open.is_none();
+    #[cfg(test)]
+    {
+        // A browser has no list.
+        opens &= !s.lobby.browser
+    }
+    if opens {
         c.hit(
             [0., 0., WIDTH, CARD],
             CARD_RADIUS,
@@ -194,6 +216,20 @@ pub fn toast(d: &Desktop) -> Option<Spec> {
 mod tests {
     use super::*;
     use crate::ui::{Action, touch};
+    #[test]
+    fn in_theater_only_who_joins_is_told_of() {
+        let mut d = Desktop::default();
+        d.shell.theater.open = true;
+        for (glyph, shown) in [(None, false), (Some(Glyph::Group), true)] {
+            let notice = Notice {
+                glyph,
+                ..Default::default()
+            };
+            d.shell.notifications.push(notice, 0., false);
+            d.now = 1.;
+            assert_eq!(toast(&d).is_some(), shown)
+        }
+    }
     #[test]
     fn a_toasts_button_is_pressed_on_the_toast() {
         let mut d = Desktop::default();

@@ -253,6 +253,9 @@ pub struct Notice {
     /// Small print under the message, for notices from veron itself.
     #[serde(skip)]
     pub note: String,
+    /// Its picture in place of an app's icon, for notices from veron itself.
+    #[serde(skip)]
+    pub glyph: Option<Glyph>,
     /// A button on the card, for notices from veron itself.
     #[serde(skip)]
     pub action: Option<Btn>,

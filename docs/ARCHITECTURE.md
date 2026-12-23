@@ -217,6 +217,14 @@ you squarely. All of it to one side, it faces you with its middle.
 Joining, resizing or taking a window out moves the group only as far as
 the others make it.
 
+- A window opens in the group you face: beside the window your head points
+  at if that is at an end of its row, or else at the nearest free place, right
+  before left and the side before above. None of the others moves for it.
+  Facing no group, or with no room there, it opens on its own in front of you.
+- Windows replace each other: a browser's profile picker closes and its window
+  opens, in either order. A window that opened in a group takes a place in it if
+  the one you faced closes within 4 seconds, and one that opens within 4 seconds of
+  another closing goes where that was. Moved by hand, it stays where it is.
 - Grip a pill with either controller and release it on a drop zone above,
   below, left or right of a window in another group to join it there:
   above or below any column, or beside the outermost window of a row.
@@ -659,6 +667,8 @@ desktop stays where it is.
   sounds: it plays WAV files put in `~/.local/share/veron/sounds`, such as
   `pickup.wav`, and is silent without them. Game mode is felt only, with dictation's rising
   and falling patterns.
+- Who joins a lobby is told of with a toast, in theater too, where those of apps
+  stay away. Do Not Disturb has none.
 - Game mode, in theater only: knock the controllers together twice and they
   become a virtual Xbox 360 pad for the game (a uinput device,
   045e:028e, with phys `veron/gamepad`), so SDL, Steam Input and Proton

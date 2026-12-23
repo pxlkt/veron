@@ -18,6 +18,7 @@ import * as dressing from "./dressing.ts";
 import * as grab from "./grab.ts";
 import * as lobby from "./lobby.ts";
 import * as me from "./me.ts";
+import * as notifications from "./notifications.ts";
 import * as now from "./now.ts";
 import { Pins } from "./pins.ts";
 import {
@@ -180,6 +181,7 @@ export class Shell {
   /** How everyone walks, and what there is to hear of that. */
   steps = new steps.Steps();
   struck: splash.Struck[] = [];
+  notifications = new notifications.Inbox();
   dressing = new dressing.State();
   camera = new camera.State();
   /** What a hand has hold of. */
@@ -392,6 +394,8 @@ export function surfaces(r: Registry): Spec[] {
     }
     out.push(spec);
   }
+  const toast = notifications.toast(d);
+  if (toast) out.push(toast);
   theater.extras(r, out);
   tags.draw(d, out);
   const window = camera.draw(d);

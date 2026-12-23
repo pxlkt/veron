@@ -162,6 +162,8 @@ pub struct State {
     film: Option<Id>,
     /// Everyone else.
     pub people: Vec<tags::Person>,
+    /// Who was here in the last frame, or nobody outside of a lobby.
+    here: Vec<u16>,
     /// Pictures of everyone, by who they are, and the last frame's code.
     pub(super) portraits: HashMap<u16, String>,
     hosted: bool,
@@ -518,12 +520,42 @@ pub fn body(d: &Desktop) -> Body {
         camera: camera::shown(d).map(within),
     }
 }
+/// Tell of whoever has come since the last frame. Those who were here
+/// before us have not come.
+fn greet(d: &mut Desktop) {
+    let s = &mut d.shell;
+    let link = &s.lobby.link;
+    let own = link.own();
+    let inside = link.members.iter().any(|p| p.id == own);
+    let here: Vec<u16> = (link.members.iter())
+        .filter(|_| inside)
+        .map(|p| p.id)
+        .collect();
+    let was = std::mem::replace(&mut s.lobby.here, here);
+    if !inside || !was.contains(&own) {
+        return;
+    }
+    let members = &s.lobby.link.members;
+    let silent = s.control.dnd || s.open.is_some();
+    for p in members.iter().filter(|p| !was.contains(&p.id)) {
+        let notice = services::Notice {
+            app: "Lobby".into(),
+            message: format!("{} joined", p.name),
+            note: format!("{} in the lobby", members.len()),
+            glyph: Some(Glyph::Group),
+            ..Default::default()
+        };
+        s.notifications.push(notice, d.now, silent)
+    }
+}
 pub fn update(r: &mut Registry, since: f32) {
     let d = &mut r.desktop;
     let (now, head, body) = (d.now, aside(d), body(d));
     let s = &mut d.shell;
     let was = s.lobby.link.guest();
     s.lobby.link.poll();
+    greet(d);
+    let s = &mut d.shell;
     if !s.lobby.opened
         && let Some(page) = s.lobby.link.page()
     {

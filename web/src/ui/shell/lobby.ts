@@ -98,6 +98,8 @@ export class State {
   people: tags.Person[] = [];
   /** Pictures of everyone, by who they are. */
   portraits = new Map<number, string>();
+  /** Who was here in the last frame, or nobody outside of a lobby. */
+  private here: number[] = [];
   /** Whose page is open. */
   who: number | null = null;
   private heard = new Map<number, Volume>();
@@ -124,8 +126,24 @@ export class State {
   guest(): boolean {
     return this.own !== null;
   }
+  /** Tell of whoever has come since the last frame. Those who were here
+   *  before us have not come. */
+  private greet(d: Desktop): void {
+    const { own, members } = this;
+    const inside = members.some((p) => p.id === own);
+    const was = this.here;
+    this.here = inside ? members.map((p) => p.id) : [];
+    if (!inside || !was.includes(own!)) return;
+    const silent = d.shell.open !== null;
+    for (const { id, name } of members) {
+      if (was.includes(id)) continue;
+      const note = `${members.length} in the lobby`;
+      d.shell.notifications.push({ message: `${name} joined`, note, glyph: "Group" }, d.now, silent);
+    }
+  }
   update(d: Desktop, since: number): void {
     const { now, shell } = d;
+    this.greet(d);
     if (!this.guest()) {
       this.heard.clear();
       shell.dressing.closet.giveBack();

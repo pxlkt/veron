@@ -38,6 +38,11 @@ const MOST_TILT: f32 = 0.8;
 const ASTRAY: f32 = 0.8;
 /// How squarely a window has to face the user to be usable.
 const EDGE_ON: f32 = 0.15;
+/// A window is faced while the head points no farther past its edge than this,
+/// as an angle: eyes wander about that far on their own.
+const FACED: f32 = 0.3;
+/// A window that opens this many seconds around another closing replaces it.
+const GRACE: f32 = 4.;
 
 /// Windows that move together: columns side by side, each a stack of cells
 /// from the bottom row up. A cell may be empty, under a window that joined
@@ -497,6 +502,12 @@ pub struct Layout {
     /// Groups just let go of, by a window of each: where they are shown on
     /// the last bit of the way to where they stand, in the world's frame.
     settling: Vec<(Id, Trail)>,
+    /// Windows that have just opened in the group of one the user faced, which
+    /// one, and for how many seconds yet they take its place if it closes.
+    newcomers: Vec<(Id, Id, f32)>,
+    /// Where a window has just closed, as in `hidden`, and for how many seconds
+    /// yet the next to open goes there.
+    vacant: Option<(Matrix, Option<Zone>, f32)>,
     /// Where the user's head really is in the room, once that is known.
     pub head: Option<Matrix>,
 }
@@ -511,6 +522,8 @@ impl Default for Layout {
             lean: Lean::default(),
             drag: None,
             settling: vec![],
+            newcomers: vec![],
+            vacant: None,
             head: None,
         }
     }
@@ -783,12 +796,95 @@ impl Layout {
                     self.groups[i].at = self.cleared(&self.groups[i])
                 }
             }
-            None => {
-                let mut g = Group::solo(around(0., HOME_RISE, HOME), id);
-                g.at = self.opening(&g);
-                self.groups.push(g)
+            None => self.enter(id),
+        }
+    }
+    /// A window opens: where one has just closed, or else in the group the user
+    /// faces, or else on its own.
+    fn enter(&mut self, id: Id) {
+        if let Some((at, beside, _)) = self.vacant.take() {
+            if !beside.is_some_and(|zone| self.join(zone, id)) {
+                self.stand(id, at)
+            }
+            return;
+        }
+        if let Some(to) = self.faced()
+            && let Some(zone) = self.room_beside(to, id)
+            && self.join(zone, id)
+        {
+            self.newcomers.push((id, to, GRACE));
+            return;
+        }
+        let mut g = Group::solo(around(0., HOME_RISE, HOME), id);
+        g.at = self.opening(&g);
+        self.groups.push(g)
+    }
+    /// The window the user faces, once it is known where their head is.
+    fn faced(&self) -> Option<Id> {
+        let head = Pose(Pose(self.head?).within(self.frame()));
+        let (eyes, gaze) = (head.origin(), head.axis(2).map(|v| -v));
+        let off = |t: &Tile| {
+            let at = Pose(t.at);
+            let to: [f32; 3] = std::array::from_fn(|i| t.at[i][3] - eyes[i]);
+            let far = dot(to, to).sqrt();
+            // Its back is no use to them.
+            if -dot(to, at.axis(2)) < EDGE_ON * far {
+                return None;
+            }
+            // The point of it nearest to where they look, as far away as it is.
+            let [w, h] = self.size(t.id);
+            let look: [f32; 3] = std::array::from_fn(|i| gaze[i] * far - to[i]);
+            let near = at.apply([
+                dot(look, at.axis(0)).clamp(-w / 2., w / 2.),
+                dot(look, at.axis(1)).clamp(-h / 2., h / 2.),
+                0.,
+            ]);
+            let way: [f32; 3] = std::array::from_fn(|i| near[i] - eyes[i]);
+            let off = (dot(way, gaze) / dot(way, way).sqrt())
+                .clamp(-1., 1.)
+                .acos();
+            (off < FACED).then_some((off, far, t.id))
+        };
+        (self.tiles().iter().filter_map(off))
+            .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)))
+            .map(|v| v.2)
+    }
+    /// The nearest place to window `to` in its group where `id` fits without
+    /// moving any other: rather to its right than to its left, and rather to
+    /// the side than above. Beneath the lowest row is the taskbar.
+    fn room_beside(&self, to: Id, id: Id) -> Option<Zone> {
+        let g = self.groups.iter().find(|g| g.has(to))?;
+        let place = |g: &Group, id: Id| {
+            let shape = self.shape(g);
+            let cell = shape.cells.iter().find(|v| v.2 == id)?;
+            Some(Pose(g.at).then(cell.3))
+        };
+        let from = Pose(place(g, to)?);
+        let others = self.others(g);
+        let mut best: Option<(f32, Zone)> = None;
+        for (_, row, target) in g.cells() {
+            for side in [Side::Right, Side::Left, Side::Above, Side::Below] {
+                if side == Side::Below && row == 0 {
+                    continue;
+                }
+                let zone = Zone(target, side);
+                let Some(n) = self.joined(g, zone, id) else {
+                    continue;
+                };
+                let slabs = self.slabs(&n);
+                if slabs.iter().any(|a| others.iter().any(|b| a.meets(b))) {
+                    continue;
+                }
+                let Some(at) = place(&n, id) else { continue };
+                let gap: [f32; 3] = std::array::from_fn(|i| at[i][3] - from.0[i][3]);
+                let (x, y) = (dot(gap, from.axis(0)), dot(gap, from.axis(1)));
+                let cost = x.hypot(2. * y) + if x < 0. { 1e-2 } else { 0. };
+                if best.is_none_or(|b| cost < b.0) {
+                    best = Some((cost, zone))
+                }
             }
         }
+        best.map(|b| b.1)
     }
     /// Put `g` in the place of group `i`, clear of the others. A hold on
     /// the group goes over to it.
@@ -839,9 +935,18 @@ impl Layout {
         if self.hidden.contains_key(&id) || !self.sizes.contains_key(&id) {
             return;
         }
-        let at = self.tiles().into_iter().find(|t| t.id == id).map(|t| t.at);
-        // What it stood beside: the window under it, over it, or next to
-        // it in its row.
+        let spot = self.spot(id);
+        self.detach(id);
+        if self.drag.is_some_and(|d| d.id() == id) {
+            self.drag = None
+        }
+        let spot = spot.unwrap_or((around(0., HOME_RISE, HOME), None));
+        self.hidden.insert(id, spot);
+    }
+    /// Where a window stands, and what beside: the window under it, over it,
+    /// or next to it in its row.
+    fn spot(&self, id: Id) -> Option<(Matrix, Option<Zone>)> {
+        let at = self.tiles().into_iter().find(|t| t.id == id)?.at;
         let beside = self.groups.iter().find(|g| g.has(id)).and_then(|g| {
             let (c, i) = g.find(id)?;
             let near = [
@@ -853,12 +958,7 @@ impl Layout {
             near.into_iter()
                 .find_map(|(id, side)| Some(Zone(id?, side)))
         });
-        self.detach(id);
-        if self.drag.is_some_and(|d| d.id() == id) {
-            self.drag = None
-        }
-        let at = at.unwrap_or(around(0., HOME_RISE, HOME));
-        self.hidden.insert(id, (at, beside));
+        Some((at, beside))
     }
     /// Bring a minimized window back where it was: beside the same window
     /// if there is still a gap there, otherwise where it stood, or as near
@@ -889,11 +989,44 @@ impl Layout {
     }
     pub fn remove(&mut self, id: Id) {
         self.hidden.remove(&id);
-        self.detach(id);
+        if !self.replace(id) {
+            if let Some((at, beside)) = self.spot(id) {
+                self.vacant = Some((at, beside, GRACE))
+            }
+            self.detach(id)
+        }
+        self.newcomers.retain(|n| n.0 != id && n.1 != id);
         self.sizes.remove(&id);
         if self.drag.is_some_and(|d| d.id() == id) {
             self.drag = None
         }
+    }
+    /// Put the window that has just opened beside this one in its place, if one
+    /// has and is still in its group.
+    fn replace(&mut self, id: Id) -> bool {
+        let Some(new) = self.newcomers.iter().find(|n| n.1 == id).map(|n| n.0) else {
+            return false;
+        };
+        let Some(n) = (self.groups.iter()).position(|g| g.has(id) && g.has(new)) else {
+            return false;
+        };
+        // The group as it was without the new one.
+        self.detach(new);
+        let mut g = self.groups[n].clone();
+        let (c, i) = g.find(id).unwrap();
+        let middle = |l: &Self, g: &Group, id: Id| {
+            let shape = l.shape(g);
+            let cell = shape.cells.iter().find(|v| v.2 == id).unwrap();
+            Pose(g.at).then(cell.3)
+        };
+        let was = middle(self, &g, id);
+        g.cols[c][i] = Some(new);
+        let is = middle(self, &g, new);
+        g.at = Pose(Pose(was).then(Pose(g.at).within(is))).squared();
+        // Nor is it in its own way.
+        self.groups[n].cols = g.cols.clone();
+        self.regroup(n, g);
+        true
     }
     pub fn tiles(&self) -> Vec<Tile> {
         let mut out = vec![];
@@ -994,6 +1127,14 @@ impl Layout {
     }
     /// What was just let go of comes to where it stands, `dt` seconds on.
     pub fn settle(&mut self, dt: f32) {
+        self.newcomers.retain_mut(|n| {
+            n.2 -= dt;
+            n.2 > 0.
+        });
+        if let Some(v) = &mut self.vacant {
+            v.2 -= dt
+        }
+        self.vacant = self.vacant.filter(|v| v.2 > 0.);
         let groups = &self.groups;
         self.settling.retain_mut(|(id, trail)| {
             let Some(g) = groups.iter().find(|g| g.has(*id)) else {
@@ -1033,6 +1174,8 @@ impl Layout {
         let Some(i) = self.groups.iter().position(|g| g.has(id)) else {
             return;
         };
+        // Put somewhere by hand, it stays there.
+        self.newcomers.retain(|n| n.0 != id && n.1 != id);
         // It is taken as it is seen, also on its way to where it stands.
         self.groups[i].at = self.shown(&self.groups[i]);
         self.settling.retain(|s| !self.groups[i].has(s.0));
@@ -2078,5 +2221,99 @@ mod tests {
             assert!((was[i][3] - now[i][3]).abs() < 1e-4)
         }
         assert!((l.heading - crate::geom::wrap(3.9)).abs() < 1e-4)
+    }
+    /// With the user's head at the middle of the world, looking at `to`.
+    fn look(l: &mut Layout, to: [f32; 3]) {
+        l.head = Some(aim(l, to))
+    }
+    #[test]
+    fn a_window_opens_in_the_group_the_user_faces() {
+        let mut l = Layout::default();
+        l.set_size(1, DEFAULT);
+        let first = tile(&l, 1).at;
+        look(&mut l, Pose(first).origin());
+        l.set_size(2, DEFAULT);
+        // To its right, and the first has not moved.
+        assert_eq!(l.groups.len(), 1);
+        assert_eq!(l.groups[0].cols, [[Some(1)], [Some(2)]]);
+        assert!(apart(tile(&l, 1).at, first) < 1e-4);
+        // Beside the outermost one that is faced, or above one in between.
+        let at = Pose(tile(&l, 1).at).origin();
+        look(&mut l, at);
+        l.set_size(3, DEFAULT);
+        assert_eq!(l.groups[0].cols[0], [Some(3)]);
+        let at = Pose(tile(&l, 1).at).origin();
+        look(&mut l, at);
+        l.set_size(4, DEFAULT);
+        assert_eq!(l.groups[0].cols[1], [Some(1), Some(4)]);
+        // Facing none of them, it is on its own.
+        look(&mut l, [0., 0., 1.]);
+        l.set_size(5, DEFAULT);
+        assert_eq!(l.groups.len(), 2);
+    }
+    #[test]
+    fn a_window_that_closes_gives_its_place_to_the_one_that_opened_for_it() {
+        for first in [true, false] {
+            let mut l = Layout::default();
+            l.set_size(1, [600, 500]);
+            let was = tile(&l, 1).at;
+            look(&mut l, Pose(was).origin());
+            if first {
+                l.set_size(2, DEFAULT);
+                l.remove(1)
+            } else {
+                l.remove(1);
+                l.set_size(2, DEFAULT)
+            }
+            assert_eq!(l.groups.len(), 1);
+            let off = apart(tile(&l, 2).at, was);
+            assert!(off < 1e-4, "{first} {off}");
+            // In a group too, where the other stays.
+            l.set_size(3, DEFAULT);
+            l.settle(LONG);
+            let (two, three) = (tile(&l, 2).at, tile(&l, 3).at);
+            look(&mut l, Pose(three).origin());
+            if first {
+                l.set_size(4, DEFAULT);
+                l.remove(3)
+            } else {
+                l.remove(3);
+                l.set_size(4, DEFAULT)
+            }
+            assert_eq!(l.groups[0].cols, [[Some(2)], [Some(4)]]);
+            assert!(apart(tile(&l, 2).at, two) < 1e-3, "{first}");
+            assert!(apart(tile(&l, 4).at, three) < 1e-3, "{first}")
+        }
+    }
+    #[test]
+    fn the_faced_window_is_replaced_wherever_the_new_one_opened() {
+        let mut l = Layout::default();
+        // The middle one is narrow, and there is more room at the ends.
+        for (id, size) in [(1, [300, 900]), (2, [300, 900]), (3, [300, 900])] {
+            l.set_size(id, size);
+            let at = Pose(tile(&l, 1).at).origin();
+            look(&mut l, at)
+        }
+        l.settle(LONG);
+        let (c, i) = l.groups[0].find(1).unwrap();
+        let was = tile(&l, 1).at;
+        l.set_size(4, [300, 900]);
+        l.remove(1);
+        assert_eq!(l.groups[0].get(c, i), Some(4));
+        assert!(apart(tile(&l, 4).at, was) < 1e-3)
+    }
+    #[test]
+    fn later_a_window_that_closes_leaves_the_others_where_they_are() {
+        let mut l = Layout::default();
+        l.set_size(1, DEFAULT);
+        let at = Pose(tile(&l, 1).at).origin();
+        look(&mut l, at);
+        l.set_size(2, DEFAULT);
+        l.settle(LONG);
+        let two = tile(&l, 2).at;
+        l.remove(1);
+        assert!(apart(tile(&l, 2).at, two) < 1e-3);
+        l.settle(LONG);
+        assert!(l.vacant.is_none());
     }
 }
