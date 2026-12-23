@@ -26,15 +26,16 @@
   <canvas id="sky" aria-hidden="true"></canvas>
   <header>
     <a class="logo" href="./">veron</a>
-    <button id="join" type="button">Join with a code</button>
+    <button id="join" type="button" data-join>Join with a code</button>
   </header>
   <main>
-    <section class="hero">
+    <section class="scene">
+      <div class="stage hero">
       <div class="title">
         <h1>Bring your windows into 3D space</h1>
         <p>Not a 2D screen. Use your computer in a way that just makes sense for VR.</p>
         <p class="actions">
-          <a id="get" class="button primary" href="https://github.com/pxlkt/veron/releases/latest">
+          <a data-get class="button primary" href="https://github.com/pxlkt/veron/releases/latest">
             <svg viewBox="0 -960 960 960" aria-hidden="true"><path d="M480-320 280-520l56-58 104 104v-326h80v326l104-104 56 58-200 200ZM240-160q-33 0-56.5-23.5T160-240v-120h80v120h480v-120h80v120q0 33-23.5 56.5T720-160H240Z"/></svg>
             Download
           </a>
@@ -46,58 +47,97 @@
       </div>
       <!-- Made by hero/render.py -->
       <div class="windows"><img src="img/windows.webp" width="3784" height="1077" alt="Helium, T3 Code and Discord side by side above Veron's taskbar"></div>
-    </section>
-    <!-- The pictures are made by panels.py -->
-    <section class="feature">
-      <div class="words">
-        <h2>View your apps at a glance</h2>
-        <p>Veron integrates with Discord, T3 Code, and media players. View and interact with them without opening their apps.</p>
-      </div>
-      <div class="shots now">
-        <img src="img/call-pill.webp" width="615" height="74" loading="lazy" alt="A Discord call: who is in it, and buttons for the microphone, sound and leaving">
-        <img src="img/music-pill.webp" width="480" height="74" loading="lazy" alt="A song that is playing">
-        <img src="img/threads-pill.webp" width="491" height="161" loading="lazy" alt="Three agent threads: working, needing input and done">
       </div>
     </section>
-    <section class="feature">
-      <div class="words">
-        <h2>Type without typing</h2>
-        <p>This isn’t iOS - simply press a button to dictate in any window with high quality transcriptions.</p>
-      </div>
-      <div class="shots">
-        <img src="img/dictation.webp" width="739" height="67" loading="lazy" alt="Speech written down as it is said">
-        <img src="img/taskbar.webp" width="1001" height="108" loading="lazy" alt="The taskbar, its turquoise bars moving with the voice">
-      </div>
-    </section>
-    <section class="feature">
-      <div class="words">
-        <h2>A big screen, anywhere</h2>
-        <p>Switch any window to theater mode to watch &amp; play in a 3D environment.</p>
-      </div>
-      <div class="shots wide">
-        <img src="img/theater.webp" width="810" height="524" loading="lazy" alt="The theater panel: three rooms and a seat map">
-      </div>
-    </section>
-    <section class="feature">
-      <div class="words">
-        <h2>Open a game without reaching for a controller</h2>
-        <p>Launch any game from Steam, and double tap your controllers together to use them to control your experience.</p>
-      </div>
-      <div class="shots wide">
-        <img src="img/games.webp" width="1005" height="679" loading="lazy" alt="The launcher with a library of games">
+    <!-- Filmed in Veron's own rooms by film/render.ts -->
+    <section class="scene film" aria-labelledby="theater">
+      <div class="stage">
+        <div class="reel">
+          <div class="on"><img src="video/marquee.jpg" loading="lazy" alt="The Marquee: rows of red seats before a curtained screen"><video data-film="marquee" muted playsinline disablepictureinpicture></video></div>
+          <div><img src="video/penthouse.jpg" loading="lazy" alt="The Penthouse: a living room that opens onto a deck above the city"><video data-film="penthouse" muted playsinline disablepictureinpicture></video></div>
+          <div><img src="video/stillwater.jpg" loading="lazy" alt="Stillwater: a wooden deck on a mountain lake, facing a screen that stands in the water"><video data-film="stillwater" muted playsinline disablepictureinpicture></video></div>
+        </div>
+        <div class="over">
+          <div class="words">
+            <h2 id="theater">A big screen, anywhere</h2>
+            <p>Switch any window to theater mode to watch &amp; play in a 3D environment.</p>
+          </div>
+          <div class="tabs" role="group" aria-label="Rooms">
+            <button type="button" aria-pressed="true">The Marquee</button>
+            <button type="button" aria-pressed="false">Penthouse</button>
+            <button type="button" aria-pressed="false">Stillwater</button>
+          </div>
+        </div>
+        <button class="pause" type="button" hidden></button>
       </div>
     </section>
-    <section class="feature">
-      <div class="words">
-        <h2>Bring your friends</h2>
-        <p>Send anyone a code to join your theater in their browser or headset. Stream a game, watch a movie together, or just chat.</p>
+    <section class="scene film" aria-labelledby="play">
+      <div class="stage">
+        <div class="reel">
+          <div class="on"><img src="video/play.jpg" loading="lazy" alt="Two controllers knock together, and a game on the big screen begins"><video data-film="play" data-waits muted playsinline disablepictureinpicture></video></div>
+        </div>
+        <div class="over">
+          <div class="words">
+            <h2 id="play">Open a game without reaching for a controller</h2>
+            <p>Launch any game from Steam, and double tap your controllers together to use them to control your experience.</p>
+          </div>
+        </div>
+        <button class="pause" type="button" hidden></button>
       </div>
-      <div class="shots">
-        <img src="img/lobby.webp" width="985" height="524" loading="lazy" alt="A lobby, with its code, picture settings and five people">
+    </section>
+    <section class="scene film" aria-labelledby="friends">
+      <div class="stage">
+        <div class="reel">
+          <div class="on"><img src="video/friends.jpg" loading="lazy" alt="Friends in their avatars on the deck at Stillwater, with their names above them"><video data-film="friends" muted playsinline disablepictureinpicture></video></div>
+        </div>
+        <div class="over">
+          <div class="words">
+            <h2 id="friends">Bring your friends</h2>
+            <p>Send anyone a code to join your theater in their browser or headset. Stream a game, watch a movie together, or just chat.</p>
+          </div>
+          <button class="button primary" type="button" data-join>Join with a code</button>
+        </div>
+        <button class="pause" type="button" hidden></button>
+      </div>
+    </section>
+    <!-- The now bar's pills, by panels.py -->
+    <section class="scene glance" aria-labelledby="glance">
+      <div class="stage">
+        <div class="words">
+          <h2 id="glance">View your apps at a glance</h2>
+          <p>Veron integrates with Discord, T3 Code, and media players. View and interact with them without opening their apps.</p>
+        </div>
+        <div class="space">
+          <img class="call" style="--x: -14; --y: -14; --z: 20" src="img/call-pill.webp" width="1476" height="177" loading="lazy" alt="A Discord call, with who is talking and buttons to mute, deafen and hang up">
+          <img class="song" style="--x: 19; --y: 3; --z: 100" src="img/music-pill.webp" width="1153" height="177" loading="lazy" alt="The film that is playing, with how far it is">
+          <img class="threads" style="--x: -15; --y: 21; --z: -20" src="img/threads-pill.webp" width="1177" height="387" loading="lazy" alt="Three threads in T3 Code: one is working, one needs input, one is done">
+        </div>
+      </div>
+    </section>
+    <section class="scene speech" aria-labelledby="speech">
+      <div class="stage">
+        <div class="words">
+          <h2 id="speech">Type without typing</h2>
+          <p>This isn’t iOS - simply press a button to dictate in any window with high quality transcriptions.</p>
+        </div>
+        <canvas aria-hidden="true"></canvas>
+      </div>
+    </section>
+    <section class="scene install" aria-labelledby="install">
+      <div class="stage">
+        <h2 id="install">Installation</h2>
+        <div class="command">
+          <code>curl -fsSL https://raw.githubusercontent.com/pxlkt/veron/main/packaging/install.sh | sh</code>
+          <button type="button" data-copy aria-label="Copy the command"></button>
+        </div>
+        <p>For Linux with SteamVR, or <button class="link" type="button" data-get>download a package</button></p>
+        <footer>
+          <span>&copy; 2026 pxlkt</span>
+          <span>On the screens: <a href="https://studio.blender.org/projects/spring/">Spring</a> by Blender Studio, <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>, cropped, and <a href="https://www.youtube.com/watch?v=D1infmwrJhc">SuperTuxKart</a> by kimden STK, <a href="https://creativecommons.org/licenses/by/3.0/">CC BY 3.0</a></span>
+        </footer>
       </div>
     </section>
   </main>
-  <footer>&copy; 2026 pxlkt</footer>
 
   <!-- The code form of ../web/index.html -->
   <dialog id="code" aria-labelledby="ask">

@@ -218,7 +218,7 @@ export function ring(c: Canvas, [x, y]: Pair, size: number): void {
 }
 /** How large something is made that is read from this far away. */
 export const sizeAt = (away: number): number => clamp((away / NEAR) ** 0.85, ...SIZES);
-function tag(p: Person, picture: string | undefined, now: number): Canvas {
+export function tag(p: Person, picture: string | undefined, now: number): Canvas {
   const k = p.speaks.value(now);
   const full = clamp(k, 0, 1);
   const mark = p.muted ? MUTED : 0;

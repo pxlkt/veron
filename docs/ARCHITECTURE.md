@@ -155,7 +155,15 @@ install that.
 The website is site/, plain files. `bunx wrangler deploy` in there puts it on
 veron.pxlkt.com (site/wrangler.jsonc). Its download menu links to the files
 above, and says that there is no release for as long as GitHub knows of none.
-`python3 site/panels.py` makes its pictures from the real panels.
+Each section stays while the next dissolves in over it, by how far one has scrolled
+(`place` in site/main.js). What is on the page is real: `python3 site/panels.py` makes
+the pills of the now bar from the real panels, and `site/film/render.ts` films the videos
+in the real rooms, with the renderer browsers have (web/src/render). On the screens there
+are Spring and SuperTuxKart, whose makers the footer names, as their licenses want;
+render.ts says where they come from. Where the camera flies and who is there is in
+site/film/shots.ts. Film them again when a room changes, or there is a new one. The page
+fetches each whole, as the server does not send parts of a file, which Safari wants of a
+video.
 
 An installed veron has its own `veron.service`. `veron --install` removes the
 one a checkout left in `~/.config/systemd/user`, which would win over it.

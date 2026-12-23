@@ -28,7 +28,14 @@ pub enum ZOrder {
     Word,
 }
 pub fn pixels(size: [f32; 2]) -> [u32; 2] {
+    #[cfg(test)]
+    let size = size.map(|n| n * FINER.get());
     size.map(|n| (n * PIXELS_PER_METER).round().max(1.) as u32)
+}
+#[cfg(test)]
+thread_local! {
+    /// How much finer than in the headset a picture for the website is.
+    pub static FINER: std::cell::Cell<f32> = const { std::cell::Cell::new(1.) };
 }
 pub fn logical(m: f64) -> f64 {
     m / M as f64

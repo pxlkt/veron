@@ -28,13 +28,21 @@ body {
   width: 100%;
   height: 100%;
 }
+header {
+  position: fixed;
+  z-index: 20;
+  inset: 0 0 auto;
+  pointer-events: none;
+}
+header > * { pointer-events: auto; }
 header, footer {
   display: flex;
   align-items: center;
   justify-content: space-between;
   padding: 20px clamp(20px, 3vw, 40px);
 }
-footer { justify-content: center; font-size: 13px; }
+footer { flex-wrap: wrap; text-align: left; gap: 8px 24px; font-size: 13px; color: rgb(255 255 255 / 70%); }
+footer a { color: #fff; text-decoration: underline; }
 a { color: inherit; text-decoration: none; }
 /* As in library_art, ../src/scene.rs. */
 .logo { font-size: 28px; font-weight: 700; line-height: 1; }
@@ -73,83 +81,185 @@ button:hover, .button:hover { background: rgb(58 54 66 / 90%); }
 :focus-visible { outline: 2px solid #fff; outline-offset: 3px; }
 
 main { overflow-x: clip; }
+/* Each scene fills the screen, and stays while the next one comes up through it:
+   main.js has them overlap, and says how far in (--in) and out (--out) each is. */
+.scene { position: relative; }
+.stage { position: relative; width: 100%; height: 100vh; height: 100svh; overflow: hidden; }
+.js .scene { height: calc((1 + var(--turn) + var(--stay)) * 100svh); --turn: .8; --stay: .55; pointer-events: none; }
+.js .scene + .scene { margin-top: calc((-1 - var(--turn)) * 100svh); height: calc((1 + 2 * var(--turn) + var(--stay)) * 100svh); }
+.js .scene:last-child { height: calc((1 + var(--turn)) * 100svh); }
+.js .stage { position: sticky; top: 0; opacity: calc(var(--in, 1) * (1 - var(--out, 0))); }
+.js .here .stage { pointer-events: auto; }
+/* A scene does not only fade: it is still going past. */
+.js .stage > :is(.title, .windows, .over, .words, h2, .space, .command, p) { translate: 0 calc((1 - var(--in, 1)) * 9svh - var(--out, 0) * 9svh); }
+.js .stage > :is(.words, h2, .command, p) { scale: calc(.8 + var(--in, 1) * .2 + var(--out, 0) * .5); }
+/* Over a film the words of one are gone before those of the next come. */
+.js .film :is(.over, .pause) { opacity: var(--said, 1); }
+@media (prefers-reduced-motion: reduce) { .js .stage > * { translate: none !important; scale: none !important; } }
+
 .hero {
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: space-evenly;
   gap: 28px;
-  /* The rest of the first screen, under the header. */
-  min-height: calc(100svh - 80px);
-  padding: 12px 0 28px;
+  padding: 88px 0 28px;
 }
 .title { width: 100%; padding: 0 20px; text-align: center; text-shadow: 0 0 20px rgb(0 0 0 / 60%); }
 .title h1 + p { margin: 16px 0 0; font-size: clamp(17px, 1.5vw, 21px); color: rgb(255 255 255 / 80%); text-wrap: balance; }
 .actions { display: flex; justify-content: center; gap: 10px; margin: 24px 0 0; }
-/* The picture runs past both sides, and gives way before the page has to
-   scroll. On a phone the middle window about fills the width. */
+/* The picture runs past both sides, and gives way before it leaves the screen.
+   On a phone the middle window about fills the width. */
 .windows { display: flex; justify-content: center; width: 100%; overflow: hidden; }
 .windows img {
   flex: none;
   width: max(1080px, min(112vw, (100svh - 390px) * 3.51));
   height: auto;
 }
+.js .windows img { scale: calc(1 + var(--out, 0) * .5); }
 
-/* What Veron does: words beside the panel, on alternating sides. */
-.feature {
-  display: grid;
-  grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
-  gap: clamp(32px, 6vw, 96px);
-  align-items: center;
-  max-width: 1200px;
-  margin: 0 auto;
-  padding: clamp(56px, 9vw, 110px) clamp(20px, 3vw, 40px);
+.scene h2 {
+  font-size: clamp(34px, min(6.6vw, 14svh), 116px);
+  font-weight: 650;
+  line-height: .98;
+  letter-spacing: -.025em;
+  text-wrap: balance;
+  text-shadow: 0 0 30px rgb(0 0 0 / 50%);
 }
-.feature:nth-of-type(odd) { grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); }
-.feature:nth-of-type(odd) .words { order: 1; }
-.words { text-shadow: 0 0 20px rgb(0 0 0 / 60%); }
-.words h2 { font-size: clamp(28px, 3.2vw, 44px); line-height: 1.1; letter-spacing: -.01em; text-wrap: balance; }
-.words p { max-width: 44ch; margin: 16px 0 0; font-size: 17px; line-height: 1.55; color: rgb(255 255 255 / 80%); }
-.shots { position: relative; display: grid; gap: 14px; justify-items: center; }
-/* The surroundings dim around a panel, as in Veron. */
-.shots::before {
+.words p { max-width: 44ch; margin: 16px 0 0; font-size: clamp(17px, 1.5vw, 21px); line-height: 1.4; color: rgb(255 255 255 / 84%); text-wrap: pretty; text-shadow: 0 0 16px rgb(0 0 0 / 70%); }
+.reel, .reel > div, .reel img, .reel video { position: absolute; inset: 0; width: 100%; height: 100%; }
+.reel img, .reel video { object-fit: cover; }
+/* The one that comes fades in over the one that goes, which still moves. */
+.reel > div { visibility: hidden; }
+.reel > .was { visibility: visible; }
+.reel > .on { z-index: 1; visibility: visible; }
+.reel > .was + .on, .reel > .on:has(~ .was) { animation: dim 1.4s ease-in-out; }
+@keyframes dim { from { opacity: 0; } }
+/* Dark where the words are. */
+.reel::after {
   content: "";
   position: absolute;
-  z-index: -1;
-  inset: -20% -14%;
-  background: radial-gradient(closest-side, rgb(0 0 0 / 72%) 55%, transparent);
+  z-index: 2;
+  inset: 35% 0 0;
+  background: linear-gradient(transparent, rgb(5 3 10 / 76%));
 }
-.shots img { display: block; max-width: 100%; height: auto; }
-/* These are drawn at the size they have in the headset, not at twice it. */
-.shots.now img { max-width: 84%; }
+.over {
+  position: absolute;
+  z-index: 3;
+  inset: auto 0 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 24px 48px;
+  padding: 0 calc(clamp(20px, 3vw, 40px) + 60px) clamp(24px, 5svh, 48px) clamp(20px, 3vw, 40px);
+}
+.over h2 { max-width: 12ch; }
+.over:has(#play) { justify-content: center; padding-inline: 20px; text-align: center; }
+.over #play { max-width: 24ch; font-size: clamp(30px, min(4.4vw, 9svh), 80px); }
+#play + p { max-width: 58ch; margin-inline: auto; }
+/* The tabs of the theater's own panel. The one that is on fills as its film goes. */
+.tabs { display: flex; gap: 4px; padding: 5px; border-radius: 19px; background: rgb(20 16 26 / 72%); backdrop-filter: blur(24px); }
+.tabs button { position: relative; flex: 1; overflow: hidden; padding: 0 18px; background: none; white-space: nowrap; }
+.tabs button:hover { background: rgb(255 255 255 / 9%); }
+.tabs [aria-pressed="true"], .tabs [aria-pressed="true"]:hover { background: rgb(255 255 255 / 16%); }
+.tabs button::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: rgb(255 255 255 / 16%);
+  transform: scaleX(var(--done, 0));
+  transform-origin: left;
+}
+.pause { position: absolute; z-index: 3; right: clamp(20px, 3vw, 40px); bottom: clamp(30px, 5.6svh, 54px); width: 44px; height: 44px; padding: 0; }
+.pause[hidden] { display: none; }
+.pause svg, .command svg { width: 22px; height: 22px; fill: currentColor; }
+
+/* The now bar's pills, large and in front of you: they turn with the pointer, and
+   come past as the page goes on. A unit is one of the shell's own pixels. */
+.glance .stage { display: grid; place-items: center; container-type: size; --u: min(.088cqw, .17cqh); }
+.glance .words { position: absolute; top: 11svh; left: 0; right: 0; padding: 0 20px; text-align: center; }
+.glance h2 { font-size: clamp(28px, min(5.6vw, 9.5svh), 100px); }
+.glance p { max-width: 58ch; margin-inline: auto; }
+.space { position: absolute; inset: 20svh 0 0; display: grid; place-items: center; perspective: 1100px; transform-style: preserve-3d; }
+.space img {
+  grid-area: 1 / 1;
+  width: calc(var(--w) * var(--u));
+  height: auto;
+  filter: drop-shadow(0 calc(16 * var(--u)) calc(24 * var(--u)) rgb(0 0 0 / 45%));
+  transform:
+    rotateX(calc(var(--py, 0) * -9deg)) rotateY(calc(var(--px, 0) * 14deg))
+    translate3d(calc(var(--x) * 1cqw), calc(var(--y) * 1cqh), calc(var(--z) * 1px + var(--go, 0) * 90px + var(--out, 0) * 600px - (1 - var(--in, 1)) * 500px))
+    rotateY(calc(var(--x) * -.7deg));
+}
+.call { --w: 615; }
+.song { --w: 480; }
+.threads { --w: 490; }
+
+/* What is said is written as it is, over the voice. */
+.speech .stage { display: grid; place-items: center; }
+.speech .words { z-index: 1; display: grid; justify-items: center; padding: 0 20px 12svh; text-align: center; }
+.speech p { margin-top: 28px; }
+.speech h2 { max-width: 13ch; font-size: clamp(44px, min(9.4vw, 19svh), 168px); }
+.speech h2 span { transition: opacity .25s, color .5s; }
+.speech h2 .unsaid { opacity: 0; }
+.speech h2 .fresh { color: #3ee8d6; }
+.speech canvas { position: absolute; inset: auto 0 0; width: 100%; height: 46%; }
+
+.install .stage { display: grid; grid-template-columns: minmax(0, 1fr); align-content: center; justify-items: center; padding: 0 20px; text-align: center; }
+.install h2 { font-size: clamp(54px, min(10vw, 22svh), 180px); }
+.install p { margin: 18px 0 0; font-size: 17px; color: rgb(255 255 255 / 80%); }
+.command {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  margin-top: 36px;
+  padding: 8px 8px 8px 22px;
+  border-radius: 20px;
+  background: rgb(20 16 26 / 72%);
+}
+.command code { overflow-x: auto; padding: 12px 0; font: 500 15px/1.4 ui-monospace, monospace; white-space: nowrap; scrollbar-width: none; }
+.command button { flex: none; width: 48px; padding: 0; background: rgb(255 255 255 / 8%); }
+.command button:hover { background: rgb(255 255 255 / 16%); }
+.link { display: inline; height: auto; padding: 4px 0; border-radius: 4px; background: none; color: #fff; text-decoration: underline; text-underline-offset: 3px; }
+.link:hover { background: none; text-decoration-thickness: 2px; }
+.install footer { position: absolute; inset: auto 0 0; }
+
 @media (max-width: 760px) {
-  .feature, .feature:nth-of-type(odd) { grid-template-columns: minmax(0, 1fr); }
-  .feature:nth-of-type(odd) .words { order: 0; }
-  .feature { gap: 28px; padding: 64px 20px; }
   h1 { font-size: min(9.6vw, 56px); }
-  .words h2 { font-size: min(7.4vw, 36px); }
-  .words p { margin-top: 12px; }
-  .shots.now img { max-width: 100%; }
-  /* Too much to read at this width: larger, and past the right side. */
-  .shots.wide { justify-items: start; }
-  .shots.wide img { width: 138%; max-width: none; }
   /* The words stand on the sky here, with no dark side to be on. */
   #sky { opacity: .7; }
   #join { height: 44px; }
-  .actions .button { flex: 1; height: 52px; font-size: 16px; }
+  .hero .button { flex: 1; height: 52px; font-size: 16px; }
+  .over { flex-direction: column; align-items: flex-start; padding-right: 20px; }
+  .over h2 { font-size: min(13vw, 72px); }
+  .glance h2 { font-size: min(11.4vw, 72px); }
+  /* The film ends behind the words, so that what is in it stands above them. */
+  .reel { background: #0b0810; }
+  .reel img, .reel video { height: 80%; mask-image: linear-gradient(#000 72%, transparent); }
+  .reel:has([data-film="friends"]) :is(img, video) { object-position: 58% 50%; }
+  .over:has(#play) { align-items: center; }
+  .over #play { font-size: min(9.6vw, 56px); }
+  .speech h2 { font-size: min(16vw, 104px); }
+  .install h2 { font-size: min(16vw, 104px); }
+  .tabs { align-self: stretch; }
+  .tabs button { padding: 0 4px; font-size: 14px; }
+  .pause { top: 76px; bottom: auto; right: 20px; }
+  .glance .stage { --u: min(.142cqw, .12cqh); }
+  .space img { --x: 0 !important; --z: 0 !important; }
+  .call { --y: -9 !important; }
+  .song { --y: 5 !important; }
+  .threads { --y: 23 !important; }
 }
 
-/* Things rise into place: the first screen at once, and the rest when main.js
-   sees it, which until then has it wait. */
+/* The first screen rises into place. */
 @keyframes rise { from { opacity: 0; transform: translateY(32px); } }
-.words.wait, .shots.wait img, .shots.wait::before { opacity: 0; }
 @media (prefers-reduced-motion: no-preference) {
-  .title > *, .windows, .words.seen, .shots.seen img { animation: rise .8s cubic-bezier(.2, .7, .2, 1) backwards; }
-  .shots.seen::before { animation: dim .8s backwards; }
-  .title > :nth-child(2), .shots.seen img:nth-child(2) { animation-delay: .1s; }
-  .title > :nth-child(3), .windows, .shots.seen img:nth-child(3) { animation-delay: .2s; }
+  .title > *, .windows { animation: rise .8s cubic-bezier(.2, .7, .2, 1) backwards; }
+  .title > :nth-child(2) { animation-delay: .1s; }
+  .title > :nth-child(3), .windows { animation-delay: .2s; }
 }
-@keyframes dim { from { opacity: 0; } }
 
 dialog {
   width: min(680px, 94vw);

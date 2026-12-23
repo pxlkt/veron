@@ -1,6 +1,7 @@
 # Not for the web: what makes the pictures, and this folder's settings.
 .assetsignore
 .wrangler
+film
 hero
 panels.py
 wrangler.jsonc
