@@ -364,8 +364,11 @@ static int make_graph(VeronDecoder *d, const AVFrame *f) {
     p->width = f->width;
     p->height = f->height;
     p->time_base = (AVRational){1, 1000000};
+#if LIBAVFILTER_VERSION_MAJOR >= 10
+    // Before FFmpeg 7 the filters take these from each frame.
     p->color_space = f->colorspace;
     p->color_range = f->color_range;
+#endif
     p->hw_frames_ctx = f->hw_frames_ctx;
     if (av_buffersrc_parameters_set(d->in, p) < 0) goto fail;
     if (avfilter_init_str(d->in, NULL) < 0) goto fail;

@@ -23,7 +23,7 @@ elif has dnf || has zypper; then
     set -- clang-devel cmake curl gcc-c++ git ladspa-swh-plugins pipewire-pulseaudio pulseaudio-utils unzip \
         xdg-utils
     # Both know a library by its .pc file, however they call its package.
-    for library in gdk-pixbuf-2.0 libavcodec libavfilter libavutil libdrm libpipewire-0.3 libswscale openssl \
+    for library in cairo-gobject gdk-pixbuf-2.0 libavcodec libavfilter libavutil libdrm libpipewire-0.3 libswscale openssl \
         pangocairo vulkan xkbcommon; do
         set -- "$@" "pkgconfig($library)"
     done
